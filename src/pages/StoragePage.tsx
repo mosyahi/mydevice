@@ -764,7 +764,7 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
               type="text"
               value={devPath}
               onChange={(e) => setDevPath(e.target.value)}
-              placeholder="Folder workspace coding (misal C:\Mosyahizuku)..."
+              placeholder="Folder workspace coding (misal C:\Projects)..."
               className="flex-1 min-w-[220px] px-3.5 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100 font-mono focus:outline-none focus:border-cyan-500/60"
             />
             <button
