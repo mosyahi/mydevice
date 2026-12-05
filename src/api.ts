@@ -10,12 +10,15 @@ import type {
   DiskHealthInfo,
   DuplicateScanResult,
   FileSecurityReport,
+  FirewallRuleItem,
   HardwareSpec,
   InstalledApp,
+  LanDevice,
   NetworkConnection,
   NetworkDiagnostics,
   PowerPlanInfo,
   PrivacyAccessEntry,
+  PrivacyTweakItem,
   ProcessEntry,
   ScheduledTaskItem,
   SecurityAuditReport,
@@ -24,6 +27,7 @@ import type {
   SuspiciousProcess,
   SystemEventItem,
   SystemSnapshot,
+  UpdateCheckResult,
 } from "./types";
 
 export const api = {
@@ -57,6 +61,17 @@ export const api = {
       path,
       vtApiKey: vtApiKey && vtApiKey.trim().length > 0 ? vtApiKey.trim() : null,
     }),
+  listFirewallBlocks: () => invoke<FirewallRuleItem[]>("list_firewall_blocks"),
+  blockAppFirewall: (exePath: string) => invoke<string>("block_app_firewall", { exePath }),
+  unblockAppFirewall: (displayName: string) =>
+    invoke<string>("unblock_app_firewall", { displayName }),
+  scanLanDevices: () => invoke<LanDevice[]>("scan_lan_devices"),
+
+  getPrivacyTweaks: () => invoke<PrivacyTweakItem[]>("get_privacy_tweaks"),
+  setPrivacyTweak: (id: string, harden: boolean) =>
+    invoke<string>("set_privacy_tweak", { id, harden }),
+  restorePrivacyDefaults: () => invoke<string>("restore_privacy_defaults"),
+  checkGithubUpdates: () => invoke<UpdateCheckResult>("check_github_updates"),
 
   getHardwareSpec: () => invoke<HardwareSpec>("get_hardware_spec"),
   getDiskHealth: () => invoke<DiskHealthInfo[]>("get_disk_health"),

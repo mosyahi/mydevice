@@ -1,5 +1,5 @@
 import React from "react";
-import { X, Palette, Bell, Gauge, Keyboard, Sun, Moon } from "lucide-react";
+import { X, Palette, Bell, Gauge, Keyboard, Sun, Moon, ShieldCheck, Globe } from "lucide-react";
 import { api } from "../api";
 import type { AccentTheme, AppSettings } from "../types";
 
@@ -24,8 +24,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onToast,
 }) => {
   return (
-    <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="w-full max-w-lg rounded-xl bg-slate-900 border border-slate-800 p-5 shadow-2xl space-y-5">
+    <div
+      onClick={onClose}
+      className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-lg rounded-xl bg-slate-900 border border-slate-800 p-5 shadow-2xl space-y-4 max-h-[88vh] overflow-y-auto"
+      >
         <div className="flex items-center justify-between border-b border-slate-800 pb-3">
           <h3 className="text-sm font-bold text-slate-50">Pengaturan Aplikasi</h3>
           <button
@@ -40,19 +46,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         <div className="space-y-2.5">
           <div className="flex items-center justify-between">
             <span className="flex items-center gap-2 text-xs font-semibold text-slate-200">
-              <Palette className="w-4 h-4 text-slate-400" /> Tampilan &amp; Aksen
+              <Palette className="w-4 h-4 text-cyan-400" /> Tampilan &amp; Warna Aksen
             </span>
-            <button
-              onClick={() => onChange({ ...settings, lightMode: !settings.lightMode })}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-800 text-xs font-medium text-slate-200 cursor-pointer"
-            >
-              {settings.lightMode ? (
-                <Sun className="w-3.5 h-3.5 text-amber-500" />
-              ) : (
-                <Moon className="w-3.5 h-3.5 text-blue-400" />
-              )}
-              {settings.lightMode ? "Light Mode" : "Dark Mode"}
-            </button>
+            <div className="flex items-center gap-1.5">
+              <button
+                onClick={() =>
+                  onChange({ ...settings, language: settings.language === "id" ? "en" : "id" })
+                }
+                className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-800 text-xs font-medium text-slate-200 cursor-pointer"
+              >
+                <Globe className="w-3.5 h-3.5 text-slate-400" />
+                {settings.language === "id" ? "Indonesia" : "English"}
+              </button>
+              <button
+                onClick={() => onChange({ ...settings, lightMode: !settings.lightMode })}
+                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-800 text-xs font-medium text-slate-200 cursor-pointer"
+              >
+                {settings.lightMode ? (
+                  <Sun className="w-3.5 h-3.5 text-amber-500" />
+                ) : (
+                  <Moon className="w-3.5 h-3.5 text-cyan-400" />
+                )}
+                {settings.lightMode ? "Light" : "Dark"}
+              </button>
+            </div>
           </div>
           <div className="grid grid-cols-2 gap-2">
             {ACCENTS.map((a) => (
@@ -61,7 +78,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 onClick={() => onChange({ ...settings, theme: a.id })}
                 className={`flex items-center gap-2 px-3 py-2 rounded-lg border text-xs font-medium cursor-pointer transition ${
                   settings.theme === a.id
-                    ? "bg-slate-800 border-slate-600 text-slate-50 font-semibold"
+                    ? "bg-slate-800 border-cyan-500/60 text-slate-50 font-semibold"
                     : "bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200"
                 }`}
               >
@@ -75,7 +92,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         {/* Polling Interval */}
         <div className="space-y-2">
           <div className="flex items-center gap-2 text-xs font-semibold text-slate-200">
-            <Gauge className="w-4 h-4 text-slate-400" /> Interval Pembaruan Sensor
+            <Gauge className="w-4 h-4 text-cyan-400" /> Interval Pembaruan Sensor
           </div>
           <div className="grid grid-cols-3 gap-2">
             {[
@@ -88,7 +105,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 onClick={() => onChange({ ...settings, pollIntervalMs: opt.ms })}
                 className={`py-2 rounded-lg border text-xs font-medium cursor-pointer ${
                   settings.pollIntervalMs === opt.ms
-                    ? "bg-slate-800 border-slate-600 text-slate-50 font-semibold"
+                    ? "bg-slate-800 border-cyan-500/60 text-slate-50 font-semibold"
                     : "bg-slate-950 border-slate-800 text-slate-400"
                 }`}
               >
@@ -98,11 +115,32 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </div>
         </div>
 
+        {/* Security Watchdog Toggle */}
+        <div className="rounded-lg bg-slate-950 border border-slate-800 p-3 flex items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+            <div>
+              <div className="text-xs font-semibold text-slate-100">
+                Live Security &amp; Privacy Watchdog
+              </div>
+              <div className="text-[11px] text-slate-400">
+                Beri notifikasi otomatis jika ada aplikasi baru mengakses Kamera/Mikrofon atau menambah item Startup.
+              </div>
+            </div>
+          </div>
+          <input
+            type="checkbox"
+            checked={settings.watchdogEnabled}
+            onChange={(e) => onChange({ ...settings, watchdogEnabled: e.target.checked })}
+            className="accent-blue-500 w-4 h-4 cursor-pointer shrink-0"
+          />
+        </div>
+
         {/* Smart Alerts */}
         <div className="space-y-2.5">
           <div className="flex items-center justify-between">
             <span className="flex items-center gap-2 text-xs font-semibold text-slate-200">
-              <Bell className="w-4 h-4 text-slate-400" /> Smart Alerts (Notifikasi Windows)
+              <Bell className="w-4 h-4 text-cyan-400" /> Smart Alerts (Notifikasi Windows)
             </span>
             <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
               <input
@@ -162,21 +200,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 .then(() => onToast("success", "Tes notifikasi Windows dikirim."))
                 .catch((e) => onToast("error", String(e)))
             }
-            className="text-[11px] font-medium text-blue-500 hover:underline cursor-pointer"
+            className="text-[11px] font-medium text-cyan-400 hover:underline cursor-pointer"
           >
             Kirim Tes Notifikasi Desktop &rarr;
           </button>
         </div>
 
-        {/* Global Hotkey Info */}
+        {/* Shortcuts */}
         <div className="rounded-lg bg-slate-950 border border-slate-800 p-3 flex items-center justify-between text-xs">
           <span className="flex items-center gap-2 text-slate-300">
             <Keyboard className="w-4 h-4 text-slate-400" />
-            Shortcut Global Tampilkan / Sembunyikan
+            Command Palette &amp; Toggle Global
           </span>
-          <kbd className="px-2 py-0.5 rounded bg-slate-800 border border-slate-700 font-mono text-[11px] text-slate-200">
-            Ctrl + Shift + M
-          </kbd>
+          <div className="flex items-center gap-1.5">
+            <kbd className="px-2 py-0.5 rounded bg-slate-800 border border-slate-700 font-mono text-[10px] text-slate-200">
+              Ctrl+K
+            </kbd>
+            <kbd className="px-2 py-0.5 rounded bg-slate-800 border border-slate-700 font-mono text-[10px] text-slate-200">
+              Ctrl+Shift+M
+            </kbd>
+          </div>
         </div>
       </div>
     </div>

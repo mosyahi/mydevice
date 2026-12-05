@@ -1,7 +1,7 @@
 [package]
 name = "mydevice"
-version = "2.0.0"
-description = "MyDevice Pro — All-in-One Windows System Monitor, Cleaner & Security Center"
+version = "2.5.0"
+description = "MyDevice — Lightweight Open-Source Windows System Monitor, Cleaner & Security Suite"
 authors = ["Mosyahi"]
 edition = "2021"
 
@@ -18,6 +18,7 @@ tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
 tauri-plugin-notification = "2"
 tauri-plugin-global-shortcut = "2"
+tauri-plugin-single-instance = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sysinfo = "0.33"

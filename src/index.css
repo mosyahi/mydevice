@@ -21,7 +21,7 @@
   }
 }
 
-/* Native Graphite Dark Palette (Default) */
+/* Native Graphite Dark Palette (Default: Steel Blue Accent) */
 :root {
   --color-slate-950: #0b0e14;
   --color-slate-900: #12161f;
@@ -36,29 +36,59 @@
   --color-slate-50: #f8fafc;
 
   --accent-hex: #3b82f6;
-  --accent-soft: rgba(59, 130, 246, 0.12);
-  --accent-border: rgba(59, 130, 246, 0.35);
+  --accent-soft: rgba(59, 130, 246, 0.14);
+  --accent-border: rgba(59, 130, 246, 0.38);
+
+  --color-cyan-300: #60a5fa;
+  --color-cyan-400: #3b82f6;
+  --color-cyan-500: #3b82f6;
+  --color-cyan-600: #2563eb;
+  --color-blue-400: #60a5fa;
+  --color-blue-500: #3b82f6;
+  --color-blue-600: #2563eb;
 }
 
+/* Full-App Dynamic Accent Themes */
 [data-accent="emerald"] {
   --accent-hex: #10b981;
-  --accent-soft: rgba(16, 185, 129, 0.12);
-  --accent-border: rgba(16, 185, 129, 0.35);
+  --accent-soft: rgba(16, 185, 129, 0.14);
+  --accent-border: rgba(16, 185, 129, 0.38);
+  --color-cyan-300: #34d399;
+  --color-cyan-400: #10b981;
+  --color-cyan-500: #10b981;
+  --color-cyan-600: #059669;
+  --color-blue-400: #34d399;
+  --color-blue-500: #10b981;
+  --color-blue-600: #059669;
 }
 
 [data-accent="amber"] {
   --accent-hex: #f59e0b;
-  --accent-soft: rgba(245, 158, 11, 0.12);
-  --accent-border: rgba(245, 158, 11, 0.35);
+  --accent-soft: rgba(245, 158, 11, 0.14);
+  --accent-border: rgba(245, 158, 11, 0.38);
+  --color-cyan-300: #fbbf24;
+  --color-cyan-400: #f59e0b;
+  --color-cyan-500: #f59e0b;
+  --color-cyan-600: #d97706;
+  --color-blue-400: #fbbf24;
+  --color-blue-500: #f59e0b;
+  --color-blue-600: #d97706;
 }
 
 [data-accent="violet"] {
   --accent-hex: #6366f1;
-  --accent-soft: rgba(99, 102, 241, 0.12);
-  --accent-border: rgba(99, 102, 241, 0.35);
+  --accent-soft: rgba(99, 102, 241, 0.15);
+  --accent-border: rgba(99, 102, 241, 0.4);
+  --color-cyan-300: #818cf8;
+  --color-cyan-400: #6366f1;
+  --color-cyan-500: #6366f1;
+  --color-cyan-600: #4f46e5;
+  --color-blue-400: #818cf8;
+  --color-blue-500: #6366f1;
+  --color-blue-600: #4f46e5;
 }
 
-/* Authentic Semantic Light Theme (zero CSS filter hacks; logos & colors remain crisp and true) */
+/* Authentic Semantic Light Theme */
 html.light-theme {
   --color-slate-950: #f3f5f8;
   --color-slate-900: #ffffff;
@@ -72,11 +102,6 @@ html.light-theme {
   --color-slate-100: #0f172a;
   --color-slate-50: #020617;
 
-  /* High-contrast status & telemetry tones on white surfaces */
-  --color-cyan-300: #0369a1;
-  --color-cyan-400: #0284c7;
-  --color-sky-300: #0369a1;
-  --color-sky-400: #0284c7;
   --color-emerald-300: #047857;
   --color-emerald-400: #059669;
   --color-amber-300: #b45309;
@@ -85,6 +110,23 @@ html.light-theme {
   --color-rose-400: #e11d48;
   --color-violet-300: #4338ca;
   --color-violet-400: #4f46e5;
+}
+
+html.light-theme[data-accent="cyan"] {
+  --color-cyan-300: #1d4ed8;
+  --color-cyan-400: #2563eb;
+}
+html.light-theme[data-accent="emerald"] {
+  --color-cyan-300: #047857;
+  --color-cyan-400: #059669;
+}
+html.light-theme[data-accent="amber"] {
+  --color-cyan-300: #b45309;
+  --color-cyan-400: #d97706;
+}
+html.light-theme[data-accent="violet"] {
+  --color-cyan-300: #4338ca;
+  --color-cyan-400: #4f46e5;
 }
 
 body {

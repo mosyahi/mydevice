@@ -379,3 +379,41 @@ pub struct ActionResponse {
     pub message: String,
     pub output: Option<String>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FirewallRuleItem {
+    pub display_name: String,
+    pub program: String,
+    pub direction: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LanDevice {
+    pub ip: String,
+    pub mac: String,
+    pub entry_type: String,
+    pub interface_ip: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrivacyTweakItem {
+    pub id: String,
+    pub title: String,
+    pub description: String,
+    pub is_hardened: bool,
+    pub status_label: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateCheckResult {
+    pub current_version: String,
+    pub latest_version: String,
+    pub has_update: bool,
+    pub release_url: String,
+    pub message: String,
+}

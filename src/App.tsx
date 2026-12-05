@@ -1,23 +1,34 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
-import type { AppSettings, NavTab, SystemSnapshot, ToastMessage } from "./types";
+import type {
+  AppSettings,
+  NavTab,
+  SystemSnapshot,
+  ToastMessage,
+  WatchdogEvent,
+} from "./types";
+import { Titlebar } from "./components/Titlebar";
 import { Sidebar } from "./components/Sidebar";
 import { ToastContainer } from "./components/Toast";
 import { SettingsModal } from "./components/SettingsModal";
+import { CommandPalette } from "./components/CommandPalette";
 import { DashboardPage } from "./pages/DashboardPage";
 import { ProcessesPage } from "./pages/ProcessesPage";
 import { StoragePage } from "./pages/StoragePage";
 import { SecurityPage } from "./pages/SecurityPage";
 import { ToolsPage } from "./pages/ToolsPage";
+import { HelpPage } from "./pages/HelpPage";
 
 const HISTORY_LIMIT = 45;
-const SETTINGS_KEY = "mydevice_settings_v2";
+const SETTINGS_KEY = "mydevice_settings_v25";
 
 const DEFAULT_SETTINGS: AppSettings = {
   theme: "cyan",
   lightMode: false,
+  language: "id",
   pollIntervalMs: 1500,
   alertsEnabled: true,
+  watchdogEnabled: true,
   ramAlertThreshold: 90,
   diskLowGbThreshold: 15,
   cpuAlertThreshold: 95,
@@ -37,6 +48,9 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>("dashboard");
   const [settings, setSettings] = useState<AppSettings>(loadSettings);
   const [showSettings, setShowSettings] = useState(false);
+  const [showPalette, setShowPalette] = useState(false);
+  const [focusMode, setFocusMode] = useState(false);
+  const prevPowerGuidRef = useRef<string | null>(null);
 
   const [snapshot, setSnapshot] = useState<SystemSnapshot | null>(null);
   const [cpuHistory, setCpuHistory] = useState<number[]>([]);
@@ -45,8 +59,13 @@ export default function App() {
   const [netDownHistory, setNetDownHistory] = useState<number[]>([]);
   const [netUpHistory, setNetUpHistory] = useState<number[]>([]);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const [watchdogEvents, setWatchdogEvents] = useState<WatchdogEvent[]>([]);
+
   const toastIdRef = useRef(1);
+  const watchdogIdRef = useRef(1);
   const alertCooldownRef = useRef<Record<string, number>>({});
+  const knownStartupsRef = useRef<Set<string> | null>(null);
+  const knownActivePrivacyRef = useRef<Set<string> | null>(null);
 
   const updateSettings = useCallback((next: AppSettings) => {
     setSettings(next);
@@ -62,6 +81,18 @@ export default function App() {
     document.documentElement.classList.toggle("light-theme", settings.lightMode);
   }, [settings.theme, settings.lightMode]);
 
+  // Ctrl+K Global In-App Command Palette Listener
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setShowPalette((prev) => !prev);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
   const pushToast = useCallback((type: "success" | "error" | "info", text: string) => {
     const id = toastIdRef.current++;
     setToasts((prev) => [...prev.slice(-3), { id, type, text }]);
@@ -76,6 +107,7 @@ export default function App() {
 
   const fireSmartAlert = useCallback(
     (key: string, title: string, body: string) => {
+      if (focusMode) return;
       const now = Date.now();
       const last = alertCooldownRef.current[key] || 0;
       if (now - last < 5 * 60 * 1000) return;
@@ -83,9 +115,10 @@ export default function App() {
       pushToast("error", `${title}: ${body}`);
       api.sendNotification(title, body).catch(() => {});
     },
-    [pushToast]
+    [pushToast, focusMode]
   );
 
+  // Main System Telemetry Polling
   useEffect(() => {
     let active = true;
     const poll = async () => {
@@ -154,10 +187,77 @@ export default function App() {
     };
   }, [settings, fireSmartAlert]);
 
+  // Live Security & Privacy Watchdog (20s interval)
+  useEffect(() => {
+    if (!settings.watchdogEnabled) return;
+    let active = true;
+
+    const tickWatchdog = async () => {
+      try {
+        const [priv, startups] = await Promise.all([
+          api.getPrivacyAccess().catch(() => []),
+          api.getStartupItems().catch(() => []),
+        ]);
+        if (!active) return;
+
+        const nowTime = new Date().toLocaleTimeString("id-ID", { hour12: false });
+
+        // Detect newly activated Camera / Microphone
+        const activePrivKeys = new Set(
+          priv.filter((p) => p.isActiveNow).map((p) => `${p.device}:${p.appName}`)
+        );
+        if (knownActivePrivacyRef.current !== null) {
+          for (const key of activePrivKeys) {
+            if (!knownActivePrivacyRef.current.has(key)) {
+              const [dev, appName] = key.split(":");
+              const title = `Watchdog: ${dev} Diaktifkan`;
+              const detail = `Aplikasi ${appName} baru saja mulai menggunakan ${dev}.`;
+              setWatchdogEvents((prev) => [
+                { id: watchdogIdRef.current++, time: nowTime, severity: "warning", title, detail },
+                ...prev.slice(0, 29),
+              ]);
+              pushToast("info", `${title} — ${appName}`);
+              api.sendNotification(title, detail).catch(() => {});
+            }
+          }
+        }
+        knownActivePrivacyRef.current = activePrivKeys;
+
+        // Detect newly added Startup Registry / Folder entries
+        const startupKeys = new Set(startups.map((s) => `${s.name}|${s.command}`));
+        if (knownStartupsRef.current !== null) {
+          for (const s of startups) {
+            const k = `${s.name}|${s.command}`;
+            if (!knownStartupsRef.current.has(k)) {
+              const title = "Watchdog: Item Startup Baru Terdeteksi";
+              const detail = `${s.name} (${s.scope}) ditambahkan ke ${s.location}`;
+              setWatchdogEvents((prev) => [
+                { id: watchdogIdRef.current++, time: nowTime, severity: "warning", title, detail },
+                ...prev.slice(0, 29),
+              ]);
+              pushToast("error", `${title}: ${s.name}`);
+              api.sendNotification(title, detail).catch(() => {});
+            }
+          }
+        }
+        knownStartupsRef.current = startupKeys;
+      } catch {
+        // ignore
+      }
+    };
+
+    tickWatchdog();
+    const id = setInterval(tickWatchdog, 20000);
+    return () => {
+      active = false;
+      clearInterval(id);
+    };
+  }, [settings.watchdogEnabled, pushToast]);
+
   const handleRestartAdmin = async () => {
     try {
       const res = await api.runQuickAction("restart_as_admin");
-      pushToast("info", res.message);
+      pushToast(res.ok ? "info" : "error", res.message);
     } catch (e) {
       pushToast("error", String(e));
     }
@@ -180,40 +280,108 @@ export default function App() {
     }
   };
 
+  const handleToggleFocusMode = async () => {
+    if (!focusMode) {
+      try {
+        const plans = await api.getPowerPlans().catch(() => []);
+        const current = plans.find((p) => p.isActive);
+        if (current) prevPowerGuidRef.current = current.guid;
+        const high = plans.find((p) => p.name.toLowerCase().includes("high"));
+        if (high) {
+          await api.setPowerPlan(high.guid).catch(() => {});
+        }
+        await api.toggleWidget().catch(() => {});
+        setFocusMode(true);
+        pushToast(
+          "success",
+          "Focus / Gaming Mode aktif: High Performance, Mini HUD terbuka, alert non-kritis diredam."
+        );
+      } catch (e) {
+        pushToast("error", String(e));
+      }
+    } else {
+      if (prevPowerGuidRef.current) {
+        await api.setPowerPlan(prevPowerGuidRef.current).catch(() => {});
+      }
+      setFocusMode(false);
+      pushToast("info", "Focus / Gaming Mode dimatikan, Power Plan dikembalikan.");
+    }
+  };
+
+  const handleQuickAction = async (action: string) => {
+    try {
+      const res = await api.runQuickAction(action);
+      pushToast(res.ok ? "success" : "error", res.message);
+    } catch (e) {
+      pushToast("error", String(e));
+    }
+  };
+
   return (
-    <div className="h-screen w-screen flex bg-slate-950 text-slate-100 overflow-hidden">
-      <Sidebar
-        activeTab={activeTab}
-        onSelect={setActiveTab}
-        hostname={snapshot?.hostname}
-        username={snapshot?.username}
-        isAdmin={snapshot?.isAdmin}
-        onRestartAdmin={handleRestartAdmin}
-        onHideToTray={handleHideToTray}
-        onToggleWidget={handleToggleWidget}
-        onOpenSettings={() => setShowSettings(true)}
+    <div className="h-screen w-screen flex flex-col bg-slate-950 text-slate-100 overflow-hidden border border-slate-800/80">
+      <Titlebar
+        language={settings.language}
+        onToggleLanguage={() =>
+          updateSettings({
+            ...settings,
+            language: settings.language === "id" ? "en" : "id",
+          })
+        }
+        focusMode={focusMode}
+        onToggleFocusMode={handleToggleFocusMode}
+        watchdogEnabled={settings.watchdogEnabled}
+        onOpenCommandPalette={() => setShowPalette(true)}
       />
 
-      <main className="flex-1 min-w-0 h-full overflow-y-auto bg-slate-950">
-        <div className="max-w-7xl mx-auto p-5 h-full">
-          {activeTab === "dashboard" && (
-            <DashboardPage
-              snapshot={snapshot}
-              cpuHistory={cpuHistory}
-              ramHistory={ramHistory}
-              gpuHistory={gpuHistory}
-              netDownHistory={netDownHistory}
-              netUpHistory={netUpHistory}
-              onNavigate={setActiveTab}
-              onToast={pushToast}
-            />
-          )}
-          {activeTab === "processes" && <ProcessesPage onToast={pushToast} />}
-          {activeTab === "storage" && <StoragePage onToast={pushToast} />}
-          {activeTab === "security" && <SecurityPage onToast={pushToast} />}
-          {activeTab === "tools" && <ToolsPage onToast={pushToast} />}
-        </div>
-      </main>
+      <div className="flex-1 min-h-0 flex overflow-hidden">
+        <Sidebar
+          activeTab={activeTab}
+          onSelect={setActiveTab}
+          language={settings.language}
+          hostname={snapshot?.hostname}
+          username={snapshot?.username}
+          isAdmin={snapshot?.isAdmin}
+          watchdogCount={watchdogEvents.length}
+          onRestartAdmin={handleRestartAdmin}
+          onHideToTray={handleHideToTray}
+          onToggleWidget={handleToggleWidget}
+          onOpenSettings={() => setShowSettings(true)}
+        />
+
+        <main className="flex-1 min-w-0 h-full overflow-y-auto bg-slate-950">
+          <div className="max-w-7xl mx-auto p-5 h-full">
+            {activeTab === "dashboard" && (
+              <DashboardPage
+                snapshot={snapshot}
+                accentTheme={settings.theme}
+                language={settings.language}
+                focusMode={focusMode}
+                cpuHistory={cpuHistory}
+                ramHistory={ramHistory}
+                gpuHistory={gpuHistory}
+                netDownHistory={netDownHistory}
+                netUpHistory={netUpHistory}
+                onNavigate={setActiveTab}
+                onToggleFocusMode={handleToggleFocusMode}
+                onToast={pushToast}
+              />
+            )}
+            {activeTab === "processes" && <ProcessesPage onToast={pushToast} />}
+            {activeTab === "storage" && <StoragePage onToast={pushToast} />}
+            {activeTab === "security" && (
+              <SecurityPage
+                watchdogEvents={watchdogEvents}
+                onClearWatchdog={() => setWatchdogEvents([])}
+                onToast={pushToast}
+              />
+            )}
+            {activeTab === "tools" && <ToolsPage onToast={pushToast} />}
+            {activeTab === "help" && (
+              <HelpPage language={settings.language} onToast={pushToast} />
+            )}
+          </div>
+        </main>
+      </div>
 
       {showSettings && (
         <SettingsModal
@@ -221,6 +389,25 @@ export default function App() {
           onChange={updateSettings}
           onClose={() => setShowSettings(false)}
           onToast={pushToast}
+        />
+      )}
+
+      {showPalette && (
+        <CommandPalette
+          onClose={() => setShowPalette(false)}
+          onNavigate={setActiveTab}
+          onQuickAction={handleQuickAction}
+          onExportReport={() =>
+            api
+              .exportHealthReport()
+              .then((p) => pushToast("success", `Laporan HTML dibuat: ${p}`))
+              .catch((e) => pushToast("error", String(e)))
+          }
+          onToggleFocus={handleToggleFocusMode}
+          onToggleWidget={handleToggleWidget}
+          onToggleLightMode={() =>
+            updateSettings({ ...settings, lightMode: !settings.lightMode })
+          }
         />
       )}
 

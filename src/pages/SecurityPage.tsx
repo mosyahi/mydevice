@@ -21,10 +21,15 @@ import {
   Wifi,
   FolderOpen,
   XCircle,
+  Ban,
+  Laptop,
+  BellRing,
 } from "lucide-react";
 import { api } from "../api";
 import type {
   FileSecurityReport,
+  FirewallRuleItem,
+  LanDevice,
   NetworkConnection,
   NetworkDiagnostics,
   PrivacyAccessEntry,
@@ -33,17 +38,41 @@ import type {
   StartupItem,
   SuspiciousProcess,
   SystemEventItem,
+  WatchdogEvent,
 } from "../types";
 import { formatBytes } from "../utils/format";
 
 interface SecurityPageProps {
+  watchdogEvents: WatchdogEvent[];
+  onClearWatchdog: () => void;
   onToast: (type: "success" | "error" | "info", text: string) => void;
 }
 
-type SecurityTab = "audit" | "threats" | "privacy" | "startup" | "network" | "events" | "scanner";
+type SecurityTab =
+  | "audit"
+  | "watchdog"
+  | "firewall"
+  | "lan"
+  | "threats"
+  | "privacy"
+  | "startup"
+  | "network"
+  | "events"
+  | "scanner";
 
-export const SecurityPage: React.FC<SecurityPageProps> = ({ onToast }) => {
+export const SecurityPage: React.FC<SecurityPageProps> = ({
+  watchdogEvents,
+  onClearWatchdog,
+  onToast,
+}) => {
   const [subTab, setSubTab] = useState<SecurityTab>("audit");
+
+  const [firewallRules, setFirewallRules] = useState<FirewallRuleItem[]>([]);
+  const [loadingFirewall, setLoadingFirewall] = useState(false);
+  const [blockExePath, setBlockExePath] = useState("");
+
+  const [lanDevices, setLanDevices] = useState<LanDevice[]>([]);
+  const [loadingLan, setLoadingLan] = useState(false);
 
   const [audit, setAudit] = useState<SecurityAuditReport | null>(null);
   const [loadingAudit, setLoadingAudit] = useState(false);
@@ -147,6 +176,54 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({ onToast }) => {
     }
   };
 
+  const loadFirewall = async () => {
+    setLoadingFirewall(true);
+    try {
+      setFirewallRules(await api.listFirewallBlocks());
+    } catch (e) {
+      onToast("error", String(e));
+    } finally {
+      setLoadingFirewall(false);
+    }
+  };
+
+  const loadLan = async () => {
+    setLoadingLan(true);
+    try {
+      setLanDevices(await api.scanLanDevices());
+    } catch (e) {
+      onToast("error", String(e));
+    } finally {
+      setLoadingLan(false);
+    }
+  };
+
+  const handleBlockApp = async (overridePath?: string) => {
+    const p = (overridePath ?? blockExePath).trim();
+    if (!p) {
+      onToast("info", "Pilih file .exe aplikasi terlebih dahulu.");
+      return;
+    }
+    try {
+      const msg = await api.blockAppFirewall(p);
+      onToast("success", msg);
+      setBlockExePath("");
+      loadFirewall();
+    } catch (e) {
+      onToast("error", String(e));
+    }
+  };
+
+  const handleUnblockRule = async (displayName: string) => {
+    try {
+      const msg = await api.unblockAppFirewall(displayName);
+      onToast("success", msg);
+      loadFirewall();
+    } catch (e) {
+      onToast("error", String(e));
+    }
+  };
+
   useEffect(() => {
     loadAudit();
     loadPrivacy();
@@ -157,6 +234,8 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({ onToast }) => {
     if (subTab === "startup" && startups.length === 0) loadStartupsAndTasks();
     if (subTab === "network" && connections.length === 0) loadNetworkAll();
     if (subTab === "events" && events.length === 0) loadEvents();
+    if (subTab === "firewall" && firewallRules.length === 0) loadFirewall();
+    if (subTab === "lan" && lanDevices.length === 0) loadLan();
   }, [subTab]);
 
   const handleDeleteStartup = async (item: StartupItem) => {
@@ -225,6 +304,13 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({ onToast }) => {
           {(
             [
               { id: "audit", label: "Audit", icon: ShieldCheck },
+              {
+                id: "watchdog",
+                label: watchdogEvents.length > 0 ? `Watchdog (${watchdogEvents.length})` : "Watchdog",
+                icon: BellRing,
+              },
+              { id: "firewall", label: "Firewall Blocker", icon: Ban },
+              { id: "lan", label: "LAN Devices", icon: Laptop },
               { id: "threats", label: "Threat Radar", icon: Radar },
               {
                 id: "privacy",
@@ -338,6 +424,192 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({ onToast }) => {
                 </div>
               );
             })}
+          </div>
+        </div>
+      )}
+
+      {/* SUBTAB WATCHDOG FEED */}
+      {subTab === "watchdog" && (
+        <div className="space-y-4">
+          <div className="rounded-xl bg-slate-900 border border-slate-800 p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="text-slate-300">
+              <strong>Live Security &amp; Privacy Watchdog</strong> memantau aktivasi Kamera/Mikrofon
+              baru dan penambahan item Registry Startup secara real-time di background.
+            </div>
+            {watchdogEvents.length > 0 && (
+              <button
+                onClick={onClearWatchdog}
+                className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-medium cursor-pointer"
+              >
+                Bersihkan Log
+              </button>
+            )}
+          </div>
+          {watchdogEvents.length === 0 ? (
+            <div className="rounded-xl bg-slate-900 border border-slate-800 p-8 text-center space-y-2">
+              <ShieldCheck className="w-9 h-9 text-emerald-400 mx-auto" />
+              <div className="text-sm font-semibold text-slate-100">
+                Belum Ada Aktivitas Mencurigakan
+              </div>
+              <p className="text-xs text-slate-400">
+                Watchdog aktif berjaga. Setiap kali ada aplikasi baru mengakses kamera/mikrofon atau
+                menambah startup, log dan notifikasi Windows akan muncul di sini.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {watchdogEvents.map((ev) => (
+                <div
+                  key={ev.id}
+                  className="rounded-xl bg-slate-900 border border-amber-500/35 p-3.5 flex items-start justify-between gap-3 text-xs"
+                >
+                  <div>
+                    <div className="font-semibold text-amber-300">{ev.title}</div>
+                    <div className="text-slate-300 mt-0.5">{ev.detail}</div>
+                  </div>
+                  <span className="font-mono text-[11px] text-slate-500 shrink-0">{ev.time}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* SUBTAB APP FIREWALL BLOCKER */}
+      {subTab === "firewall" && (
+        <div className="space-y-4">
+          <div className="rounded-xl bg-slate-900 border border-slate-800 p-4 space-y-3">
+            <div className="text-xs text-slate-300">
+              Blokir akses internet (Outbound &amp; Inbound) untuk aplikasi <code>.exe</code> tertentu
+              melalui Windows Defender Firewall. Memerlukan <strong>Mode Administrator</strong>.
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="text"
+                value={blockExePath}
+                onChange={(e) => setBlockExePath(e.target.value)}
+                placeholder="Path lengkap file .exe yang ingin diblokir akses internetnya..."
+                className="flex-1 min-w-[240px] px-3 py-2 rounded-lg bg-slate-950 border border-slate-800 text-xs text-slate-100 font-mono focus:outline-none focus:border-cyan-500/60"
+              />
+              <button
+                onClick={async () => {
+                  const picked = await api.pickFile();
+                  if (picked) setBlockExePath(picked);
+                }}
+                className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 cursor-pointer"
+              >
+                Pilih .exe...
+              </button>
+              <button
+                onClick={() => handleBlockApp()}
+                className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-xs font-semibold text-white cursor-pointer"
+              >
+                <Ban className="w-3.5 h-3.5" />
+                Blokir Internet
+              </button>
+              <button
+                onClick={loadFirewall}
+                className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                title="Refresh rule Firewall"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loadingFirewall ? "animate-spin" : ""}`} />
+              </button>
+            </div>
+          </div>
+
+          <div className="rounded-xl bg-slate-900 border border-slate-800 overflow-hidden">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead className="bg-slate-950 border-b border-slate-800 text-slate-400 text-[11px] uppercase">
+                <tr>
+                  <th className="py-2.5 px-4">Rule Name</th>
+                  <th className="py-2.5 px-3">Arah</th>
+                  <th className="py-2.5 px-3">Program</th>
+                  <th className="py-2.5 px-4 text-right">Aksi</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800/60">
+                {firewallRules.map((r) => (
+                  <tr key={r.displayName} className="hover:bg-slate-800/40">
+                    <td className="py-2.5 px-4 font-semibold text-slate-100">{r.displayName}</td>
+                    <td className="py-2.5 px-3">
+                      <span className="px-2 py-0.5 rounded bg-rose-500/15 text-rose-300 text-[10px] font-bold">
+                        {r.direction}
+                      </span>
+                    </td>
+                    <td className="py-2.5 px-3 font-mono text-[11px] text-slate-400 max-w-[320px] truncate" title={r.program}>
+                      {r.program}
+                    </td>
+                    <td className="py-2.5 px-4 text-right">
+                      <button
+                        onClick={() => handleUnblockRule(r.displayName)}
+                        className="px-2.5 py-1 rounded-md bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 text-[11px] font-semibold cursor-pointer"
+                      >
+                        Buka Blokir
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+                {firewallRules.length === 0 && (
+                  <tr>
+                    <td colSpan={4} className="py-8 text-center text-slate-500">
+                      Belum ada aplikasi yang diblokir oleh MyDevice.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* SUBTAB LAN / WI-FI DEVICES SCANNER */}
+      {subTab === "lan" && (
+        <div className="space-y-4">
+          <div className="flex items-center justify-between">
+            <p className="text-xs text-slate-400">
+              Daftar perangkat aktif di jaringan Wi-Fi / LAN yang sama (berdasarkan tabel ARP Windows)
+            </p>
+            <button
+              onClick={loadLan}
+              disabled={loadingLan}
+              className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs text-slate-200 cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loadingLan ? "animate-spin" : ""}`} />
+              Scan Ulang ({lanDevices.length})
+            </button>
+          </div>
+          <div className="rounded-xl bg-slate-900 border border-slate-800 overflow-hidden">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead className="bg-slate-950 border-b border-slate-800 text-slate-400 text-[11px] uppercase">
+                <tr>
+                  <th className="py-2.5 px-4">IP Perangkat</th>
+                  <th className="py-2.5 px-3">MAC Address</th>
+                  <th className="py-2.5 px-3">Tipe</th>
+                  <th className="py-2.5 px-4">Interface Lokal</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800/60 font-mono text-[11px]">
+                {lanDevices.map((d, i) => (
+                  <tr key={`${d.ip}-${d.mac}-${i}`} className="hover:bg-slate-800/40">
+                    <td className="py-2.5 px-4 font-bold text-cyan-300">{d.ip}</td>
+                    <td className="py-2.5 px-3 text-slate-200">{d.mac}</td>
+                    <td className="py-2.5 px-3 font-sans">
+                      <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-300 text-[10px]">
+                        {d.entryType}
+                      </span>
+                    </td>
+                    <td className="py-2.5 px-4 text-slate-400">{d.interfaceIp}</td>
+                  </tr>
+                ))}
+                {lanDevices.length === 0 && (
+                  <tr>
+                    <td colSpan={4} className="py-8 text-center font-sans text-slate-500">
+                      Tidak ada perangkat tetangga LAN terdeteksi di tabel ARP saat ini.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
           </div>
         </div>
       )}
