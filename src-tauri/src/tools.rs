@@ -1,0 +1,551 @@
+use crate::models::{
+    ActionResponse, BatteryHealthReport, DiskHealthInfo, HardwareSpec, PowerPlanInfo,
+};
+use crate::monitor::{capture_snapshot, run_hidden_powershell, MonitorState};
+use crate::security::run_security_audit;
+use chrono::Local;
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+use std::sync::Mutex;
+
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+#[cfg(windows)]
+use winreg::enums::*;
+#[cfg(windows)]
+use winreg::RegKey;
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+pub fn get_hardware_spec() -> Result<HardwareSpec, String> {
+    let script = r#"
+$cs = Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue | Select-Object -First 1
+$cpu = Get-CimInstance Win32_Processor -ErrorAction SilentlyContinue | Select-Object -First 1
+$gpus = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | ForEach-Object { $_.Name })
+$mb = Get-CimInstance Win32_BaseBoard -ErrorAction SilentlyContinue | Select-Object -First 1
+$bios = Get-CimInstance Win32_BIOS -ErrorAction SilentlyContinue | Select-Object -First 1
+$os = Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue | Select-Object -First 1
+$ramSticks = @(Get-CimInstance Win32_PhysicalMemory -ErrorAction SilentlyContinue)
+$ramTotalGB = [math]::Round(($ramSticks | Measure-Object -Property Capacity -Sum).Sum / 1GB, 1)
+$ramSpeed = ($ramSticks | Select-Object -First 1).Speed
+$ramDesc = "$ramTotalGB GB ($($ramSticks.Count) slot" + $(if ($ramSpeed) { ", $ramSpeed MHz)" } else { ")" })
+$ips = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' } | Select-Object -ExpandProperty IPAddress)
+
+$obj = [PSCustomObject]@{
+    computerName = [string]$env:COMPUTERNAME
+    manufacturer = [string]$cs.Manufacturer
+    model = [string]$cs.Model
+    cpu = [string]$cpu.Name
+    gpu = $gpus
+    motherboard = ([string]$mb.Manufacturer + " " + [string]$mb.Product).Trim()
+    bios = ([string]$bios.Manufacturer + " " + [string]$bios.SMBIOSBIOSVersion).Trim()
+    ramSummary = $ramDesc
+    osName = [string]$os.Caption
+    osBuild = ("Build " + [string]$os.BuildNumber + " (" + [string]$os.OSArchitecture + ")")
+    ipv4Addresses = $ips
+}
+$obj | ConvertTo-Json -Compress
+"#;
+
+    let out = run_hidden_powershell(script)?;
+    serde_json::from_str::<HardwareSpec>(&out)
+        .map_err(|e| format!("Gagal mem-parsing info hardware: {e}"))
+}
+
+pub fn get_disk_health() -> Result<Vec<DiskHealthInfo>, String> {
+    let script = r#"
+$disks = Get-PhysicalDisk -ErrorAction SilentlyContinue | ForEach-Object {
+    $rel = $_ | Get-StorageReliabilityCounter -ErrorAction SilentlyContinue
+    [PSCustomObject]@{
+        friendlyName = [string]$_.FriendlyName
+        mediaType = [string]$_.MediaType
+        busType = [string]$_.BusType
+        healthStatus = [string]$_.HealthStatus
+        sizeGb = [math]::Round($_.Size / 1GB, 1)
+        temperatureC = if ($rel -and $null -ne $rel.Temperature -and $rel.Temperature -gt 0) { [int]$rel.Temperature } else { $null }
+        wearPercent = if ($rel -and $null -ne $rel.Wear) { [uint32]$rel.Wear } else { $null }
+        powerOnHours = if ($rel -and $null -ne $rel.PowerOnHours -and $rel.PowerOnHours -gt 0) { [uint64]$rel.PowerOnHours } else { $null }
+        readErrors = if ($rel -and $null -ne $rel.ReadErrorsTotal) { [uint64]$rel.ReadErrorsTotal } else { $null }
+        writeErrors = if ($rel -and $null -ne $rel.WriteErrorsTotal) { [uint64]$rel.WriteErrorsTotal } else { $null }
+    }
+}
+if ($null -eq $disks) { Write-Output "[]" } else { @($disks) | ConvertTo-Json -Compress }
+"#;
+    let out = run_hidden_powershell(script)?;
+    if out.is_empty() || out == "[]" {
+        return Ok(vec![]);
+    }
+    serde_json::from_str::<Vec<DiskHealthInfo>>(&out)
+        .map_err(|e| format!("Gagal membaca status kesehatan SSD/HDD: {e}"))
+}
+
+pub fn get_power_plans() -> Result<Vec<PowerPlanInfo>, String> {
+    let mut cmd = Command::new("powercfg");
+    cmd.arg("/list");
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let out = cmd
+        .output()
+        .map_err(|e| format!("Gagal membaca daftar Power Plan: {e}"))?;
+    let text = String::from_utf8_lossy(&out.stdout);
+
+    let mut plans = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(guid_pos) = trimmed.find("GUID:") {
+            let rest = trimmed[guid_pos + 5..].trim();
+            let mut parts = rest.splitn(2, ' ');
+            let guid = parts.next().unwrap_or("").trim().to_string();
+            let tail = parts.next().unwrap_or("").trim();
+            let is_active = tail.ends_with('*');
+            let name = if let (Some(l), Some(r)) = (tail.find('('), tail.rfind(')')) {
+                tail[l + 1..r].to_string()
+            } else {
+                tail.trim_end_matches('*').trim().to_string()
+            };
+            if !guid.is_empty() {
+                plans.push(PowerPlanInfo {
+                    guid,
+                    name,
+                    is_active,
+                });
+            }
+        }
+    }
+    Ok(plans)
+}
+
+pub fn set_power_plan(guid: &str) -> Result<String, String> {
+    let clean = guid.trim();
+    if clean.len() < 10 || !clean.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
+        return Err("GUID Power Plan tidak valid.".into());
+    }
+    let mut cmd = Command::new("powercfg");
+    cmd.args(["/setactive", clean]);
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let out = cmd
+        .output()
+        .map_err(|e| format!("Gagal mengganti Power Plan: {e}"))?;
+    if out.status.success() {
+        Ok("Power Plan berhasil diganti!".into())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
+pub fn get_autostart_enabled() -> bool {
+    #[cfg(windows)]
+    {
+        RegKey::predef(HKEY_CURRENT_USER)
+            .open_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Run")
+            .and_then(|k| k.get_value::<String, _>("MyDevice"))
+            .is_ok()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+pub fn set_autostart_enabled(enabled: bool) -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        let key = RegKey::predef(HKEY_CURRENT_USER)
+            .open_subkey_with_flags(
+                "Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+                KEY_SET_VALUE,
+            )
+            .map_err(|e| format!("Gagal membuka Registry Startup: {e}"))?;
+        if enabled {
+            let exe = std::env::current_exe()
+                .map_err(|e| format!("Gagal membaca lokasi aplikasi: {e}"))?;
+            let val = format!("\"{}\" --minimized", exe.to_string_lossy());
+            key.set_value("MyDevice", &val)
+                .map_err(|e| format!("Gagal mengaktifkan Auto-Start: {e}"))?;
+            Ok("Auto-Start diaktifkan! MyDevice akan otomatis berjalan di tray saat Windows menyala.".into())
+        } else {
+            let _ = key.delete_value("MyDevice");
+            Ok("Auto-Start dinonaktifkan.".into())
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = enabled;
+        Err("Hanya didukung di Windows.".into())
+    }
+}
+
+pub fn export_health_report(state: &Mutex<MonitorState>) -> Result<String, String> {
+    let snap = capture_snapshot(state)?;
+    let hw = get_hardware_spec().ok();
+    let battery = get_battery_health().ok();
+    let disks_health = get_disk_health().unwrap_or_default();
+    let sec = run_security_audit();
+
+    let now_str = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    let file_stamp = Local::now().format("%Y%m%d-%H%M%S").to_string();
+
+    let desktop = std::env::var("USERPROFILE")
+        .map(|u| format!("{}\\Desktop", u))
+        .unwrap_or_else(|_| std::env::var("TEMP").unwrap_or_else(|_| "C:\\".into()));
+    let target_dir = if Path::new(&desktop).exists() {
+        desktop
+    } else {
+        std::env::var("TEMP").unwrap_or_else(|_| "C:\\".into())
+    };
+    let report_path = format!("{}\\MyDevice-Health-Report-{}.html", target_dir, file_stamp);
+
+    let disk_rows: String = snap
+        .disks
+        .iter()
+        .map(|d| {
+            format!(
+                "<tr><td><strong>{}</strong> ({})</td><td>{} / {}</td><td>{:.1} GB / {:.1} GB ({:.1}%)</td></tr>",
+                d.mount_point,
+                d.name,
+                d.file_system,
+                d.kind,
+                d.used_space as f64 / 1e9,
+                d.total_space as f64 / 1e9,
+                d.used_percent
+            )
+        })
+        .collect();
+
+    let smart_rows: String = disks_health
+        .iter()
+        .map(|d| {
+            format!(
+                "<tr><td>{}</td><td>{} ({})</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                d.friendly_name,
+                d.media_type,
+                d.bus_type,
+                d.health_status,
+                d.temperature_c
+                    .map(|t| format!("{}°C", t))
+                    .unwrap_or_else(|| "-".into()),
+                d.wear_percent
+                    .map(|w| format!("{}% wear", w))
+                    .unwrap_or_else(|| "-".into())
+            )
+        })
+        .collect();
+
+    let sec_rows: String = sec
+        .checks
+        .iter()
+        .map(|c| {
+            format!(
+                "<tr><td><strong>{}</strong></td><td><span class='badge {}'>{}</span></td><td>{} — {}</td></tr>",
+                c.title,
+                c.status,
+                c.status.to_uppercase(),
+                c.summary,
+                c.detail
+            )
+        })
+        .collect();
+
+    let gpu_text = snap
+        .gpu
+        .as_ref()
+        .map(|g| {
+            format!(
+                "{} (Load: {} | Temp: {})",
+                g.name,
+                g.utilization_percent
+                    .map(|u| format!("{:.0}%", u))
+                    .unwrap_or_else(|| "-".into()),
+                g.temperature_c
+                    .map(|t| format!("{:.0}°C", t))
+                    .unwrap_or_else(|| "-".into())
+            )
+        })
+        .unwrap_or_else(|| "-".into());
+
+    let bat_text = battery
+        .as_ref()
+        .map(|b| {
+            if b.has_battery {
+                format!(
+                    "{}% ({}) | Health: {} | Cycles: {} | Plan: {}",
+                    b.charge_percent,
+                    b.status,
+                    b.health_percent
+                        .map(|h| format!("{:.1}%", h))
+                        .unwrap_or_else(|| "N/A".into()),
+                    b.cycle_count
+                        .map(|c| c.to_string())
+                        .unwrap_or_else(|| "-".into()),
+                    b.power_plan
+                )
+            } else {
+                format!("Desktop / AC Power | Plan: {}", b.power_plan)
+            }
+        })
+        .unwrap_or_else(|| "-".into());
+
+    let html = format!(
+        r#"<!doctype html>
+<html lang="id"><head><meta charset="utf-8"><title>MyDevice Health Report — {host}</title>
+<style>
+body{{font-family:'Segoe UI',system-ui,sans-serif;background:#0f172a;color:#e2e8f0;margin:0;padding:32px;line-height:1.5}}
+.wrap{{max-width:960px;margin:0 auto}}
+h1{{margin:0 0 6px;color:#38bdf8}} .sub{{color:#94a3b8;font-size:13px;margin-bottom:24px}}
+.card{{background:#1e293b;border:1px solid #334155;border-radius:14px;padding:20px;margin-bottom:18px}}
+h2{{margin:0 0 12px;font-size:16px;color:#f8fafc;border-bottom:1px solid #334155;padding-bottom:8px}}
+table{{width:100%;border-collapse:collapse;font-size:13px}}
+th,td{{text-align:left;padding:8px 10px;border-bottom:1px solid #334155}}
+th{{color:#94a3b8;font-size:11px;text-transform:uppercase}}
+.kpi{{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:18px}}
+.kpi div{{background:#1e293b;border:1px solid #334155;border-radius:12px;padding:14px}}
+.kpi small{{color:#94a3b8;display:block;font-size:11px}} .kpi strong{{font-size:20px;color:#34d399}}
+.badge{{padding:2px 8px;border-radius:99px;font-size:11px;font-weight:700}}
+.ok{{background:#064e3b;color:#34d399}} .warning{{background:#78350f;color:#fbbf24}}
+.critical{{background:#7f1d1d;color:#f87171}} .unknown{{background:#334155;color:#cbd5e1}}
+@media print{{body{{background:#fff;color:#0f172a}} .card,.kpi div{{background:#fff;border-color:#cbd5e1}}}}
+</style></head><body><div class="wrap">
+<h1>MyDevice Pro — Laporan Kesehatan Perangkat</h1>
+<div class="sub">Host: <strong>{host}</strong> &middot; User: {user} &middot; Dibuat: {now}</div>
+<div class="kpi">
+<div><small>Skor Keamanan</small><strong>{score}/100</strong></div>
+<div><small>CPU Load</small><strong>{cpu:.1}%</strong></div>
+<div><small>RAM Terpakai</small><strong>{ram:.1}%</strong></div>
+<div><small>Proses Aktif</small><strong>{procs}</strong></div>
+</div>
+<div class="card"><h2>Spesifikasi Perangkat</h2>
+<table>
+<tr><th>Sistem Operasi</th><td>{os} (Kernel {kernel})</td></tr>
+<tr><th>Model Perangkat</th><td>{model}</td></tr>
+<tr><th>Processor</th><td>{cpu_brand} ({cores} logical)</td></tr>
+<tr><th>GPU</th><td>{gpu}</td></tr>
+<tr><th>RAM</th><td>{ram_spec}</td></tr>
+<tr><th>Baterai & Power Plan</th><td>{bat}</td></tr>
+</table></div>
+<div class="card"><h2>Storage Partisi</h2>
+<table><thead><tr><th>Drive</th><th>Format</th><th>Penggunaan</th></tr></thead><tbody>{disk_rows}</tbody></table></div>
+<div class="card"><h2>Kesehatan SSD / HDD (S.M.A.R.T.)</h2>
+<table><thead><tr><th>Model</th><th>Tipe</th><th>Status</th><th>Suhu</th><th>Wear</th></tr></thead><tbody>{smart_rows}</tbody></table></div>
+<div class="card"><h2>Audit Keamanan Windows</h2>
+<table><thead><tr><th>Pemeriksaan</th><th>Status</th><th>Detail</th></tr></thead><tbody>{sec_rows}</tbody></table></div>
+</div></body></html>"#,
+        host = snap.hostname,
+        user = snap.username,
+        now = now_str,
+        score = sec.score,
+        cpu = snap.cpu_usage,
+        ram = snap.memory_percent,
+        procs = snap.process_count,
+        os = snap.os_version,
+        kernel = snap.kernel_version,
+        model = hw
+            .as_ref()
+            .map(|h| format!("{} {}", h.manufacturer, h.model))
+            .unwrap_or_else(|| "-".into()),
+        cpu_brand = snap.cpu_brand,
+        cores = snap.cpu_cores.len(),
+        gpu = gpu_text,
+        ram_spec = hw
+            .as_ref()
+            .map(|h| h.ram_summary.clone())
+            .unwrap_or_else(|| format!("{:.1} GB", snap.memory_total as f64 / 1073741824.0)),
+        bat = bat_text,
+        disk_rows = disk_rows,
+        smart_rows = if smart_rows.is_empty() {
+            "<tr><td colspan='5'>Sensor S.M.A.R.T. tidak tersedia / memerlukan hak Administrator</td></tr>".into()
+        } else {
+            smart_rows
+        },
+        sec_rows = sec_rows,
+    );
+
+    fs::write(&report_path, html)
+        .map_err(|e| format!("Gagal menyimpan laporan HTML: {e}"))?;
+
+    let _ = Command::new("cmd")
+        .args(["/C", "start", "", &report_path])
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn();
+
+    Ok(report_path)
+}
+
+pub fn get_battery_health() -> Result<BatteryHealthReport, String> {
+    let script = r#"
+$b = Get-CimInstance -ClassName Win32_Battery -ErrorAction SilentlyContinue | Select-Object -First 1
+$planRaw = powercfg /getactivescheme 2>$null | Out-String
+$plan = if ($planRaw -match '\((.+)\)') { $Matches[1] } else { "Default" }
+
+if ($null -eq $b) {
+    $obj = [PSCustomObject]@{
+        hasBattery = $false
+        name = "Desktop / No Battery"
+        status = "AC Power"
+        chargePercent = 100
+        designCapacityMwh = $null
+        fullChargeCapacityMwh = $null
+        healthPercent = $null
+        cycleCount = $null
+        powerPlan = $plan
+    }
+    $obj | ConvertTo-Json -Compress
+    exit 0
+}
+
+$staticData = Get-CimInstance -Namespace root\wmi -ClassName BatteryStaticData -ErrorAction SilentlyContinue | Select-Object -First 1
+$fullData = Get-CimInstance -Namespace root\wmi -ClassName BatteryFullChargedCapacity -ErrorAction SilentlyContinue | Select-Object -First 1
+$cycleData = Get-CimInstance -Namespace root\wmi -ClassName BatteryCycleCount -ErrorAction SilentlyContinue | Select-Object -First 1
+
+$design = if ($staticData -and $staticData.DesignedCapacity -gt 0) { [uint64]$staticData.DesignedCapacity } else { $null }
+$full = if ($fullData -and $fullData.FullChargedCapacity -gt 0) { [uint64]$fullData.FullChargedCapacity } else { $null }
+$cycles = if ($cycleData -and $cycleData.CycleCount -gt 0) { [uint32]$cycleData.CycleCount } else { $null }
+$health = if ($design -and $full -and $design -gt 0) { [math]::Round(($full / $design) * 100, 1) } else { $null }
+
+$stMap = @{ 1="Discharging"; 2="AC Power"; 3="Fully Charged"; 4="Low"; 5="Critical"; 6="Charging"; 7="Charging High"; 8="Charging Low"; 9="Charging Critical" }
+$stText = $stMap[[int]$b.BatteryStatus]
+if (-not $stText) { $stText = "Active" }
+
+$obj = [PSCustomObject]@{
+    hasBattery = $true
+    name = [string]$b.Name
+    status = $stText
+    chargePercent = [int]$b.EstimatedChargeRemaining
+    designCapacityMwh = $design
+    fullChargeCapacityMwh = $full
+    healthPercent = $health
+    cycleCount = $cycles
+    powerPlan = $plan
+}
+$obj | ConvertTo-Json -Compress
+"#;
+
+    let out = run_hidden_powershell(script)?;
+    serde_json::from_str::<BatteryHealthReport>(&out)
+        .map_err(|e| format!("Gagal mem-parsing laporan baterai: {e}"))
+}
+
+pub fn open_path_in_explorer(path_str: &str) -> Result<String, String> {
+    let p = Path::new(path_str);
+    if !p.exists() {
+        return Err(format!("Path tidak ditemukan: {}", path_str));
+    }
+    let mut cmd = Command::new("explorer");
+    if p.is_file() {
+        cmd.arg(format!("/select,{}", path_str));
+    } else {
+        cmd.arg(path_str);
+    }
+    cmd.spawn()
+        .map_err(|e| format!("Gagal membuka Windows Explorer: {e}"))?;
+    Ok("Windows Explorer dibuka.".into())
+}
+
+pub fn run_quick_action(action: &str) -> Result<ActionResponse, String> {
+    match action {
+        "flush_dns" => {
+            let mut cmd = Command::new("ipconfig");
+            cmd.arg("/flushdns");
+            #[cfg(windows)]
+            cmd.creation_flags(CREATE_NO_WINDOW);
+            let out = cmd.output().map_err(|e| format!("Gagal flush DNS: {e}"))?;
+            let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            Ok(ActionResponse {
+                ok: out.status.success(),
+                message: "DNS Resolver Cache berhasil dibersihkan.".into(),
+                output: Some(text),
+            })
+        }
+        "battery_report" => {
+            let temp = std::env::var("TEMP").unwrap_or_else(|_| "C:\\Windows\\Temp".into());
+            let report_path = format!("{}\\mydevice-battery-report.html", temp);
+            let mut cmd = Command::new("powercfg");
+            cmd.args(["/batteryreport", "/output", &report_path]);
+            #[cfg(windows)]
+            cmd.creation_flags(CREATE_NO_WINDOW);
+            let out = cmd
+                .output()
+                .map_err(|e| format!("Gagal membuat battery report: {e}"))?;
+            if out.status.success() {
+                let _ = Command::new("cmd")
+                    .args(["/C", "start", "", &report_path])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .spawn();
+                Ok(ActionResponse {
+                    ok: true,
+                    message: format!("Battery Report dibuat dan dibuka: {}", report_path),
+                    output: Some(report_path),
+                })
+            } else {
+                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                Ok(ActionResponse {
+                    ok: false,
+                    message: "Gagal membuat laporan baterai (mungkin perangkat tidak memiliki baterai).".into(),
+                    output: Some(err),
+                })
+            }
+        }
+        "defender_quick_scan" => {
+            let out = run_hidden_powershell("Start-MpScan -ScanType QuickScan -AsJob | Out-Null; Write-Output 'Quick Scan Windows Defender dimulai di latar belakang.'")?;
+            Ok(ActionResponse {
+                ok: true,
+                message: "Quick Scan Windows Defender dimulai!".into(),
+                output: Some(out),
+            })
+        }
+        "open_windows_security" => {
+            let _ = Command::new("explorer").arg("windowsdefender:").spawn();
+            Ok(ActionResponse {
+                ok: true,
+                message: "Windows Security dibuka.".into(),
+                output: None,
+            })
+        }
+        "open_windows_update" => {
+            let _ = Command::new("explorer").arg("ms-settings:windowsupdate").spawn();
+            Ok(ActionResponse {
+                ok: true,
+                message: "Windows Update dibuka.".into(),
+                output: None,
+            })
+        }
+        "open_task_manager" => {
+            let _ = Command::new("cmd")
+                .args(["/C", "start", "taskmgr"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn();
+            Ok(ActionResponse {
+                ok: true,
+                message: "Task Manager dibuka.".into(),
+                output: None,
+            })
+        }
+        "open_resource_monitor" => {
+            let _ = Command::new("perfmon").arg("/res").spawn();
+            Ok(ActionResponse {
+                ok: true,
+                message: "Resource Monitor dibuka.".into(),
+                output: None,
+            })
+        }
+        "restart_as_admin" => {
+            let exe = std::env::current_exe()
+                .map_err(|e| format!("Gagal mendapatkan path aplikasi: {e}"))?;
+            let exe_str = exe.to_string_lossy().replace('\'', "''");
+            let script = format!("Start-Process -FilePath '{}' -Verb RunAs", exe_str);
+            run_hidden_powershell(&script)?;
+            std::thread::spawn(|| {
+                std::thread::sleep(std::time::Duration::from_millis(350));
+                std::process::exit(0);
+            });
+            Ok(ActionResponse {
+                ok: true,
+                message: "Membuka ulang MyDevice dengan hak Administrator...".into(),
+                output: None,
+            })
+        }
+        _ => Err(format!("Aksi tidak dikenal: {}", action)),
+    }
+}

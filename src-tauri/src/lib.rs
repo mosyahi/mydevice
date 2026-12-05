@@ -1,0 +1,499 @@
+mod models;
+mod monitor;
+mod security;
+mod storage;
+mod tools;
+
+use models::{
+    ActionResponse, BatteryHealthReport, CleanResult, CleanerCategory, DevJunkScanResult,
+    DiskHealthInfo, DuplicateScanResult, FileSecurityReport, HardwareSpec, InstalledApp,
+    NetworkConnection, NetworkDiagnostics, PowerPlanInfo, PrivacyAccessEntry, ProcessEntry,
+    ScheduledTaskItem, SecurityAuditReport, StartupItem, StorageAnalysis, SuspiciousProcess,
+    SystemEventItem, SystemSnapshot,
+};
+use monitor::MonitorState;
+use std::sync::{Arc, Mutex};
+use tauri::{
+    menu::{Menu, MenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder,
+};
+use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
+use tauri_plugin_notification::NotificationExt;
+
+fn toggle_main_window(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let visible = win.is_visible().unwrap_or(true);
+        let minimized = win.is_minimized().unwrap_or(false);
+        if visible && !minimized {
+            let _ = win.hide();
+        } else {
+            let _ = win.show();
+            let _ = win.unminimize();
+            let _ = win.set_focus();
+        }
+    }
+}
+
+fn toggle_widget_internal(app: &AppHandle) -> Result<bool, String> {
+    if let Some(win) = app.get_webview_window("widget") {
+        if win.is_visible().unwrap_or(false) {
+            let _ = win.hide();
+            return Ok(false);
+        } else {
+            let _ = win.show();
+            let _ = win.set_focus();
+            return Ok(true);
+        }
+    }
+
+    let win = WebviewWindowBuilder::new(app, "widget", WebviewUrl::App("index.html#widget".into()))
+        .title("MyDevice HUD")
+        .inner_size(340.0, 124.0)
+        .resizable(false)
+        .decorations(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .build()
+        .map_err(|e| format!("Gagal membuat Mini Widget: {e}"))?;
+    let _ = win.show();
+    Ok(true)
+}
+
+#[tauri::command]
+async fn get_system_snapshot(
+    app: AppHandle,
+    state: State<'_, Arc<Mutex<MonitorState>>>,
+) -> Result<SystemSnapshot, String> {
+    let st = Arc::clone(state.inner());
+    let snap = tauri::async_runtime::spawn_blocking(move || monitor::capture_snapshot(&st))
+        .await
+        .map_err(|e| format!("Gagal mengambil snapshot: {e}"))??;
+
+    // Live System Tray Tooltip update
+    if let Some(tray) = app.tray_by_id("main_tray") {
+        let bat_part = snap
+            .battery
+            .as_ref()
+            .map(|b| format!(" | Bat {}%", b.percent))
+            .unwrap_or_default();
+        let tip = format!(
+            "MyDevice — CPU {:.0}% | RAM {:.0}%{}",
+            snap.cpu_usage, snap.memory_percent, bat_part
+        );
+        let _ = tray.set_tooltip(Some(tip));
+    }
+
+    Ok(snap)
+}
+
+#[tauri::command]
+async fn get_processes(
+    state: State<'_, Arc<Mutex<MonitorState>>>,
+) -> Result<Vec<ProcessEntry>, String> {
+    let st = Arc::clone(state.inner());
+    tauri::async_runtime::spawn_blocking(move || monitor::list_processes(&st))
+        .await
+        .map_err(|e| format!("Gagal membaca proses: {e}"))?
+}
+
+#[tauri::command]
+async fn kill_process(
+    state: State<'_, Arc<Mutex<MonitorState>>>,
+    pid: u32,
+    kill_tree: Option<bool>,
+) -> Result<String, String> {
+    let st = Arc::clone(state.inner());
+    let tree = kill_tree.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || monitor::kill_process_by_pid(&st, pid, tree))
+        .await
+        .map_err(|e| format!("Gagal menghentikan proses: {e}"))?
+}
+
+#[tauri::command]
+async fn kill_app_by_name(
+    state: State<'_, Arc<Mutex<MonitorState>>>,
+    name: String,
+) -> Result<String, String> {
+    let st = Arc::clone(state.inner());
+    tauri::async_runtime::spawn_blocking(move || monitor::kill_all_processes_by_name(&st, &name))
+        .await
+        .map_err(|e| format!("Gagal menutup aplikasi: {e}"))?
+}
+
+#[tauri::command]
+async fn scan_cleaner() -> Result<Vec<CleanerCategory>, String> {
+    tauri::async_runtime::spawn_blocking(storage::scan_cleaner_targets)
+        .await
+        .map_err(|e| format!("Scan cleaner gagal: {e}"))
+}
+
+#[tauri::command]
+async fn run_cleaner(category_ids: Vec<String>) -> Result<CleanResult, String> {
+    tauri::async_runtime::spawn_blocking(move || storage::execute_clean(category_ids))
+        .await
+        .map_err(|e| format!("Proses pembersihan gagal: {e}"))
+}
+
+#[tauri::command]
+async fn analyze_storage(path: String) -> Result<StorageAnalysis, String> {
+    tauri::async_runtime::spawn_blocking(move || storage::analyze_storage_path(&path))
+        .await
+        .map_err(|e| format!("Analisis storage gagal: {e}"))?
+}
+
+#[tauri::command]
+async fn find_duplicates(path: String, min_size_kb: u64) -> Result<DuplicateScanResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        storage::find_duplicate_files(&path, min_size_kb.saturating_mul(1024))
+    })
+    .await
+    .map_err(|e| format!("Pencarian duplikat gagal: {e}"))?
+}
+
+#[tauri::command]
+async fn scan_dev_junk(path: String) -> Result<DevJunkScanResult, String> {
+    tauri::async_runtime::spawn_blocking(move || storage::scan_dev_project_junk(&path))
+        .await
+        .map_err(|e| format!("Scan project dev gagal: {e}"))?
+}
+
+#[tauri::command]
+async fn get_installed_apps() -> Result<Vec<InstalledApp>, String> {
+    tauri::async_runtime::spawn_blocking(storage::list_installed_apps)
+        .await
+        .map_err(|e| format!("Gagal membaca daftar aplikasi terpasang: {e}"))
+}
+
+#[tauri::command]
+async fn uninstall_app(uninstall_string: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || storage::launch_uninstaller(&uninstall_string))
+        .await
+        .map_err(|e| format!("Gagal membuka uninstaller: {e}"))?
+}
+
+#[tauri::command]
+async fn move_to_trash(paths: Vec<String>) -> Result<CleanResult, String> {
+    tauri::async_runtime::spawn_blocking(move || storage::move_paths_to_trash(paths))
+        .await
+        .map_err(|e| format!("Gagal memindahkan file ke Recycle Bin: {e}"))?
+}
+
+#[tauri::command]
+async fn run_security_audit() -> Result<SecurityAuditReport, String> {
+    tauri::async_runtime::spawn_blocking(security::run_security_audit)
+        .await
+        .map_err(|e| format!("Audit keamanan gagal: {e}"))
+}
+
+#[tauri::command]
+async fn get_startup_items() -> Result<Vec<StartupItem>, String> {
+    tauri::async_runtime::spawn_blocking(security::list_startup_items)
+        .await
+        .map_err(|e| format!("Gagal membaca daftar startup: {e}"))
+}
+
+#[tauri::command]
+async fn delete_startup_item(id: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || security::remove_startup_item(&id))
+        .await
+        .map_err(|e| format!("Gagal menghapus startup: {e}"))?
+}
+
+#[tauri::command]
+async fn get_network_connections(
+    state: State<'_, Arc<Mutex<MonitorState>>>,
+) -> Result<Vec<NetworkConnection>, String> {
+    let st = Arc::clone(state.inner());
+    tauri::async_runtime::spawn_blocking(move || security::list_network_connections(&st))
+        .await
+        .map_err(|e| format!("Gagal membaca koneksi jaringan: {e}"))?
+}
+
+#[tauri::command]
+async fn scan_suspicious_processes(
+    state: State<'_, Arc<Mutex<MonitorState>>>,
+) -> Result<Vec<SuspiciousProcess>, String> {
+    let st = Arc::clone(state.inner());
+    tauri::async_runtime::spawn_blocking(move || security::scan_suspicious_processes(&st))
+        .await
+        .map_err(|e| format!("Scan proses mencurigakan gagal: {e}"))?
+}
+
+#[tauri::command]
+async fn get_scheduled_tasks() -> Result<Vec<ScheduledTaskItem>, String> {
+    tauri::async_runtime::spawn_blocking(security::list_scheduled_tasks)
+        .await
+        .map_err(|e| format!("Gagal membaca Scheduled Tasks: {e}"))?
+}
+
+#[tauri::command]
+async fn get_privacy_access() -> Result<Vec<PrivacyAccessEntry>, String> {
+    tauri::async_runtime::spawn_blocking(security::list_privacy_access)
+        .await
+        .map_err(|e| format!("Gagal membaca log privasi: {e}"))
+}
+
+#[tauri::command]
+async fn get_network_diagnostics() -> Result<NetworkDiagnostics, String> {
+    tauri::async_runtime::spawn_blocking(security::get_network_diagnostics)
+        .await
+        .map_err(|e| format!("Gagal membaca diagnosa Wi-Fi/Ping: {e}"))
+}
+
+#[tauri::command]
+async fn get_system_events() -> Result<Vec<SystemEventItem>, String> {
+    tauri::async_runtime::spawn_blocking(security::list_system_events)
+        .await
+        .map_err(|e| format!("Gagal membaca Event Log: {e}"))?
+}
+
+#[tauri::command]
+async fn scan_file_security(
+    path: String,
+    vt_api_key: Option<String>,
+) -> Result<FileSecurityReport, String> {
+    security::inspect_file_security(path, vt_api_key).await
+}
+
+#[tauri::command]
+async fn get_hardware_spec() -> Result<HardwareSpec, String> {
+    tauri::async_runtime::spawn_blocking(tools::get_hardware_spec)
+        .await
+        .map_err(|e| format!("Gagal membaca spesifikasi hardware: {e}"))?
+}
+
+#[tauri::command]
+async fn get_disk_health() -> Result<Vec<DiskHealthInfo>, String> {
+    tauri::async_runtime::spawn_blocking(tools::get_disk_health)
+        .await
+        .map_err(|e| format!("Gagal membaca kesehatan SSD/HDD: {e}"))?
+}
+
+#[tauri::command]
+async fn get_power_plans() -> Result<Vec<PowerPlanInfo>, String> {
+    tauri::async_runtime::spawn_blocking(tools::get_power_plans)
+        .await
+        .map_err(|e| format!("Gagal membaca Power Plan: {e}"))?
+}
+
+#[tauri::command]
+async fn set_power_plan(guid: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || tools::set_power_plan(&guid))
+        .await
+        .map_err(|e| format!("Gagal mengganti Power Plan: {e}"))?
+}
+
+#[tauri::command]
+fn get_autostart() -> bool {
+    tools::get_autostart_enabled()
+}
+
+#[tauri::command]
+fn set_autostart(enabled: bool) -> Result<String, String> {
+    tools::set_autostart_enabled(enabled)
+}
+
+#[tauri::command]
+async fn export_health_report(
+    state: State<'_, Arc<Mutex<MonitorState>>>,
+) -> Result<String, String> {
+    let st = Arc::clone(state.inner());
+    tauri::async_runtime::spawn_blocking(move || tools::export_health_report(&st))
+        .await
+        .map_err(|e| format!("Gagal membuat laporan kesehatan: {e}"))?
+}
+
+#[tauri::command]
+async fn get_battery_health() -> Result<BatteryHealthReport, String> {
+    tauri::async_runtime::spawn_blocking(tools::get_battery_health)
+        .await
+        .map_err(|e| format!("Gagal membaca laporan baterai: {e}"))?
+}
+
+#[tauri::command]
+fn open_in_explorer(path: String) -> Result<String, String> {
+    tools::open_path_in_explorer(&path)
+}
+
+#[tauri::command]
+async fn run_quick_action(action: String) -> Result<ActionResponse, String> {
+    tauri::async_runtime::spawn_blocking(move || tools::run_quick_action(&action))
+        .await
+        .map_err(|e| format!("Aksi gagal dijalankan: {e}"))?
+}
+
+#[tauri::command]
+fn get_user_home() -> String {
+    std::env::var("USERPROFILE").unwrap_or_else(|_| "C:\\".to_string())
+}
+
+#[tauri::command]
+fn hide_to_tray(window: tauri::Window) -> Result<(), String> {
+    window.hide().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn toggle_widget(app: AppHandle) -> Result<bool, String> {
+    toggle_widget_internal(&app)
+}
+
+#[tauri::command]
+fn show_main_window(app: AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.show();
+        let _ = win.unminimize();
+        let _ = win.set_focus();
+    }
+}
+
+#[tauri::command]
+fn send_desktop_notification(app: AppHandle, title: String, body: String) -> Result<(), String> {
+    app.notification()
+        .builder()
+        .title(&title)
+        .body(&body)
+        .show()
+        .map_err(|e| format!("Notifikasi gagal: {e}"))
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let toggle_shortcut = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyM);
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(move |app, sc, event| {
+                    if sc == &toggle_shortcut && event.state() == ShortcutState::Pressed {
+                        toggle_main_window(app);
+                    }
+                })
+                .build(),
+        )
+        .manage(Arc::new(Mutex::new(MonitorState::new())))
+        .setup(move |app| {
+            // Register Ctrl+Shift+M globally (ignore if already bound by another app)
+            let _ = app.global_shortcut().register(toggle_shortcut);
+
+            // Start minimized to tray if launched with --minimized (from Auto-Start)
+            if std::env::args().any(|a| a == "--minimized") {
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = win.hide();
+                }
+            }
+
+            let show_i = MenuItem::with_id(app, "show", "Buka MyDevice (Ctrl+Shift+M)", true, None::<&str>)?;
+            let widget_i = MenuItem::with_id(app, "widget", "Toggle Mini HUD Widget", true, None::<&str>)?;
+            let balanced_i = MenuItem::with_id(app, "plan_balanced", "Power: Balanced", true, None::<&str>)?;
+            let saver_i = MenuItem::with_id(app, "plan_saver", "Power: Power Saver", true, None::<&str>)?;
+            let high_i = MenuItem::with_id(app, "plan_high", "Power: High Performance", true, None::<&str>)?;
+            let quit_i = MenuItem::with_id(app, "quit", "Keluar", true, None::<&str>)?;
+            let menu = Menu::with_items(
+                app,
+                &[&show_i, &widget_i, &balanced_i, &saver_i, &high_i, &quit_i],
+            )?;
+
+            let mut tray_builder = TrayIconBuilder::with_id("main_tray")
+                .menu(&menu)
+                .tooltip("MyDevice Pro — Monitor, Cleaner & Security")
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "show" => {
+                        if let Some(win) = app.get_webview_window("main") {
+                            let _ = win.show();
+                            let _ = win.unminimize();
+                            let _ = win.set_focus();
+                        }
+                    }
+                    "widget" => {
+                        let _ = toggle_widget_internal(app);
+                    }
+                    "plan_balanced" => {
+                        std::thread::spawn(|| {
+                            let _ = tools::set_power_plan("381b4222-f694-41f0-9685-ff5bb260df2e");
+                        });
+                    }
+                    "plan_saver" => {
+                        std::thread::spawn(|| {
+                            let _ = tools::set_power_plan("a1841308-3541-4fab-bc81-f71556f20b4a");
+                        });
+                    }
+                    "plan_high" => {
+                        std::thread::spawn(|| {
+                            let _ = tools::set_power_plan("8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c");
+                        });
+                    }
+                    "quit" => {
+                        app.exit(0);
+                    }
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        let app = tray.app_handle();
+                        if let Some(win) = app.get_webview_window("main") {
+                            let _ = win.show();
+                            let _ = win.unminimize();
+                            let _ = win.set_focus();
+                        }
+                    }
+                });
+
+            if let Some(icon) = app.default_window_icon() {
+                tray_builder = tray_builder.icon(icon.clone());
+            }
+
+            let _tray = tray_builder.build(app)?;
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_system_snapshot,
+            get_processes,
+            kill_process,
+            kill_app_by_name,
+            scan_cleaner,
+            run_cleaner,
+            analyze_storage,
+            find_duplicates,
+            scan_dev_junk,
+            get_installed_apps,
+            uninstall_app,
+            move_to_trash,
+            run_security_audit,
+            get_startup_items,
+            delete_startup_item,
+            get_network_connections,
+            scan_suspicious_processes,
+            get_scheduled_tasks,
+            get_privacy_access,
+            get_network_diagnostics,
+            get_system_events,
+            scan_file_security,
+            get_hardware_spec,
+            get_disk_health,
+            get_power_plans,
+            set_power_plan,
+            get_autostart,
+            set_autostart,
+            export_health_report,
+            get_battery_health,
+            open_in_explorer,
+            run_quick_action,
+            get_user_home,
+            hide_to_tray,
+            toggle_widget,
+            show_main_window,
+            send_desktop_notification
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running MyDevice application");
+}

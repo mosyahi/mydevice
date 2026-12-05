@@ -1,0 +1,98 @@
+import { invoke } from "@tauri-apps/api/core";
+import { open } from "@tauri-apps/plugin-dialog";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import type {
+  ActionResponse,
+  BatteryHealthReport,
+  CleanResult,
+  CleanerCategory,
+  DevJunkScanResult,
+  DiskHealthInfo,
+  DuplicateScanResult,
+  FileSecurityReport,
+  HardwareSpec,
+  InstalledApp,
+  NetworkConnection,
+  NetworkDiagnostics,
+  PowerPlanInfo,
+  PrivacyAccessEntry,
+  ProcessEntry,
+  ScheduledTaskItem,
+  SecurityAuditReport,
+  StartupItem,
+  StorageAnalysis,
+  SuspiciousProcess,
+  SystemEventItem,
+  SystemSnapshot,
+} from "./types";
+
+export const api = {
+  getSystemSnapshot: () => invoke<SystemSnapshot>("get_system_snapshot"),
+  getProcesses: () => invoke<ProcessEntry[]>("get_processes"),
+  killProcess: (pid: number, killTree = false) =>
+    invoke<string>("kill_process", { pid, killTree }),
+  killAppByName: (name: string) => invoke<string>("kill_app_by_name", { name }),
+
+  scanCleaner: () => invoke<CleanerCategory[]>("scan_cleaner"),
+  runCleaner: (categoryIds: string[]) => invoke<CleanResult>("run_cleaner", { categoryIds }),
+  analyzeStorage: (path: string) => invoke<StorageAnalysis>("analyze_storage", { path }),
+  findDuplicates: (path: string, minSizeKb: number) =>
+    invoke<DuplicateScanResult>("find_duplicates", { path, minSizeKb }),
+  scanDevJunk: (path: string) => invoke<DevJunkScanResult>("scan_dev_junk", { path }),
+  getInstalledApps: () => invoke<InstalledApp[]>("get_installed_apps"),
+  uninstallApp: (uninstallString: string) => invoke<string>("uninstall_app", { uninstallString }),
+  moveToTrash: (paths: string[]) => invoke<CleanResult>("move_to_trash", { paths }),
+
+  runSecurityAudit: () => invoke<SecurityAuditReport>("run_security_audit"),
+  getStartupItems: () => invoke<StartupItem[]>("get_startup_items"),
+  deleteStartupItem: (id: string) => invoke<string>("delete_startup_item", { id }),
+  getNetworkConnections: () => invoke<NetworkConnection[]>("get_network_connections"),
+  scanSuspiciousProcesses: () => invoke<SuspiciousProcess[]>("scan_suspicious_processes"),
+  getScheduledTasks: () => invoke<ScheduledTaskItem[]>("get_scheduled_tasks"),
+  getPrivacyAccess: () => invoke<PrivacyAccessEntry[]>("get_privacy_access"),
+  getNetworkDiagnostics: () => invoke<NetworkDiagnostics>("get_network_diagnostics"),
+  getSystemEvents: () => invoke<SystemEventItem[]>("get_system_events"),
+  scanFileSecurity: (path: string, vtApiKey?: string) =>
+    invoke<FileSecurityReport>("scan_file_security", {
+      path,
+      vtApiKey: vtApiKey && vtApiKey.trim().length > 0 ? vtApiKey.trim() : null,
+    }),
+
+  getHardwareSpec: () => invoke<HardwareSpec>("get_hardware_spec"),
+  getDiskHealth: () => invoke<DiskHealthInfo[]>("get_disk_health"),
+  getPowerPlans: () => invoke<PowerPlanInfo[]>("get_power_plans"),
+  setPowerPlan: (guid: string) => invoke<string>("set_power_plan", { guid }),
+  getAutostart: () => invoke<boolean>("get_autostart"),
+  setAutostart: (enabled: boolean) => invoke<string>("set_autostart", { enabled }),
+  exportHealthReport: () => invoke<string>("export_health_report"),
+  getBatteryHealth: () => invoke<BatteryHealthReport>("get_battery_health"),
+  openInExplorer: (path: string) => invoke<string>("open_in_explorer", { path }),
+  runQuickAction: (action: string) => invoke<ActionResponse>("run_quick_action", { action }),
+  getUserHome: () => invoke<string>("get_user_home"),
+  hideToTray: () => invoke<void>("hide_to_tray"),
+  toggleWidget: () => invoke<boolean>("toggle_widget"),
+  showMainWindow: () => invoke<void>("show_main_window"),
+  sendNotification: (title: string, body: string) =>
+    invoke<void>("send_desktop_notification", { title, body }),
+
+  pickFolder: async (defaultPath?: string): Promise<string | null> => {
+    const selected = await open({
+      directory: true,
+      multiple: false,
+      defaultPath,
+      title: "Pilih Folder",
+    });
+    return typeof selected === "string" ? selected : null;
+  },
+
+  pickFile: async (): Promise<string | null> => {
+    const selected = await open({
+      directory: false,
+      multiple: false,
+      title: "Pilih File untuk Dipindai",
+    });
+    return typeof selected === "string" ? selected : null;
+  },
+
+  openExternalUrl: (url: string) => openUrl(url),
+};
