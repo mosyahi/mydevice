@@ -1,98 +1,128 @@
 <div align="center">
-  <img src="public/logo.png" alt="MyDevice Logo" width="120" height="120" />
+  <img src="public/logo.png" alt="MyDevice Logo" width="116" height="116" />
   <h1>MyDevice</h1>
-  <p><strong>Fast, lightweight, privacy-first Windows system monitor, safe storage cleaner, and local security auditor — powered by Rust &amp; Tauri v2.</strong></p>
+  <p><strong>Lightweight, open-source Windows desktop suite for real-time system monitoring, safe storage cleaning, and local security auditing — built with Rust &amp; Tauri v2.</strong></p>
 
   <p>
     <a href="https://github.com/mosyahi/mydevice/stargazers"><img src="https://img.shields.io/github/stars/mosyahi/mydevice?style=flat&logo=github" alt="GitHub Stars" /></a>
     <a href="https://github.com/mosyahi/mydevice/issues"><img src="https://img.shields.io/github/issues/mosyahi/mydevice" alt="GitHub Issues" /></a>
+    <img src="https://img.shields.io/badge/Version-2.5.0-blue" alt="Version 2.5.0" />
     <img src="https://img.shields.io/badge/Rust-1.80+-orange?logo=rust&logoColor=white" alt="Rust" />
     <img src="https://img.shields.io/badge/Tauri-v2-24C8DB?logo=tauri&logoColor=white" alt="Tauri v2" />
-    <img src="https://img.shields.io/badge/React-18%20%2B%20TypeScript-3178C6?logo=typescript&logoColor=white" alt="TypeScript" />
     <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D6?logo=windows&logoColor=white" alt="Windows" />
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-green.svg" alt="MIT License" /></a>
   </p>
 
   <p>
+    <a href="#screenshots">Screenshots</a> &bull;
     <a href="#why-mydevice">Why MyDevice</a> &bull;
     <a href="#features">Features</a> &bull;
     <a href="#safety--privacy">Safety &amp; Privacy</a> &bull;
     <a href="#architecture">Architecture</a> &bull;
     <a href="#getting-started">Getting Started</a> &bull;
-    <a href="#roadmap">Roadmap</a> &bull;
     <a href="#contributing">Contributing</a>
   </p>
+
+  <br />
+
+  <img src="docs/screenshots/dashboard.png" alt="MyDevice System Overview Dashboard" width="100%" />
 </div>
+
+---
+
+## Screenshots
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/storage.png" alt="Storage & Dev Cleaner" /><br />
+      <sub><strong>Safe &amp; Developer Cache Cleaner</strong> — detects GBs of Temp, Browser, npm, Cargo, Pip &amp; Update caches</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/tools.png" alt="System Tools & Privacy Tweaker" /><br />
+      <sub><strong>System Tools &amp; Privacy Tweaker</strong> — 1-click Power Plans, reversible Privacy tweaks &amp; S.M.A.R.T.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/command-palette.png" alt="Command Palette Ctrl+K" /><br />
+      <sub><strong>Command Palette (<code>Ctrl+K</code>)</strong> — instant keyboard navigation &amp; quick actions</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/help.png" alt="Help & Guide" /><br />
+      <sub><strong>Built-in Guide, Shortcuts &amp; Update Checker</strong> — EN/ID bilingual support</sub>
+    </td>
+  </tr>
+</table>
 
 ---
 
 ## Why MyDevice?
 
-Most Windows maintenance and monitoring tools force you to choose between bloated commercial suites packed with ads/upsells, heavy Electron apps consuming hundreds of megabytes of RAM, or juggling five separate single-purpose utilities.
+Most Windows monitoring and maintenance utilities force you to pick between ad-heavy commercial cleaners, sluggish Electron apps eating hundreds of megabytes of RAM, or juggling five separate single-purpose tools.
 
-**MyDevice** unifies hardware telemetry, storage analysis, safe cleaning, and local security auditing into a single native **Rust + Tauri v2** desktop application.
+**MyDevice** brings real-time hardware telemetry, multi-threaded Rust disk analysis, safe cleaning, and local security auditing into a single native **Rust + Tauri v2** desktop app with zero telemetry and zero ads.
 
-| Feature | MyDevice | Commercial Cleaners | Typical Electron Utilities |
+| Capability | MyDevice v2.5 | Commercial Cleaners | Typical Electron Utilities |
 | :--- | :---: | :---: | :---: |
-| **Memory Footprint** | **~48 MB RAM** | 120 – 300 MB | 200 – 450 MB |
-| **Installer Size** | **~4 MB (NSIS)** | 40 – 90 MB | 80 – 150 MB |
+| **Installer Size** | **~4.2 MB (NSIS)** | 40 – 90 MB | 80 – 150 MB |
 | **Telemetry / Tracking** | **None (100% Local)** | Often bundled | Varies |
 | **Ads / Upsell Popups** | **None** | Frequent | Rare |
-| **Multi-Threaded Disk & Hash Engine** | **Rust (`jwalk` + `BLAKE3`)** | Proprietary | Single-threaded JS |
-| **Open Source** | **MIT License** | Closed source | Varies |
+| **Disk & Duplicate Engine** | **Rust (`jwalk` + `BLAKE3` + `rayon`)** | Proprietary | Single-threaded JS |
+| **Frameless Native Dark & Light UI** | **Built-in + 4 Accent Themes** | Limited | Heavy |
+| **License** | **MIT Open Source** | Closed source | Varies |
 
 ---
 
 ## Features
 
-### 1. Real-Time System Monitoring
-- **Processor:** Global CPU load, clock frequency, physical/logical core count, per-thread utilization grid, and live sparkline history.
-- **Memory:** Physical RAM usage, available memory, and Windows pagefile/swap telemetry.
-- **Graphics (GPU):** GPU utilization, dedicated VRAM usage, and temperature (via `nvidia-smi` for NVIDIA GPUs and Windows Performance Counters for Intel/AMD iGPUs).
-- **Network & Disk I/O:** Live download/upload throughput (B/s), cumulative RX/TX counters, and live aggregate Disk Read/Write rates.
-- **Drives, Battery & Thermal Sensors:** Partition capacity bars, battery charge/AC status, system uptime, and detected thermal sensors.
+### 1. Real-Time System Overview Dashboard
+- **System Health Insight Banner & Quick Actions:** Live 1-line status diagnosis (RAM pressure, low disk C:, active camera/mic) alongside 1-click *Quick Clean*, *Flush DNS*, *Focus Mode*, *Export HTML*, and inline *Power Plan* switching.
+- **Processor & Per-Thread Matrix:** Global CPU load, clock speed, physical/logical core count, sparkline history, and live per-thread distribution grid.
+- **Memory & Swap:** Used, available, and pagefile/swap usage in real time.
+- **GPU & Accurate 64-Bit VRAM:** Live GPU load, temperature, and exact 64-bit VRAM detection (reads `nvidia-smi` for NVIDIA GPUs and 64-bit Windows Display Class Registry `qwMemorySize` for Intel Arc / AMD / iGPUs to avoid the 32-bit WMI 2 GB/4 GB cap).
+- **Network & Physical Disk I/O:** Live download/upload throughput, cumulative RX/TX, physical disk Read/Write speeds, Wi-Fi SSID/signal/link speed, gateway, and live ping (`1.1.1.1` / `8.8.8.8`).
+- **Top Active Applications & Cleaner Preview:** Live top-6 RAM/CPU consumers right on the dashboard plus instant cleanable cache estimates.
 
 ### 2. Smart Process Manager
-- **Grouped Application View:** Automatically groups multi-process applications (such as Brave, Chrome, Edge, VS Code, and Electron apps) into a single expandable row showing combined CPU, combined RAM, and process count.
-- **Clean App Termination:** End an entire multi-process application cleanly in one click, or expand a group to inspect and terminate individual PIDs.
-- **Quick Inspection:** Real-time search by name/PID/path, multi-column sorting, and one-click **Open File Location** in Windows Explorer.
+- **Grouped Application View:** Automatically combines multi-process apps (Brave, Chrome, Edge, VS Code, Electron apps) into one expandable row with combined RAM, CPU, and process count badge.
+- **Complete App Termination:** End an entire multi-process application cleanly in one click (`taskkill /F /T /IM`), or expand to inspect and terminate individual PIDs.
+- **Search, Sort & Inspect:** Instant search by name, PID, or path + 1-click **Open File Location** in Windows Explorer.
 
 ### 3. Storage & Cleaning Suite
-- **Safe System Cleaner:** Preview exact sizes and file counts before cleaning `%TEMP%`, Recycle Bin, browser caches (Chrome, Edge, Brave, Firefox), crash dumps, shader caches, Windows Temp, and Windows Update download cache.
-- **Developer Cache & Project Junk Cleaner:**
-  - Detect and clean package manager caches (`npm`, `pnpm`, `Yarn`, `Cargo`, `pip`, `uv`, `Gradle`).
-  - Scan workspace folders for heavy build/dependency directories (`node_modules`, Rust `target`, `.venv`, `.next`, `__pycache__`) and move selected folders safely to the Recycle Bin.
-- **Interactive Disk Analyzer & Treemap:** Blazing-fast parallel directory traversal powered by Rust `jwalk`, visual treemap with click-to-drill-down navigation, and a Top 50 largest individual files list.
-- **Duplicate File Finder:** 3-stage parallel deduplication (exact file size → partial 8 KB **BLAKE3** → full **BLAKE3** hash) with auto-select extra copies and safe Recycle Bin removal.
-- **Installed Apps Manager:** Fast native Windows Registry reader listing installed software, publisher, version, estimated size, install folder shortcut, and native uninstaller launcher.
+- **Safe System & Developer Cleaner:** Preview exact sizes and file counts before cleaning `%TEMP%`, Recycle Bin, browser caches (Chrome, Edge, Brave, Firefox — *never touches logins or cookies*), crash dumps, shader caches, and developer caches (`npm`, `pnpm`, `Yarn`, `Cargo`, `pip`, `uv`, `Gradle`).
+- **Visual Interactive Treemap & Disk Analyzer:** Parallel Rust `jwalk` directory traversal with click-to-drill-down treemap tiles and Top 50 largest individual files.
+- **BLAKE3 Duplicate File Finder:** 3-stage parallel deduplication (exact size → 8 KB partial **BLAKE3** → full **BLAKE3**) with auto-select extra copies and safe Recycle Bin removal.
+- **Dev Project Junk & Installed Apps Manager:** Find heavy `node_modules`, Rust `target`, `.venv`, `.next`, and `__pycache__` folders, and browse/uninstall installed Windows apps directly from Registry.
 
-### 4. Security Center & Privacy Auditor
-- **Windows Security Posture Audit:** Automated security score (0–100) evaluating Windows Defender Real-Time Protection & signature age, Windows Firewall profiles, UAC (`EnableLUA`), BitLocker drive encryption, and Windows Update recency.
-- **Threat Radar:** Flags active processes running from high-risk locations (`%TEMP%`, `Downloads`, `Users\Public`) or unsigned binaries maintaining active external network connections.
-- **Camera & Microphone Privacy Log:** Reads Windows `CapabilityAccessManager` Registry logs to show which desktop & UWP apps accessed your camera or microphone, timestamps, and live **Active Now** indicators.
-- **Startup & Scheduled Tasks Auditor:** Inspect and remove Registry Run keys (`HKCU`/`HKLM`), Startup folder shortcuts, and active non-Microsoft Windows Scheduled Tasks.
-- **Wi-Fi, Latency & Open Ports Monitor:** View Wi-Fi SSID, signal percentage, gateway, DNS servers, live ICMP ping to `1.1.1.1` & `8.8.8.8`, and active `ESTABLISHED`/`LISTENING` TCP & UDP ports mapped to process names.
-- **Crash & Event Log Viewer:** Displays the latest 25 Critical and Error events from Windows System and Application logs.
-- **File Hash & Security Scanner:** Single-pass streaming calculation of **MD5, SHA-1, SHA-256, and BLAKE3**, Windows Authenticode digital signature verification, direct VirusTotal link, and optional **VirusTotal API v3** lookup.
+### 4. Security Center, Watchdog & Firewall
+- **Windows Security Posture Audit (0–100):** Checks Windows Defender Real-Time Protection & signature age, Windows Firewall profiles, UAC (`EnableLUA`), BitLocker encryption, Windows Update recency, SmartScreen Filter, Remote Desktop (RDP) exposure, and Controlled Folder Access.
+- **Live Security & Privacy Watchdog:** Background monitor that alerts you via Windows desktop notifications and logs whenever an app starts accessing your Camera/Microphone or adds a new Startup entry.
+- **1-Click App Firewall Blocker:** Block or unblock inbound & outbound internet access for any `.exe` via Windows Defender Firewall rules managed cleanly under `MyDevice Block - *`.
+- **LAN / Wi-Fi Device Scanner:** Discovers active devices on your local network (IP, MAC address, interface) from the Windows ARP table.
+- **Threat Radar:** Flags running processes executing from risky paths (`%TEMP%`, `Downloads`, `Users\Public`) or unsigned binaries maintaining external network connections.
+- **Camera & Microphone Privacy Log:** Reads Windows `CapabilityAccessManager` Registry keys with live **Active Now** badges and last-used timestamps.
+- **Startup & Scheduled Tasks Auditor**, **Open Ports & Wi-Fi Monitor**, **Crash/Event Log Viewer**, and **File Hash Scanner** (MD5, SHA-1, SHA-256, BLAKE3 + Authenticode digital signature + optional VirusTotal API v3).
 
-### 5. System Tools & Desktop Experience
-- **SSD / HDD Health (S.M.A.R.T.):** Drive model, interface/bus type, health status, temperature, wear percentage, power-on hours, and read/write error counts.
-- **Battery Health Report:** Design capacity vs. full charge capacity, battery health percentage, cycle count, and one-click native `powercfg /batteryreport` generation.
-- **1-Click Power Plan Switcher:** Switch between Windows Power Plans directly from the app or System Tray menu.
-- **Export Device Health Report (HTML):** Generate a standalone styled HTML diagnostic report saved to your Desktop.
-- **Desktop Integration:** System Tray with live CPU/RAM/Battery tooltip, Auto-Start with Windows (`--minimized`), Smart Alerts desktop notifications, Mini Floating HUD Widget, theme customization, and global shortcut (`Ctrl + Shift + M`).
+### 5. System Tools, Productivity & UX
+- **Windows Privacy & Telemetry Tweaker:** 4 safe, reversible HKCU privacy toggles (*Advertising ID*, *Tailored Experiences*, *Start Menu Bing Search*, *Windows Tips*) with a 1-click **Restore Default Windows** button.
+- **Focus / Gaming Mode:** 1-click switches Power Plan to High Performance (restoring your previous plan when turned off), launches the Mini Floating HUD Widget, and mutes non-critical alerts.
+- **Command Palette (`Ctrl + K`):** Fast keyboard-first palette to jump to any module or trigger system actions instantly.
+- **SSD S.M.A.R.T. Health, Battery Health & HTML Report Export:** Inspect drive wear/temperature, battery capacity/cycle count, and export a standalone styled HTML Health Report to your Desktop.
+- **Desktop Native Polish:** Custom frameless titlebar matching Dark & Light themes, 4 full-app accent palettes (*Steel Blue*, *Emerald*, *Amber*, *Indigo*), Dual Language (**EN / ID**), Single-Instance lock, System Tray live tooltip, global hotkey (`Ctrl + Shift + M`), built-in **Help & Guide**, and **GitHub Releases Update Checker**.
 
 ---
 
 ## Safety & Privacy
 
-MyDevice is designed with strict local-first safety principles:
-
-- **100% Local Execution:** No analytics, no telemetry, no background cloud sync. The only outbound network calls are explicit user actions: ICMP ping diagnostics (`1.1.1.1` / `8.8.8.8`) and optional VirusTotal hash lookups when you provide your own API key.
-- **Browser Data Protection:** Browser cleaning targets *only* cache directories (`Cache_Data`, `Code Cache`, `GPUCache`, `cache2\entries`). Cookies, saved passwords, bookmarks, extensions, and sessions are **never touched**.
-- **Reversible Deletion:** Disk Analyzer, Duplicate Finder, Dev Project Junk, and Startup shortcut removal move items to the **Windows Recycle Bin** via the Rust `trash` crate instead of permanently destroying files.
-- **Protected System Processes:** Core Windows kernel/session processes (`System`, `csrss.exe`, `lsass.exe`, `dwm.exe`, `svchost.exe`, etc.) are blocked from bulk termination.
-- **Standard User vs. Administrator Mode:** Most features work without elevation. Only privileged checks/cleaners (e.g., `C:\Windows\Temp`, `SoftwareDistribution\Download`, BitLocker status, `HKLM` startup deletion, and certain S.M.A.R.T. counters) benefit from clicking **Restart as Administrator**.
+- **100% Local & Zero Telemetry:** No analytics, no tracking, no accounts. Outbound requests happen only on explicit user actions (ICMP ping, optional VirusTotal hash lookup with your own key, or clicking *Check for Updates*).
+- **Strict Security Hardening:**
+  - Enforced **Content Security Policy (CSP)** in `tauri.conf.json`.
+  - Direct executable spawning in uninstaller (zero `cmd.exe` shell interpolation).
+  - Untrusted file paths passed to PowerShell via **stdin** (`Stdio::piped`) to prevent command injection.
+  - Full HTML escaping on exported diagnostic reports.
+- **Reversible Operations:** Disk Analyzer, Duplicate Finder, Dev Project Junk, and Startup shortcut removal move items safely to the **Windows Recycle Bin** via the Rust `trash` crate. Browser cleaning never touches cookies, sessions, bookmarks, or passwords.
+- **Protected Windows Core Processes:** Critical OS processes (`System`, `csrss.exe`, `lsass.exe`, `dwm.exe`, `svchost.exe`, `explorer.exe`) cannot be bulk-terminated.
 
 ---
 
@@ -100,53 +130,26 @@ MyDevice is designed with strict local-first safety principles:
 
 ```mermaid
 flowchart LR
-    UI["React + TypeScript + Tailwind UI<br/>(WebView2 Frontend)"] <-->|Tauri v2 IPC Commands| Core["Rust Backend (src-tauri/src)"]
-    Core --> Mon["monitor.rs<br/>sysinfo • GPU • Disk I/O • Process Kill"]
+    UI["React 18 + TypeScript + Tailwind v4<br/>Frameless Titlebar • Command Palette • Themes"] <-->|Tauri v2 Typed IPC| Core["Native Rust Backend (src-tauri/src)"]
+    Core --> Mon["monitor.rs<br/>sysinfo • 64-bit GPU • Physical Disk I/O • Process Killer"]
     Core --> Sto["storage.rs<br/>jwalk • BLAKE3 • rayon • trash • winreg"]
-    Core --> Sec["security.rs<br/>Defender • Netstat • Privacy • Authenticode • VT"]
-    Core --> Tls["tools.rs<br/>S.M.A.R.T. • Powercfg • Battery • HTML Report"]
-    Core --> Sys["Desktop Shell (lib.rs)<br/>System Tray • Hotkey • Notifications • HUD"]
+    Core --> Sec["security.rs<br/>Audit • Firewall Blocker • LAN ARP • Privacy • VT v3"]
+    Core --> Tls["tools.rs<br/>S.M.A.R.T. • Privacy Tweaker • Powercfg • HTML Report"]
+    Core --> Sys["Desktop Shell (lib.rs)<br/>Single-Instance • Tray • Global Hotkey • Mini HUD"]
 ```
-
-All heavy operations (directory traversal, hashing, PowerShell/CIM queries, file I/O) run off the main UI thread via Tokio `spawn_blocking` and Rayon thread pools, while background Windows subprocesses execute with `CREATE_NO_WINDOW` (`0x08000000`) to prevent console window flicker.
 
 ---
 
-## Project Structure
+## Shortcuts & System Tray
 
-```text
-mydevice/
-├── .github/
-│   ├── ISSUE_TEMPLATE/
-│   │   ├── bug_report.md
-│   │   └── feature_request.md
-│   └── PULL_REQUEST_TEMPLATE.md
-├── public/
-│   └── logo.png                    # Transparent 512x512 app logo
-├── src/                            # React + TypeScript Frontend
-│   ├── api.ts                      # Typed Tauri IPC command wrapper
-│   ├── types.ts                    # Shared TypeScript interfaces
-│   ├── App.tsx                     # App shell, polling, Smart Alerts & HUD route
-│   ├── components/                 # Sidebar, Sparkline, Treemap, WidgetHud, SettingsModal, Toast
-│   ├── pages/                      # Dashboard, Processes, Storage, Security, Tools
-│   └── utils/                      # Byte, speed, and duration formatters
-├── src-tauri/                      # Native Rust Backend (Tauri v2)
-│   ├── Cargo.toml
-│   ├── tauri.conf.json
-│   ├── capabilities/default.json
-│   ├── icons/                      # App icons (.png & multi-size .ico)
-│   └── src/
-│       ├── main.rs                 # Windows GUI entry point
-│       ├── lib.rs                  # Tauri builder, Tray, Hotkey, IPC registration
-│       ├── models.rs               # Serde data models
-│       ├── monitor.rs              # CPU, RAM, GPU, Disk I/O, Process Manager
-│       ├── storage.rs              # Safe/Dev Cleaner, Analyzer, BLAKE3 Duplicates, Installed Apps
-│       ├── security.rs             # Audit, Threat Radar, Privacy, Startup/Tasks, Net, Events, Scanner
-│       └── tools.rs                # S.M.A.R.T., Battery, Power Plans, Auto-Start, HTML Report
-├── AGENTS.md                       # GitHub Flow & engineering standards
-├── LICENSE                         # MIT License
-└── README.md
-```
+| Control | Action |
+| :--- | :--- |
+| `Ctrl + K` | Open Command Palette (quick navigation & system actions) |
+| `Ctrl + Shift + M` | Global hotkey to show / hide MyDevice from anywhere |
+| `Esc` | Close active modal or Command Palette |
+| **Tray Left-Click** | Restore and focus main window |
+| **Tray Hover** | Live tooltip (`CPU % \| RAM % \| Battery %`) |
+| **Tray Right-Click** | Open app, toggle Mini HUD Widget, switch Power Plan, or Quit |
 
 ---
 
@@ -156,7 +159,7 @@ mydevice/
 
 - **OS:** Windows 10 (1903+) or Windows 11 (x64) with Microsoft Edge WebView2 Runtime
 - **Rust:** `rustup` / `cargo` 1.80+ (`x86_64-pc-windows-msvc` target)
-- **C++ Build Tools:** Visual Studio 2022 with *Desktop development with C++* workload
+- **C++ Build Tools:** Visual Studio 2022 with *Desktop development with C++*
 - **Node.js:** v20+ and `npm`
 
 ### Local Development
@@ -186,37 +189,25 @@ cd src-tauri; cargo check; cd ..
 npm run tauri build
 ```
 
-Build outputs are created under `src-tauri/target/release/`:
+Production outputs are generated under `src-tauri/target/release/`:
 - **Portable Executable:** `src-tauri/target/release/mydevice.exe`
-- **NSIS Installer:** `src-tauri/target/release/bundle/nsis/MyDevice_<version>_x64-setup.exe`
-- **MSI Installer:** `src-tauri/target/release/bundle/msi/MyDevice_<version>_x64_en-US.msi`
-
----
-
-## Shortcuts & System Tray
-
-| Control | Action |
-| :--- | :--- |
-| `Ctrl + Shift + M` | Global toggle to show/hide MyDevice from anywhere |
-| **Tray Left-Click** | Restore and focus main window |
-| **Tray Hover** | Live tooltip (`CPU % \| RAM % \| Battery %`) |
-| **Tray Right-Click** | Open app, toggle Mini HUD Widget, switch Power Plan, or Quit |
+- **NSIS Installer:** `src-tauri/target/release/bundle/nsis/MyDevice_2.5.0_x64-setup.exe`
+- **MSI Installer:** `src-tauri/target/release/bundle/msi/MyDevice_2.5.0_x64_en-US.msi`
 
 ---
 
 ## Roadmap
 
-- [ ] **UI Polish & Native Light/Dark Design System** (true semantic light/dark themes & richer dashboard telemetry)
-- [ ] **Multi-Language Support (i18n)** — English (default) & Bahasa Indonesia switcher
-- [ ] **GitHub Actions CI/CD** — Automated `cargo check`, `tsc`, and tagged Windows installer releases
-- [ ] **Sensor Accuracy & Security Hardening** — Deeper verification of GPU/VRAM, S.M.A.R.T., and process authenticity
-- [ ] **Winget / Scoop Package Manifests** — Easy CLI installation on Windows
+- [ ] **GitHub Actions CI/CD Auto-Release** — automated `cargo check`, `tsc`, and tagged Windows installer releases
+- [ ] **Native Rust WMI/Win32 Migration** — replace remaining PowerShell CIM queries with direct `windows` crate bindings for even faster cold start
+- [ ] **Full i18n String Coverage** — complete English & Indonesian translations across every secondary tab
+- [ ] **Winget & Scoop Manifests** — one-command installation on Windows (`winget install mosyahi.mydevice`)
 
 ---
 
 ## Contributing
 
-Contributions, bug reports, and feature ideas are very welcome! Please read [AGENTS.md](AGENTS.md) before opening a Pull Request:
+Contributions, bug reports, and feature ideas are welcome! Please review [AGENTS.md](AGENTS.md) before opening a Pull Request:
 
 1. Fork this repository and branch off `main` (`feat/...`, `fix/...`, `docs/...`, `refactor/...`).
 2. Follow [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`, `docs:`, `chore:`).
