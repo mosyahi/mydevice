@@ -47,8 +47,8 @@ fn toggle_widget_internal(app: &AppHandle) -> Result<bool, String> {
         }
     }
 
-    // IMPORTANT: Use valid asset path "index.html" (never "index.html#widget" which breaks Tauri v2 asset lookup).
-    // React detects the widget via getCurrentWebviewWindow().label === "widget".
+    // IMPORTANT: Must be invoked off the main Win32 UI thread (from async command or spawned task)
+    // to avoid Windows WebView2 CreateCoreWebView2Controller deadlock.
     let mut builder = WebviewWindowBuilder::new(app, "widget", WebviewUrl::App("index.html".into()))
         .title("MyDevice HUD")
         .inner_size(356.0, 146.0)
@@ -56,6 +56,8 @@ fn toggle_widget_internal(app: &AppHandle) -> Result<bool, String> {
         .decorations(false)
         .always_on_top(true)
         .skip_taskbar(true)
+        .background_color(tauri::window::Color(14, 18, 26, 255))
+        .initialization_script("window.__MYDEVICE_WIDGET__ = true;")
         .center();
 
     if let Some(icon) = app.default_window_icon() {
@@ -343,7 +345,7 @@ fn hide_to_tray(window: tauri::Window) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn toggle_widget(app: AppHandle) -> Result<bool, String> {
+async fn toggle_widget(app: AppHandle) -> Result<bool, String> {
     toggle_widget_internal(&app)
 }
 
@@ -422,7 +424,10 @@ pub fn run() {
                         }
                     }
                     "widget" => {
-                        let _ = toggle_widget_internal(app);
+                        let handle = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let _ = toggle_widget_internal(&handle);
+                        });
                     }
                     "plan_balanced" => {
                         std::thread::spawn(|| {

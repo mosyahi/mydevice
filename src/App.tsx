@@ -1,11 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { api } from "./api";
 import type { AppSettings, NavTab, SystemSnapshot, ToastMessage } from "./types";
 import { Sidebar } from "./components/Sidebar";
 import { ToastContainer } from "./components/Toast";
 import { SettingsModal } from "./components/SettingsModal";
-import { WidgetHud } from "./components/WidgetHud";
 import { DashboardPage } from "./pages/DashboardPage";
 import { ProcessesPage } from "./pages/ProcessesPage";
 import { StoragePage } from "./pages/StoragePage";
@@ -35,19 +33,7 @@ function loadSettings(): AppSettings {
   return DEFAULT_SETTINGS;
 }
 
-function isWidgetWindow(): boolean {
-  try {
-    return getCurrentWebviewWindow().label === "widget";
-  } catch {
-    return window.location.hash === "#widget";
-  }
-}
-
 export default function App() {
-  if (isWidgetWindow()) {
-    return <WidgetHud />;
-  }
-
   const [activeTab, setActiveTab] = useState<NavTab>("dashboard");
   const [settings, setSettings] = useState<AppSettings>(loadSettings);
   const [showSettings, setShowSettings] = useState(false);
