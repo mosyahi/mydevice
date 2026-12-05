@@ -47,13 +47,22 @@ fn toggle_widget_internal(app: &AppHandle) -> Result<bool, String> {
         }
     }
 
-    let win = WebviewWindowBuilder::new(app, "widget", WebviewUrl::App("index.html#widget".into()))
+    // IMPORTANT: Use valid asset path "index.html" (never "index.html#widget" which breaks Tauri v2 asset lookup).
+    // React detects the widget via getCurrentWebviewWindow().label === "widget".
+    let mut builder = WebviewWindowBuilder::new(app, "widget", WebviewUrl::App("index.html".into()))
         .title("MyDevice HUD")
-        .inner_size(340.0, 124.0)
+        .inner_size(356.0, 146.0)
         .resizable(false)
         .decorations(false)
         .always_on_top(true)
         .skip_taskbar(true)
+        .center();
+
+    if let Some(icon) = app.default_window_icon() {
+        builder = builder.icon(icon.clone()).map_err(|e| e.to_string())?;
+    }
+
+    let win = builder
         .build()
         .map_err(|e| format!("Gagal membuat Mini Widget: {e}"))?;
     let _ = win.show();
@@ -379,9 +388,12 @@ pub fn run() {
             // Register Ctrl+Shift+M globally (ignore if already bound by another app)
             let _ = app.global_shortcut().register(toggle_shortcut);
 
-            // Start minimized to tray if launched with --minimized (from Auto-Start)
-            if std::env::args().any(|a| a == "--minimized") {
-                if let Some(win) = app.get_webview_window("main") {
+            // Ensure main window explicitly uses the latest bundled icon
+            if let Some(win) = app.get_webview_window("main") {
+                if let Some(icon) = app.default_window_icon() {
+                    let _ = win.set_icon(icon.clone());
+                }
+                if std::env::args().any(|a| a == "--minimized") {
                     let _ = win.hide();
                 }
             }

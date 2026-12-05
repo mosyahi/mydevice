@@ -361,7 +361,7 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
               <button
                 onClick={handleRunClean}
                 disabled={cleaning || scanningCleaner || totalSelectedCleanBytes === 0}
-                className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-cyan-600 to-emerald-600 hover:from-cyan-500 hover:to-emerald-500 disabled:opacity-40 text-xs font-bold text-white shadow-lg shadow-cyan-950/50 transition cursor-pointer"
+                className="flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-xs font-semibold text-white transition cursor-pointer"
               >
                 {cleaning ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -564,7 +564,7 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
                         <div className="mt-2 flex items-center gap-2">
                           <div className="flex-1 h-1.5 bg-slate-800 rounded-full overflow-hidden">
                             <div
-                              className="h-full bg-gradient-to-r from-cyan-500 to-emerald-400 rounded-full"
+                              className="h-full bg-blue-500 rounded-full"
                               style={{ width: `${Math.max(1, item.percent)}%` }}
                             />
                           </div>

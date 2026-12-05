@@ -14,14 +14,9 @@ use std::time::{Instant, SystemTime};
 use walkdir::WalkDir;
 
 #[cfg(windows)]
-use std::os::windows::process::CommandExt;
-#[cfg(windows)]
 use winreg::enums::*;
 #[cfg(windows)]
 use winreg::RegKey;
-
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 struct CleanerTargetDef {
     id: &'static str,
@@ -765,18 +760,67 @@ pub fn list_installed_apps() -> Vec<InstalledApp> {
     apps
 }
 
+fn split_windows_command_line(input: &str) -> Option<(String, Vec<String>)> {
+    let s = input.trim();
+    if s.is_empty() || s.contains(['&', '|', ';', '\n', '\r', '<', '>']) {
+        return None;
+    }
+    let mut parts: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let mut in_quotes = false;
+    for ch in s.chars() {
+        match ch {
+            '"' => in_quotes = !in_quotes,
+            ' ' | '\t' if !in_quotes => {
+                if !current.is_empty() {
+                    parts.push(std::mem::take(&mut current));
+                }
+            }
+            _ => current.push(ch),
+        }
+    }
+    if !current.is_empty() {
+        parts.push(current);
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    let exe = parts.remove(0);
+    Some((exe, parts))
+}
+
 pub fn launch_uninstaller(uninstall_string: &str) -> Result<String, String> {
     let trimmed = uninstall_string.trim();
     if trimmed.is_empty() {
         return Err("Aplikasi ini tidak menyediakan perintah uninstall standar.".into());
     }
-    let mut cmd = Command::new("cmd");
-    cmd.args(["/C", "start", "", "cmd", "/C", trimmed]);
-    #[cfg(windows)]
-    cmd.creation_flags(CREATE_NO_WINDOW);
+
+    let (exe, args) = split_windows_command_line(trimmed).ok_or_else(|| {
+        "Perintah uninstall ditolak demi keamanan karena mengandung karakter shell tidak valid."
+            .to_string()
+    })?;
+
+    let lower_exe = exe.to_lowercase();
+    let is_msiexec = lower_exe == "msiexec"
+        || lower_exe == "msiexec.exe"
+        || lower_exe.ends_with("\\msiexec.exe");
+
+    if !is_msiexec {
+        let p = Path::new(&exe);
+        if !p.exists() || !p.is_file() {
+            return Err(format!(
+                "File uninstaller tidak ditemukan atau tidak valid: {}",
+                exe
+            ));
+        }
+    }
+
+    // Spawn executable directly without cmd.exe shell interpretation (prevents command injection)
+    let mut cmd = Command::new(&exe);
+    cmd.args(&args);
     cmd.spawn()
-        .map_err(|e| format!("Gagal menjalankan uninstaller: {e}"))?;
-    Ok("Uninstaller bawaan aplikasi telah dijalankan.".into())
+        .map_err(|e| format!("Gagal menjalankan uninstaller '{}': {e}", exe))?;
+    Ok("Uninstaller bawaan aplikasi telah dijalankan secara aman.".into())
 }
 
 pub fn move_paths_to_trash(paths: Vec<String>) -> Result<CleanResult, String> {

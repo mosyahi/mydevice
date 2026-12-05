@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { api } from "./api";
 import type { AppSettings, NavTab, SystemSnapshot, ToastMessage } from "./types";
 import { Sidebar } from "./components/Sidebar";
@@ -34,8 +35,16 @@ function loadSettings(): AppSettings {
   return DEFAULT_SETTINGS;
 }
 
+function isWidgetWindow(): boolean {
+  try {
+    return getCurrentWebviewWindow().label === "widget";
+  } catch {
+    return window.location.hash === "#widget";
+  }
+}
+
 export default function App() {
-  if (window.location.hash === "#widget") {
+  if (isWidgetWindow()) {
     return <WidgetHud />;
   }
 
@@ -199,14 +208,8 @@ export default function App() {
         onOpenSettings={() => setShowSettings(true)}
       />
 
-      <main
-        className="flex-1 min-w-0 h-full overflow-y-auto"
-        style={{
-          backgroundImage:
-            "radial-gradient(ellipse at top right, var(--accent-glow), transparent 48%), radial-gradient(ellipse at bottom left, rgba(16,185,129,0.06), transparent 45%)",
-        }}
-      >
-        <div className="max-w-7xl mx-auto p-6 h-full">
+      <main className="flex-1 min-w-0 h-full overflow-y-auto bg-slate-950">
+        <div className="max-w-7xl mx-auto p-5 h-full">
           {activeTab === "dashboard" && (
             <DashboardPage
               snapshot={snapshot}
@@ -216,6 +219,7 @@ export default function App() {
               netDownHistory={netDownHistory}
               netUpHistory={netUpHistory}
               onNavigate={setActiveTab}
+              onToast={pushToast}
             />
           )}
           {activeTab === "processes" && <ProcessesPage onToast={pushToast} />}

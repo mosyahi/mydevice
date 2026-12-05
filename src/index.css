@@ -21,34 +21,74 @@
   }
 }
 
+/* Native Graphite Dark Palette (Default) */
 :root {
-  --accent-hex: #22d3ee;
-  --accent-glow: rgba(6, 182, 212, 0.11);
+  --color-slate-950: #0b0e14;
+  --color-slate-900: #12161f;
+  --color-slate-800: #222938;
+  --color-slate-700: #313b4f;
+  --color-slate-600: #475569;
+  --color-slate-500: #707d94;
+  --color-slate-400: #95a2b8;
+  --color-slate-300: #c2cbd9;
+  --color-slate-200: #dce2ec;
+  --color-slate-100: #eef2f7;
+  --color-slate-50: #f8fafc;
+
+  --accent-hex: #3b82f6;
+  --accent-soft: rgba(59, 130, 246, 0.12);
+  --accent-border: rgba(59, 130, 246, 0.35);
 }
+
 [data-accent="emerald"] {
-  --accent-hex: #34d399;
-  --accent-glow: rgba(16, 185, 129, 0.12);
+  --accent-hex: #10b981;
+  --accent-soft: rgba(16, 185, 129, 0.12);
+  --accent-border: rgba(16, 185, 129, 0.35);
 }
+
 [data-accent="amber"] {
-  --accent-hex: #fbbf24;
-  --accent-glow: rgba(245, 158, 11, 0.11);
+  --accent-hex: #f59e0b;
+  --accent-soft: rgba(245, 158, 11, 0.12);
+  --accent-border: rgba(245, 158, 11, 0.35);
 }
+
 [data-accent="violet"] {
-  --accent-hex: #a78bfa;
-  --accent-glow: rgba(139, 92, 246, 0.12);
+  --accent-hex: #6366f1;
+  --accent-soft: rgba(99, 102, 241, 0.12);
+  --accent-border: rgba(99, 102, 241, 0.35);
+}
+
+/* Authentic Semantic Light Theme (zero CSS filter hacks; logos & colors remain crisp and true) */
+html.light-theme {
+  --color-slate-950: #f3f5f8;
+  --color-slate-900: #ffffff;
+  --color-slate-800: #dde3ec;
+  --color-slate-700: #c4cedd;
+  --color-slate-600: #94a3b8;
+  --color-slate-500: #64748b;
+  --color-slate-400: #475569;
+  --color-slate-300: #334155;
+  --color-slate-200: #1e293b;
+  --color-slate-100: #0f172a;
+  --color-slate-50: #020617;
+
+  /* High-contrast status & telemetry tones on white surfaces */
+  --color-cyan-300: #0369a1;
+  --color-cyan-400: #0284c7;
+  --color-sky-300: #0369a1;
+  --color-sky-400: #0284c7;
+  --color-emerald-300: #047857;
+  --color-emerald-400: #059669;
+  --color-amber-300: #b45309;
+  --color-amber-400: #d97706;
+  --color-rose-300: #be123c;
+  --color-rose-400: #e11d48;
+  --color-violet-300: #4338ca;
+  --color-violet-400: #4f46e5;
 }
 
 body {
-  font-family: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
-  background-color: #020617;
-  color: #f1f5f9;
-}
-
-/* Optional Light Mode Theme */
-html.light-theme {
-  filter: invert(0.92) hue-rotate(180deg);
-}
-html.light-theme img,
-html.light-theme svg {
-  filter: invert(1) hue-rotate(180deg);
+  font-family: "Segoe UI Variable", "Segoe UI", "Inter", system-ui, -apple-system, sans-serif;
+  background-color: var(--color-slate-950);
+  color: var(--color-slate-100);
 }

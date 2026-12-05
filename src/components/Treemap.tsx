@@ -1,4 +1,5 @@
 import React from "react";
+import { Folder, File } from "lucide-react";
 import type { StorageEntry } from "../types";
 import { formatBytes } from "../utils/format";
 
@@ -8,14 +9,14 @@ interface TreemapProps {
 }
 
 const PALETTE = [
-  "from-cyan-600/80 to-cyan-800/80 border-cyan-400/40",
-  "from-emerald-600/80 to-emerald-800/80 border-emerald-400/40",
-  "from-violet-600/80 to-violet-800/80 border-violet-400/40",
-  "from-amber-600/80 to-amber-800/80 border-amber-400/40",
-  "from-sky-600/80 to-sky-800/80 border-sky-400/40",
-  "from-rose-600/80 to-rose-800/80 border-rose-400/40",
-  "from-teal-600/80 to-teal-800/80 border-teal-400/40",
-  "from-indigo-600/80 to-indigo-800/80 border-indigo-400/40",
+  "bg-blue-700/85 border-blue-500/50",
+  "bg-slate-700/90 border-slate-500/50",
+  "bg-teal-700/85 border-teal-500/50",
+  "bg-indigo-700/85 border-indigo-500/50",
+  "bg-amber-700/85 border-amber-500/50",
+  "bg-sky-700/85 border-sky-500/50",
+  "bg-emerald-700/85 border-emerald-500/50",
+  "bg-rose-700/85 border-rose-500/50",
 ];
 
 export const StorageTreemap: React.FC<TreemapProps> = ({ items, onDrillDown }) => {
@@ -23,7 +24,6 @@ export const StorageTreemap: React.FC<TreemapProps> = ({ items, onDrillDown }) =
   if (visible.length === 0) return null;
 
   const total = visible.reduce((sum, i) => sum + i.sizeBytes, 0) || 1;
-  // Split into 2 balanced rows for a clean interactive treemap layout
   const row1: StorageEntry[] = [];
   const row2: StorageEntry[] = [];
   let row1Sum = 0;
@@ -48,20 +48,22 @@ export const StorageTreemap: React.FC<TreemapProps> = ({ items, onDrillDown }) =
               key={item.path}
               type="button"
               onClick={() => item.isDir && onDrillDown(item.path)}
-              title={`${item.name} — ${formatBytes(item.sizeBytes)} (${item.percent.toFixed(1)}%)${
-                item.isDir ? "\nKlik untuk membuka folder ini" : ""
-              }`}
+              title={`${item.name} — ${formatBytes(item.sizeBytes)} (${item.percent.toFixed(1)}%)`}
               style={{ flexGrow: widthPct, flexBasis: `${Math.min(widthPct, 40)}%` }}
-              className={`min-w-[54px] rounded-xl border bg-gradient-to-br p-2.5 text-left overflow-hidden flex flex-col justify-between transition hover:brightness-115 ${color} ${
+              className={`min-w-[58px] rounded-lg border p-2.5 text-left overflow-hidden flex flex-col justify-between transition hover:brightness-110 ${color} ${
                 item.isDir ? "cursor-pointer" : "cursor-default"
               }`}
             >
-              <div className="text-[11px] font-bold text-white truncate drop-shadow-sm">
-                {item.isDir ? "📁 " : "📄 "}
-                {item.name}
+              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-white truncate">
+                {item.isDir ? (
+                  <Folder className="w-3.5 h-3.5 shrink-0 opacity-90" />
+                ) : (
+                  <File className="w-3.5 h-3.5 shrink-0 opacity-80" />
+                )}
+                <span className="truncate">{item.name}</span>
               </div>
               <div>
-                <div className="text-xs font-extrabold text-white/95 tabular-nums truncate">
+                <div className="text-xs font-bold text-white tabular-nums truncate">
                   {formatBytes(item.sizeBytes)}
                 </div>
                 <div className="text-[10px] text-white/75 tabular-nums">
@@ -76,14 +78,14 @@ export const StorageTreemap: React.FC<TreemapProps> = ({ items, onDrillDown }) =
   };
 
   return (
-    <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-4 space-y-2">
+    <div className="rounded-xl bg-slate-900 border border-slate-800 p-4 space-y-2.5">
       <div className="flex items-center justify-between text-xs">
-        <span className="font-semibold text-slate-200">Visual Storage Treemap</span>
-        <span className="text-[11px] text-slate-500">Klik kotak folder untuk drill-down</span>
+        <span className="font-semibold text-slate-100">Visual Storage Treemap</span>
+        <span className="text-[11px] text-slate-500">Klik folder untuk masuk ke dalamnya</span>
       </div>
       <div className="space-y-1.5">
-        {renderRow(row1, 0, "h-28")}
-        {row2.length > 0 && renderRow(row2, row1.length, "h-22")}
+        {renderRow(row1, 0, "h-26")}
+        {row2.length > 0 && renderRow(row2, row1.length, "h-20")}
       </div>
     </div>
   );

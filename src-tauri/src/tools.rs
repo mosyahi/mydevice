@@ -178,6 +178,15 @@ pub fn set_autostart_enabled(enabled: bool) -> Result<String, String> {
     }
 }
 
+fn html_escape(input: &str) -> String {
+    input
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
 pub fn export_health_report(state: &Mutex<MonitorState>) -> Result<String, String> {
     let snap = capture_snapshot(state)?;
     let hw = get_hardware_spec().ok();
@@ -204,12 +213,12 @@ pub fn export_health_report(state: &Mutex<MonitorState>) -> Result<String, Strin
         .map(|d| {
             format!(
                 "<tr><td><strong>{}</strong> ({})</td><td>{} / {}</td><td>{:.1} GB / {:.1} GB ({:.1}%)</td></tr>",
-                d.mount_point,
-                d.name,
-                d.file_system,
-                d.kind,
-                d.used_space as f64 / 1e9,
-                d.total_space as f64 / 1e9,
+                html_escape(&d.mount_point),
+                html_escape(&d.name),
+                html_escape(&d.file_system),
+                html_escape(&d.kind),
+                d.used_space as f64 / 1073741824.0,
+                d.total_space as f64 / 1073741824.0,
                 d.used_percent
             )
         })
@@ -220,10 +229,10 @@ pub fn export_health_report(state: &Mutex<MonitorState>) -> Result<String, Strin
         .map(|d| {
             format!(
                 "<tr><td>{}</td><td>{} ({})</td><td>{}</td><td>{}</td><td>{}</td></tr>",
-                d.friendly_name,
-                d.media_type,
-                d.bus_type,
-                d.health_status,
+                html_escape(&d.friendly_name),
+                html_escape(&d.media_type),
+                html_escape(&d.bus_type),
+                html_escape(&d.health_status),
                 d.temperature_c
                     .map(|t| format!("{}°C", t))
                     .unwrap_or_else(|| "-".into()),
@@ -240,11 +249,11 @@ pub fn export_health_report(state: &Mutex<MonitorState>) -> Result<String, Strin
         .map(|c| {
             format!(
                 "<tr><td><strong>{}</strong></td><td><span class='badge {}'>{}</span></td><td>{} — {}</td></tr>",
-                c.title,
-                c.status,
-                c.status.to_uppercase(),
-                c.summary,
-                c.detail
+                html_escape(&c.title),
+                html_escape(&c.status),
+                html_escape(&c.status.to_uppercase()),
+                html_escape(&c.summary),
+                html_escape(&c.detail)
             )
         })
         .collect();
@@ -332,27 +341,29 @@ th{{color:#94a3b8;font-size:11px;text-transform:uppercase}}
 <div class="card"><h2>Audit Keamanan Windows</h2>
 <table><thead><tr><th>Pemeriksaan</th><th>Status</th><th>Detail</th></tr></thead><tbody>{sec_rows}</tbody></table></div>
 </div></body></html>"#,
-        host = snap.hostname,
-        user = snap.username,
-        now = now_str,
+        host = html_escape(&snap.hostname),
+        user = html_escape(&snap.username),
+        now = html_escape(&now_str),
         score = sec.score,
         cpu = snap.cpu_usage,
         ram = snap.memory_percent,
         procs = snap.process_count,
-        os = snap.os_version,
-        kernel = snap.kernel_version,
-        model = hw
-            .as_ref()
-            .map(|h| format!("{} {}", h.manufacturer, h.model))
-            .unwrap_or_else(|| "-".into()),
-        cpu_brand = snap.cpu_brand,
+        os = html_escape(&snap.os_version),
+        kernel = html_escape(&snap.kernel_version),
+        model = html_escape(
+            &hw.as_ref()
+                .map(|h| format!("{} {}", h.manufacturer, h.model))
+                .unwrap_or_else(|| "-".into())
+        ),
+        cpu_brand = html_escape(&snap.cpu_brand),
         cores = snap.cpu_cores.len(),
-        gpu = gpu_text,
-        ram_spec = hw
-            .as_ref()
-            .map(|h| h.ram_summary.clone())
-            .unwrap_or_else(|| format!("{:.1} GB", snap.memory_total as f64 / 1073741824.0)),
-        bat = bat_text,
+        gpu = html_escape(&gpu_text),
+        ram_spec = html_escape(
+            &hw.as_ref()
+                .map(|h| h.ram_summary.clone())
+                .unwrap_or_else(|| format!("{:.1} GB", snap.memory_total as f64 / 1073741824.0))
+        ),
+        bat = html_escape(&bat_text),
         disk_rows = disk_rows,
         smart_rows = if smart_rows.is_empty() {
             "<tr><td colspan='5'>Sensor S.M.A.R.T. tidak tersedia / memerlukan hak Administrator</td></tr>".into()

@@ -43,6 +43,7 @@ pub struct SystemSnapshot {
     pub battery: Option<BatteryQuickInfo>,
     pub gpu: Option<GpuMetric>,
     pub temperatures: Vec<TempReading>,
+    pub top_processes: Vec<ProcessEntry>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

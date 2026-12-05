@@ -3,7 +3,9 @@ use crate::models::{
     ScheduledTaskItem, SecurityAuditReport, SecurityCheckItem, StartupItem, SuspiciousProcess,
     SystemEventItem, VirusTotalSummary,
 };
-use crate::monitor::{check_is_admin, run_hidden_powershell, MonitorState};
+use crate::monitor::{
+    check_is_admin, run_hidden_powershell, run_hidden_powershell_with_stdin, MonitorState,
+};
 use chrono::{DateTime, Local, TimeZone, Utc};
 use md5::Md5;
 use sha1::Sha1;
@@ -77,7 +79,6 @@ try {
             }
         }
         _ => {
-            score -= 5;
             checks.push(SecurityCheckItem {
                 id: "defender".into(),
                 title: "Windows Defender Antivirus".into(),
@@ -283,6 +284,100 @@ try {
                 summary: "Riwayat patch tidak terbaca".into(),
                 detail: "Periksa langsung di menu Settings > Windows Update.".into(),
             });
+        }
+    }
+
+    // 6. Windows SmartScreen Filter (Registry)
+    #[cfg(windows)]
+    {
+        let ss = RegKey::predef(HKEY_LOCAL_MACHINE)
+            .open_subkey("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer")
+            .and_then(|k| k.get_value::<String, _>("SmartScreenEnabled"));
+        match ss {
+            Ok(val) if val.eq_ignore_ascii_case("Off") => {
+                score -= 10;
+                checks.push(SecurityCheckItem {
+                    id: "smartscreen".into(),
+                    title: "Windows SmartScreen Filter".into(),
+                    status: "warning".into(),
+                    summary: "SmartScreen dalam kondisi nonaktif".into(),
+                    detail: "Aktifkan SmartScreen di Windows Security untuk memblokir file unduhan berbahaya.".into(),
+                });
+            }
+            Ok(val) => checks.push(SecurityCheckItem {
+                id: "smartscreen".into(),
+                title: "Windows SmartScreen Filter".into(),
+                status: "ok".into(),
+                summary: format!("SmartScreen aktif ({})", val),
+                detail: "Melindungi sistem dari aplikasi asing dan file unduhan tidak dikenal.".into(),
+            }),
+            Err(_) => checks.push(SecurityCheckItem {
+                id: "smartscreen".into(),
+                title: "Windows SmartScreen Filter".into(),
+                status: "ok".into(),
+                summary: "SmartScreen menggunakan pengaturan bawaan Windows".into(),
+                detail: "Tidak ditemukan override yang menonaktifkan SmartScreen.".into(),
+            }),
+        }
+    }
+
+    // 7. Remote Desktop (RDP) Exposure Check
+    #[cfg(windows)]
+    {
+        let rdp = RegKey::predef(HKEY_LOCAL_MACHINE)
+            .open_subkey("SYSTEM\\CurrentControlSet\\Control\\Terminal Server")
+            .and_then(|k| k.get_value::<u32, _>("fDenyTSConnections"));
+        match rdp {
+            Ok(1) => checks.push(SecurityCheckItem {
+                id: "rdp".into(),
+                title: "Remote Desktop (RDP) Exposure".into(),
+                status: "ok".into(),
+                summary: "Remote Desktop nonaktif (port 3389 tertutup)".into(),
+                detail: "Mengurangi permukaan serangan jarak jauh pada jaringan publik/Wi-Fi.".into(),
+            }),
+            Ok(0) => {
+                score -= 10;
+                checks.push(SecurityCheckItem {
+                    id: "rdp".into(),
+                    title: "Remote Desktop (RDP) Exposure".into(),
+                    status: "warning".into(),
+                    summary: "Remote Desktop aktif — pastikan hanya dipakai jika perlu".into(),
+                    detail: "Jika tidak menggunakan RDP, nonaktifkan di Settings > System > Remote Desktop.".into(),
+                });
+            }
+            _ => {}
+        }
+    }
+
+    // 8. Ransomware Protection (Controlled Folder Access)
+    let cfa_script = r#"
+try {
+    $p = Get-MpPreference -ErrorAction Stop
+    Write-Output ("OK|" + $p.EnableControlledFolderAccess)
+} catch {
+    Write-Output "ERR"
+}
+"#;
+    if let Ok(out) = run_hidden_powershell(cfa_script) {
+        if let Some(val) = out.strip_prefix("OK|") {
+            let v = val.trim();
+            if v == "1" {
+                checks.push(SecurityCheckItem {
+                    id: "ransomware_cfa".into(),
+                    title: "Ransomware Protection (Controlled Folder)".into(),
+                    status: "ok".into(),
+                    summary: "Controlled Folder Access aktif".into(),
+                    detail: "Folder penting (Documents, Pictures, Desktop) terlindungi dari enkripsi aplikasi asing.".into(),
+                });
+            } else {
+                checks.push(SecurityCheckItem {
+                    id: "ransomware_cfa".into(),
+                    title: "Ransomware Protection (Controlled Folder)".into(),
+                    status: "unknown".into(),
+                    summary: "Controlled Folder Access belum diaktifkan (opsional)".into(),
+                    detail: "Dapat diaktifkan di Windows Security > Virus & threat protection > Ransomware protection.".into(),
+                });
+            }
         }
     }
 
@@ -581,16 +676,19 @@ pub fn scan_suspicious_processes(state: &Mutex<MonitorState>) -> Result<Vec<Susp
 
     let mut sig_map: HashMap<String, String> = HashMap::new();
     if !unique_paths.is_empty() {
-        let paths_literal = unique_paths
-            .iter()
-            .map(|p| format!("'{}'", p.replace('\'', "''")))
-            .collect::<Vec<_>>()
-            .join(",");
-        let script = format!(
-            "@({}) | ForEach-Object {{ $s = Get-AuthenticodeSignature -LiteralPath $_ -ErrorAction SilentlyContinue; $st = if ($s) {{ $s.Status.ToString() }} else {{ 'Unknown' }}; Write-Output ($_ + '|' + $st) }}",
-            paths_literal
-        );
-        if let Ok(out) = run_hidden_powershell(&script) {
+        // Safely pass paths over stdin so no file path can ever inject PowerShell code
+        let stdin_payload = unique_paths.join("\n");
+        let script = r#"
+$input | ForEach-Object {
+    $p = $_.Trim()
+    if ($p.Length -gt 0) {
+        $s = Get-AuthenticodeSignature -LiteralPath $p -ErrorAction SilentlyContinue
+        $st = if ($s) { $s.Status.ToString() } else { 'Unknown' }
+        Write-Output ($p + '|' + $st)
+    }
+}
+"#;
+        if let Ok(out) = run_hidden_powershell_with_stdin(script, &stdin_payload) {
             for line in out.lines() {
                 if let Some((p, st)) = line.rsplit_once('|') {
                     sig_map.insert(p.trim().to_lowercase(), st.trim().to_string());
@@ -941,12 +1039,14 @@ pub async fn inspect_file_security(
         let sha256 = hex::encode(sha256_h.finalize());
         let blake3 = blake3_h.finalize().to_hex().to_string();
 
-        let escaped_path = path_clone.replace('\'', "''");
-        let sig_script = format!(
-            "$s = Get-AuthenticodeSignature -LiteralPath '{}' -ErrorAction SilentlyContinue; if ($s) {{ Write-Output ($s.Status.ToString() + '|' + ($s.SignerCertificate.Subject)) }}",
-            escaped_path
-        );
-        let (signature_status, signer) = match run_hidden_powershell(&sig_script) {
+        let sig_script = r#"
+$p = ($input | Select-Object -First 1)
+if ($p) {
+    $s = Get-AuthenticodeSignature -LiteralPath $p.Trim() -ErrorAction SilentlyContinue
+    if ($s) { Write-Output ($s.Status.ToString() + '|' + ($s.SignerCertificate.Subject)) }
+}
+"#;
+        let (signature_status, signer) = match run_hidden_powershell_with_stdin(sig_script, &path_clone) {
             Ok(out) if !out.is_empty() => {
                 let mut parts = out.splitn(2, '|');
                 let st = parts.next().unwrap_or("Unknown").trim().to_string();
