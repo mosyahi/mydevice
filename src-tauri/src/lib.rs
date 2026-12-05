@@ -6,10 +6,11 @@ mod tools;
 
 use models::{
     ActionResponse, BatteryHealthReport, CleanResult, CleanerCategory, DevJunkScanResult,
-    DiskHealthInfo, DuplicateScanResult, FileSecurityReport, HardwareSpec, InstalledApp,
-    NetworkConnection, NetworkDiagnostics, PowerPlanInfo, PrivacyAccessEntry, ProcessEntry,
-    ScheduledTaskItem, SecurityAuditReport, StartupItem, StorageAnalysis, SuspiciousProcess,
-    SystemEventItem, SystemSnapshot,
+    DiskHealthInfo, DuplicateScanResult, FileSecurityReport, FirewallRuleItem, HardwareSpec,
+    InstalledApp, LanDevice, NetworkConnection, NetworkDiagnostics, PowerPlanInfo,
+    PrivacyAccessEntry, PrivacyTweakItem, ProcessEntry, ScheduledTaskItem, SecurityAuditReport,
+    StartupItem, StorageAnalysis, SuspiciousProcess, SystemEventItem, SystemSnapshot,
+    UpdateCheckResult,
 };
 use monitor::MonitorState;
 use std::sync::{Arc, Mutex};
@@ -268,6 +269,60 @@ async fn scan_file_security(
 }
 
 #[tauri::command]
+async fn list_firewall_blocks() -> Result<Vec<FirewallRuleItem>, String> {
+    tauri::async_runtime::spawn_blocking(security::list_firewall_blocks)
+        .await
+        .map_err(|e| format!("Gagal membaca Firewall: {e}"))?
+}
+
+#[tauri::command]
+async fn block_app_firewall(exe_path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || security::block_app_firewall(&exe_path))
+        .await
+        .map_err(|e| format!("Gagal memblokir aplikasi: {e}"))?
+}
+
+#[tauri::command]
+async fn unblock_app_firewall(display_name: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || security::unblock_app_firewall(&display_name))
+        .await
+        .map_err(|e| format!("Gagal membuka blokir: {e}"))?
+}
+
+#[tauri::command]
+async fn scan_lan_devices() -> Result<Vec<LanDevice>, String> {
+    tauri::async_runtime::spawn_blocking(security::scan_lan_devices)
+        .await
+        .map_err(|e| format!("Gagal memindai perangkat LAN: {e}"))?
+}
+
+#[tauri::command]
+async fn get_privacy_tweaks() -> Result<Vec<PrivacyTweakItem>, String> {
+    tauri::async_runtime::spawn_blocking(tools::get_privacy_tweaks)
+        .await
+        .map_err(|e| format!("Gagal membaca pengaturan privasi: {e}"))
+}
+
+#[tauri::command]
+async fn set_privacy_tweak(id: String, harden: bool) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || tools::set_privacy_tweak(&id, harden))
+        .await
+        .map_err(|e| format!("Gagal mengubah pengaturan privasi: {e}"))?
+}
+
+#[tauri::command]
+async fn restore_privacy_defaults() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(tools::restore_privacy_defaults)
+        .await
+        .map_err(|e| format!("Gagal mereset privasi: {e}"))?
+}
+
+#[tauri::command]
+async fn check_github_updates() -> Result<UpdateCheckResult, String> {
+    tools::check_github_updates().await
+}
+
+#[tauri::command]
 async fn get_hardware_spec() -> Result<HardwareSpec, String> {
     tauri::async_runtime::spawn_blocking(tools::get_hardware_spec)
         .await
@@ -373,6 +428,13 @@ pub fn run() {
     let toggle_shortcut = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyM);
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.show();
+                let _ = win.unminimize();
+                let _ = win.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
@@ -495,6 +557,14 @@ pub fn run() {
             get_network_diagnostics,
             get_system_events,
             scan_file_security,
+            list_firewall_blocks,
+            block_app_firewall,
+            unblock_app_firewall,
+            scan_lan_devices,
+            get_privacy_tweaks,
+            set_privacy_tweak,
+            restore_privacy_defaults,
+            check_github_updates,
             get_hardware_spec,
             get_disk_health,
             get_power_plans,

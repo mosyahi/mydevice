@@ -15,6 +15,8 @@ import {
   FileDown,
   Power,
   PictureInPicture2,
+  Lock,
+  RotateCcw,
 } from "lucide-react";
 import { api } from "../api";
 import type {
@@ -22,6 +24,7 @@ import type {
   DiskHealthInfo,
   HardwareSpec,
   PowerPlanInfo,
+  PrivacyTweakItem,
 } from "../types";
 
 interface ToolsPageProps {
@@ -33,6 +36,7 @@ export const ToolsPage: React.FC<ToolsPageProps> = ({ onToast }) => {
   const [battery, setBattery] = useState<BatteryHealthReport | null>(null);
   const [diskHealth, setDiskHealth] = useState<DiskHealthInfo[]>([]);
   const [powerPlans, setPowerPlans] = useState<PowerPlanInfo[]>([]);
+  const [privacyTweaks, setPrivacyTweaks] = useState<PrivacyTweakItem[]>([]);
   const [autostart, setAutostart] = useState(false);
   const [loading, setLoading] = useState(true);
   const [exporting, setExporting] = useState(false);
@@ -41,18 +45,20 @@ export const ToolsPage: React.FC<ToolsPageProps> = ({ onToast }) => {
   const loadInfo = async () => {
     setLoading(true);
     try {
-      const [h, b, dh, pp, auto] = await Promise.all([
+      const [h, b, dh, pp, auto, pt] = await Promise.all([
         api.getHardwareSpec(),
         api.getBatteryHealth(),
         api.getDiskHealth().catch(() => []),
         api.getPowerPlans().catch(() => []),
         api.getAutostart().catch(() => false),
+        api.getPrivacyTweaks().catch(() => []),
       ]);
       setHw(h);
       setBattery(b);
       setDiskHealth(dh);
       setPowerPlans(pp);
       setAutostart(auto);
+      setPrivacyTweaks(pt);
     } catch (e) {
       onToast("error", String(e));
     } finally {
@@ -105,6 +111,26 @@ export const ToolsPage: React.FC<ToolsPageProps> = ({ onToast }) => {
       onToast("error", String(e));
     } finally {
       setExporting(false);
+    }
+  };
+
+  const handleTogglePrivacyTweak = async (item: PrivacyTweakItem) => {
+    try {
+      const msg = await api.setPrivacyTweak(item.id, !item.isHardened);
+      onToast("success", msg);
+      setPrivacyTweaks(await api.getPrivacyTweaks());
+    } catch (e) {
+      onToast("error", String(e));
+    }
+  };
+
+  const handleRestorePrivacy = async () => {
+    try {
+      const msg = await api.restorePrivacyDefaults();
+      onToast("info", msg);
+      setPrivacyTweaks(await api.getPrivacyTweaks());
+    } catch (e) {
+      onToast("error", String(e));
     }
   };
 
@@ -230,6 +256,48 @@ export const ToolsPage: React.FC<ToolsPageProps> = ({ onToast }) => {
             <PictureInPicture2 className="w-3.5 h-3.5" />
             Toggle Mini Floating HUD Widget
           </button>
+        </div>
+      </div>
+
+      {/* Windows Privacy & Telemetry Tweaker (100% Reversible HKCU) */}
+      <div className="rounded-xl bg-slate-900 border border-slate-800 p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
+            <Lock className="w-4 h-4 text-emerald-400" />
+            Windows Privacy &amp; Telemetry Tweaker
+          </div>
+          <button
+            onClick={handleRestorePrivacy}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-800 text-[11px] font-medium text-slate-300 cursor-pointer"
+          >
+            <RotateCcw className="w-3 h-3" />
+            Restore Default Windows
+          </button>
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          {privacyTweaks.map((tw) => (
+            <div
+              key={tw.id}
+              className="rounded-lg bg-slate-950 border border-slate-800 p-3.5 flex items-start justify-between gap-3 text-xs"
+            >
+              <div className="min-w-0">
+                <div className="font-semibold text-slate-100">{tw.title}</div>
+                <p className="text-[11px] text-slate-400 mt-0.5 leading-relaxed">
+                  {tw.description}
+                </p>
+              </div>
+              <button
+                onClick={() => handleTogglePrivacyTweak(tw)}
+                className={`px-2.5 py-1 rounded-md text-[10px] font-bold border shrink-0 cursor-pointer transition ${
+                  tw.isHardened
+                    ? "bg-emerald-500/15 text-emerald-400 border-emerald-500/35"
+                    : "bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700"
+                }`}
+              >
+                {tw.isHardened ? "Aktif" : "Default"}
+              </button>
+            </div>
+          ))}
         </div>
       </div>
 

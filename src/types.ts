@@ -312,15 +312,57 @@ export interface ActionResponse {
   output: string | null;
 }
 
-export type NavTab = "dashboard" | "processes" | "storage" | "security" | "tools";
+export interface FirewallRuleItem {
+  displayName: string;
+  program: string;
+  direction: string;
+  enabled: boolean;
+}
+
+export interface LanDevice {
+  ip: string;
+  mac: string;
+  entryType: string;
+  interfaceIp: string;
+}
+
+export interface PrivacyTweakItem {
+  id: string;
+  title: string;
+  description: string;
+  isHardened: boolean;
+  statusLabel: string;
+}
+
+export interface UpdateCheckResult {
+  currentVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  releaseUrl: string;
+  message: string;
+}
+
+export interface WatchdogEvent {
+  id: number;
+  time: string;
+  severity: "warning" | "info";
+  title: string;
+  detail: string;
+}
+
+export type NavTab = "dashboard" | "processes" | "storage" | "security" | "tools" | "help";
 
 export type AccentTheme = "cyan" | "emerald" | "amber" | "violet";
+
+export type AppLanguage = "id" | "en";
 
 export interface AppSettings {
   theme: AccentTheme;
   lightMode: boolean;
+  language: AppLanguage;
   pollIntervalMs: number;
   alertsEnabled: boolean;
+  watchdogEnabled: boolean;
   ramAlertThreshold: number;
   diskLowGbThreshold: number;
   cpuAlertThreshold: number;

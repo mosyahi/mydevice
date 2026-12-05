@@ -1,7 +1,7 @@
 use crate::models::{
-    FileSecurityReport, NetworkConnection, NetworkDiagnostics, PrivacyAccessEntry,
-    ScheduledTaskItem, SecurityAuditReport, SecurityCheckItem, StartupItem, SuspiciousProcess,
-    SystemEventItem, VirusTotalSummary,
+    FileSecurityReport, FirewallRuleItem, LanDevice, NetworkConnection, NetworkDiagnostics,
+    PrivacyAccessEntry, ScheduledTaskItem, SecurityAuditReport, SecurityCheckItem, StartupItem,
+    SuspiciousProcess, SystemEventItem, VirusTotalSummary,
 };
 use crate::monitor::{
     check_is_admin, run_hidden_powershell, run_hidden_powershell_with_stdin, MonitorState,
@@ -1146,4 +1146,127 @@ if ($p) {
     }
 
     Ok(report)
+}
+
+pub fn list_firewall_blocks() -> Result<Vec<FirewallRuleItem>, String> {
+    let script = r#"
+$rules = Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like 'MyDevice Block - *' } | ForEach-Object {
+    $af = $_ | Get-NetFirewallApplicationFilter -ErrorAction SilentlyContinue
+    [PSCustomObject]@{
+        displayName = [string]$_.DisplayName
+        program = [string]$af.Program
+        direction = [string]$_.Direction
+        enabled = ($_.Enabled -eq 'True' -or $_.Enabled -eq 1)
+    }
+}
+if ($null -eq $rules) { Write-Output "[]" } else { @($rules) | ConvertTo-Json -Compress }
+"#;
+    let out = run_hidden_powershell(script)?;
+    if out.is_empty() || out == "[]" {
+        return Ok(vec![]);
+    }
+    serde_json::from_str::<Vec<FirewallRuleItem>>(&out)
+        .map_err(|e| format!("Gagal membaca daftar rule Firewall: {e}"))
+}
+
+pub fn block_app_firewall(exe_path: &str) -> Result<String, String> {
+    if !check_is_admin() {
+        return Err("Memblokir aplikasi lewat Windows Firewall memerlukan hak Administrator. Klik 'Jalankan sebagai Admin' di sidebar terlebih dahulu.".into());
+    }
+    let trimmed = exe_path.trim();
+    let p = Path::new(trimmed);
+    if !p.exists() || !p.is_file() {
+        return Err(format!("File executable tidak ditemukan: {}", trimmed));
+    }
+    let app_name = p
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "App".into());
+
+    let script = r#"
+$p = ($input | Select-Object -First 1).Trim()
+if ($p.Length -eq 0) { throw "Path kosong" }
+$name = [System.IO.Path]::GetFileName($p)
+$ruleOut = "MyDevice Block - $name (Outbound)"
+$ruleIn  = "MyDevice Block - $name (Inbound)"
+Remove-NetFirewallRule -DisplayName $ruleOut -ErrorAction SilentlyContinue | Out-Null
+Remove-NetFirewallRule -DisplayName $ruleIn  -ErrorAction SilentlyContinue | Out-Null
+New-NetFirewallRule -DisplayName $ruleOut -Direction Outbound -Program $p -Action Block -Profile Any -ErrorAction Stop | Out-Null
+New-NetFirewallRule -DisplayName $ruleIn  -Direction Inbound  -Program $p -Action Block -Profile Any -ErrorAction Stop | Out-Null
+Write-Output "OK"
+"#;
+    run_hidden_powershell_with_stdin(script, trimmed)?;
+    Ok(format!(
+        "Akses internet untuk '{}' berhasil diblokir via Windows Firewall.",
+        app_name
+    ))
+}
+
+pub fn unblock_app_firewall(display_name: &str) -> Result<String, String> {
+    if !check_is_admin() {
+        return Err("Membuka blokir Windows Firewall memerlukan hak Administrator.".into());
+    }
+    let trimmed = display_name.trim();
+    if !trimmed.starts_with("MyDevice Block - ") {
+        return Err("Hanya rule yang dibuat oleh MyDevice yang dapat dihapus dari sini.".into());
+    }
+    let script = r#"
+$dn = ($input | Select-Object -First 1).Trim()
+Remove-NetFirewallRule -DisplayName $dn -ErrorAction Stop | Out-Null
+Write-Output "OK"
+"#;
+    run_hidden_powershell_with_stdin(script, trimmed)?;
+    Ok(format!("Rule '{}' berhasil dihapus (blokir dibuka).", trimmed))
+}
+
+pub fn scan_lan_devices() -> Result<Vec<LanDevice>, String> {
+    let mut cmd = Command::new("arp");
+    cmd.arg("-a");
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let out = cmd
+        .output()
+        .map_err(|e| format!("Gagal menjalankan ARP scan: {e}"))?;
+    let text = String::from_utf8_lossy(&out.stdout);
+
+    let mut devices: Vec<LanDevice> = Vec::new();
+    let mut current_iface = String::new();
+    let mut seen: HashSet<String> = HashSet::new();
+
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.to_lowercase().starts_with("interface:") {
+            let cols: Vec<&str> = trimmed.split_whitespace().collect();
+            if cols.len() >= 2 {
+                current_iface = cols[1].to_string();
+            }
+            continue;
+        }
+        let cols: Vec<&str> = trimmed.split_whitespace().collect();
+        if cols.len() >= 3 && cols[0].contains('.') && cols[1].contains('-') {
+            let ip = cols[0];
+            let mac = cols[1].to_uppercase();
+            let etype = cols[2];
+            // Filter broadcast & multicast ranges
+            if mac == "FF-FF-FF-FF-FF-FF"
+                || ip.starts_with("224.")
+                || ip.starts_with("239.")
+                || ip.starts_with("255.")
+                || ip.ends_with(".255")
+            {
+                continue;
+            }
+            let dedup = format!("{}|{}", ip, mac);
+            if seen.insert(dedup) {
+                devices.push(LanDevice {
+                    ip: ip.to_string(),
+                    mac,
+                    entry_type: etype.to_string(),
+                    interface_ip: current_iface.clone(),
+                });
+            }
+        }
+    }
+
+    Ok(devices)
 }

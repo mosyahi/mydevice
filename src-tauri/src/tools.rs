@@ -1,5 +1,6 @@
 use crate::models::{
     ActionResponse, BatteryHealthReport, DiskHealthInfo, HardwareSpec, PowerPlanInfo,
+    PrivacyTweakItem, UpdateCheckResult,
 };
 use crate::monitor::{capture_snapshot, run_hidden_powershell, MonitorState};
 use crate::security::run_security_audit;
@@ -546,17 +547,223 @@ pub fn run_quick_action(action: &str) -> Result<ActionResponse, String> {
                 .map_err(|e| format!("Gagal mendapatkan path aplikasi: {e}"))?;
             let exe_str = exe.to_string_lossy().replace('\'', "''");
             let script = format!("Start-Process -FilePath '{}' -Verb RunAs", exe_str);
-            run_hidden_powershell(&script)?;
-            std::thread::spawn(|| {
-                std::thread::sleep(std::time::Duration::from_millis(350));
-                std::process::exit(0);
-            });
-            Ok(ActionResponse {
-                ok: true,
-                message: "Membuka ulang MyDevice dengan hak Administrator...".into(),
-                output: None,
-            })
+            match run_hidden_powershell(&script) {
+                Ok(_) => {
+                    std::thread::spawn(|| {
+                        std::thread::sleep(std::time::Duration::from_millis(350));
+                        std::process::exit(0);
+                    });
+                    Ok(ActionResponse {
+                        ok: true,
+                        message: "Membuka ulang MyDevice dengan hak Administrator...".into(),
+                        output: None,
+                    })
+                }
+                Err(msg) => Ok(ActionResponse {
+                    ok: false,
+                    message: msg,
+                    output: None,
+                }),
+            }
         }
         _ => Err(format!("Aksi tidak dikenal: {}", action)),
+    }
+}
+
+pub fn get_privacy_tweaks() -> Vec<PrivacyTweakItem> {
+    let mut items = Vec::new();
+    #[cfg(windows)]
+    {
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+
+        // 1. Advertising ID
+        let adv_enabled: u32 = hkcu
+            .open_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\AdvertisingInfo")
+            .and_then(|k| k.get_value("Enabled"))
+            .unwrap_or(1);
+        items.push(PrivacyTweakItem {
+            id: "advertising_id".into(),
+            title: "Matikan Windows Advertising ID".into(),
+            description: "Mencegah aplikasi melacak ID iklan lintas aplikasi di profil akun Windows Anda.".into(),
+            is_hardened: adv_enabled == 0,
+            status_label: if adv_enabled == 0 { "Terlindungi".into() } else { "Default Windows".into() },
+        });
+
+        // 2. Tailored Experiences
+        let tailored: u32 = hkcu
+            .open_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Privacy")
+            .and_then(|k| k.get_value("TailoredExperiencesWithDiagnosticDataEnabled"))
+            .unwrap_or(1);
+        items.push(PrivacyTweakItem {
+            id: "tailored_experiences".into(),
+            title: "Matikan Tailored Experiences (Rekomendasi Diagnostik)".into(),
+            description: "Menghentikan Microsoft menggunakan data diagnostik untuk menampilkan iklan & saran personal.".into(),
+            is_hardened: tailored == 0,
+            status_label: if tailored == 0 { "Terlindungi".into() } else { "Default Windows".into() },
+        });
+
+        // 3. Start Menu Bing Web Search Suggestions
+        let bing_off: u32 = hkcu
+            .open_subkey("Software\\Policies\\Microsoft\\Windows\\Explorer")
+            .and_then(|k| k.get_value("DisableSearchBoxSuggestions"))
+            .unwrap_or(0);
+        items.push(PrivacyTweakItem {
+            id: "start_bing_search".into(),
+            title: "Matikan Saran Web/Bing di Start Menu".into(),
+            description: "Membuat pencarian Start Menu lebih cepat & lokal tanpa mengirim ketikan ke Bing.".into(),
+            is_hardened: bing_off == 1,
+            status_label: if bing_off == 1 { "Terlindungi".into() } else { "Default Windows".into() },
+        });
+
+        // 4. Windows Tips & Suggested Content
+        let tips_on: u32 = hkcu
+            .open_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager")
+            .and_then(|k| k.get_value("SubscribedContent-338389Enabled"))
+            .unwrap_or(1);
+        items.push(PrivacyTweakItem {
+            id: "windows_tips".into(),
+            title: "Matikan Tips & Saran Promosi Windows".into(),
+            description: "Menonaktifkan notifikasi saran fitur dan konten promosi di Settings & Start Menu.".into(),
+            is_hardened: tips_on == 0,
+            status_label: if tips_on == 0 { "Terlindungi".into() } else { "Default Windows".into() },
+        });
+    }
+    items
+}
+
+pub fn set_privacy_tweak(id: &str, harden: bool) -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        match id {
+            "advertising_id" => {
+                let (k, _) = hkcu
+                    .create_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\AdvertisingInfo")
+                    .map_err(|e| format!("Gagal menulis Registry: {e}"))?;
+                k.set_value("Enabled", &(if harden { 0u32 } else { 1u32 }))
+                    .map_err(|e| format!("Gagal mengubah Advertising ID: {e}"))?;
+                Ok(if harden {
+                    "Windows Advertising ID dinonaktifkan.".into()
+                } else {
+                    "Windows Advertising ID dikembalikan ke default.".into()
+                })
+            }
+            "tailored_experiences" => {
+                let (k, _) = hkcu
+                    .create_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Privacy")
+                    .map_err(|e| format!("Gagal menulis Registry: {e}"))?;
+                k.set_value(
+                    "TailoredExperiencesWithDiagnosticDataEnabled",
+                    &(if harden { 0u32 } else { 1u32 }),
+                )
+                .map_err(|e| format!("Gagal mengubah Tailored Experiences: {e}"))?;
+                Ok(if harden {
+                    "Tailored Experiences dinonaktifkan.".into()
+                } else {
+                    "Tailored Experiences dikembalikan ke default.".into()
+                })
+            }
+            "start_bing_search" => {
+                let (k, _) = hkcu
+                    .create_subkey("Software\\Policies\\Microsoft\\Windows\\Explorer")
+                    .map_err(|e| format!("Gagal menulis Registry: {e}"))?;
+                k.set_value("DisableSearchBoxSuggestions", &(if harden { 1u32 } else { 0u32 }))
+                    .map_err(|e| format!("Gagal mengubah Start Search: {e}"))?;
+                Ok(if harden {
+                    "Saran web Start Menu dinonaktifkan (efektif setelah restart Explorer/sign-in).".into()
+                } else {
+                    "Saran web Start Menu dikembalikan ke default.".into()
+                })
+            }
+            "windows_tips" => {
+                let (k, _) = hkcu
+                    .create_subkey(
+                        "Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager",
+                    )
+                    .map_err(|e| format!("Gagal menulis Registry: {e}"))?;
+                let v = if harden { 0u32 } else { 1u32 };
+                k.set_value("SubscribedContent-338389Enabled", &v)
+                    .map_err(|e| format!("Gagal mengubah Windows Tips: {e}"))?;
+                let _ = k.set_value("SubscribedContent-338393Enabled", &v);
+                Ok(if harden {
+                    "Tips & saran promosi Windows dinonaktifkan.".into()
+                } else {
+                    "Tips & saran promosi Windows dikembalikan ke default.".into()
+                })
+            }
+            _ => Err(format!("Pengaturan privasi tidak dikenal: {}", id)),
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (id, harden);
+        Err("Hanya didukung di Windows.".into())
+    }
+}
+
+pub fn restore_privacy_defaults() -> Result<String, String> {
+    for id in [
+        "advertising_id",
+        "tailored_experiences",
+        "start_bing_search",
+        "windows_tips",
+    ] {
+        let _ = set_privacy_tweak(id, false);
+    }
+    Ok("Semua pengaturan privasi Windows berhasil dikembalikan ke default.".into())
+}
+
+pub async fn check_github_updates() -> Result<UpdateCheckResult, String> {
+    let current = env!("CARGO_PKG_VERSION").to_string();
+    let repo_url = "https://github.com/mosyahi/mydevice/releases".to_string();
+    let api_url = "https://api.github.com/repos/mosyahi/mydevice/releases/latest";
+
+    let client = reqwest::Client::builder()
+        .user_agent(format!("MyDevice/{}", current))
+        .build()
+        .map_err(|e| format!("Gagal membuat HTTP client: {e}"))?;
+
+    match client.get(api_url).send().await {
+        Ok(resp) => {
+            let status = resp.status().as_u16();
+            if status == 404 {
+                return Ok(UpdateCheckResult {
+                    current_version: current.clone(),
+                    latest_version: current,
+                    has_update: false,
+                    release_url: repo_url,
+                    message: "Anda menggunakan versi terbaru (belum ada tag rilis resmi di GitHub Releases).".into(),
+                });
+            }
+            if status != 200 {
+                return Err(format!("GitHub API mengembalikan status HTTP {}.", status));
+            }
+            let json = resp
+                .json::<serde_json::Value>()
+                .await
+                .map_err(|e| format!("Gagal membaca respons GitHub: {e}"))?;
+            let tag = json["tag_name"]
+                .as_str()
+                .unwrap_or(&current)
+                .trim_start_matches('v')
+                .to_string();
+            let url = json["html_url"]
+                .as_str()
+                .map(|s| s.to_string())
+                .unwrap_or(repo_url);
+            let has_update = tag != current && !tag.is_empty();
+            Ok(UpdateCheckResult {
+                current_version: current.clone(),
+                latest_version: tag.clone(),
+                has_update,
+                release_url: url,
+                message: if has_update {
+                    format!("Versi baru v{} tersedia di GitHub Releases!", tag)
+                } else {
+                    format!("MyDevice v{} sudah versi terbaru.", current)
+                },
+            })
+        }
+        Err(e) => Err(format!("Gagal memeriksa pembaruan GitHub: {}", e)),
     }
 }

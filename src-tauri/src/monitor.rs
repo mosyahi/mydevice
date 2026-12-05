@@ -89,6 +89,36 @@ pub fn check_is_admin() -> bool {
     }
 }
 
+pub fn sanitize_ps_error(raw: &str) -> String {
+    let lower = raw.to_lowercase();
+    if lower.contains("canceled by the user") || lower.contains("cancelled by the user") || lower.contains("1223") {
+        return "Permintaan dibatalkan oleh pengguna.".to_string();
+    }
+    if lower.contains("access is denied") || lower.contains("unauthorizedaccess") {
+        return "Akses ditolak. Jalankan MyDevice sebagai Administrator untuk tindakan ini.".to_string();
+    }
+    let first_line = raw
+        .lines()
+        .map(|l| l.trim())
+        .find(|l| {
+            !l.is_empty()
+                && !l.starts_with("At line:")
+                && !l.starts_with("+ ")
+                && !l.starts_with("~~~")
+        })
+        .unwrap_or("Terjadi kesalahan saat menjalankan perintah sistem.");
+    let cleaned = first_line
+        .split_once(':')
+        .map(|(_, rhs)| rhs.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(first_line);
+    if cleaned.len() > 160 {
+        format!("{}...", &cleaned[..157])
+    } else {
+        cleaned.to_string()
+    }
+}
+
 pub fn run_hidden_powershell(script: &str) -> Result<String, String> {
     let mut cmd = Command::new("powershell");
     cmd.args([
@@ -113,9 +143,9 @@ pub fn run_hidden_powershell(script: &str) -> Result<String, String> {
         Ok(stdout)
     } else {
         Err(if stderr.is_empty() {
-            "PowerShell gagal tanpa pesan error".to_string()
+            "Perintah sistem tidak mengembalikan hasil.".to_string()
         } else {
-            stderr
+            sanitize_ps_error(&stderr)
         })
     }
 }

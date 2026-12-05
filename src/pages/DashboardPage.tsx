@@ -20,9 +20,15 @@ import {
   RefreshCw,
   ArrowRight,
   Globe,
+  Sparkles,
+  FileDown,
+  Flame,
+  CheckCircle2,
 } from "lucide-react";
 import { api } from "../api";
 import type {
+  AccentTheme,
+  AppLanguage,
   BatteryHealthReport,
   DiskHealthInfo,
   NavTab,
@@ -33,27 +39,36 @@ import type {
   SystemSnapshot,
 } from "../types";
 import { formatBytes, formatSpeed, formatUptime } from "../utils/format";
+import { ACCENT_HEX_MAP, t } from "../utils/i18n";
 import { Sparkline } from "../components/Sparkline";
 
 interface DashboardPageProps {
   snapshot: SystemSnapshot | null;
+  accentTheme: AccentTheme;
+  language: AppLanguage;
+  focusMode: boolean;
   cpuHistory: number[];
   ramHistory: number[];
   gpuHistory: number[];
   netDownHistory: number[];
   netUpHistory: number[];
   onNavigate: (tab: NavTab) => void;
+  onToggleFocusMode: () => void;
   onToast: (type: "success" | "error" | "info", text: string) => void;
 }
 
 export const DashboardPage: React.FC<DashboardPageProps> = ({
   snapshot,
+  accentTheme,
+  language,
+  focusMode,
   cpuHistory,
   ramHistory,
   gpuHistory,
   netDownHistory,
   netUpHistory,
   onNavigate,
+  onToggleFocusMode,
   onToast,
 }) => {
   const [topMetric, setTopMetric] = useState<"ram" | "cpu">("ram");
@@ -63,18 +78,24 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   const [privacyLogs, setPrivacyLogs] = useState<PrivacyAccessEntry[]>([]);
   const [netDiag, setNetDiag] = useState<NetworkDiagnostics | null>(null);
   const [batteryHealth, setBatteryHealth] = useState<BatteryHealthReport | null>(null);
+  const [cleanableBytes, setCleanableBytes] = useState<number | null>(null);
+  const [startupCount, setStartupCount] = useState<number | null>(null);
   const [loadingSecondary, setLoadingSecondary] = useState(false);
+
+  const accentHex = ACCENT_HEX_MAP[accentTheme];
 
   const loadSecondaryTelemetry = async () => {
     setLoadingSecondary(true);
     try {
-      const [pp, dh, sec, priv, net, bat] = await Promise.all([
+      const [pp, dh, sec, priv, net, bat, cleaner, startups] = await Promise.all([
         api.getPowerPlans().catch(() => []),
         api.getDiskHealth().catch(() => []),
         api.runSecurityAudit().catch(() => null),
         api.getPrivacyAccess().catch(() => []),
         api.getNetworkDiagnostics().catch(() => null),
         api.getBatteryHealth().catch(() => null),
+        api.scanCleaner().catch(() => []),
+        api.getStartupItems().catch(() => []),
       ]);
       setPowerPlans(pp);
       setDiskHealth(dh);
@@ -82,6 +103,11 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       setPrivacyLogs(priv);
       setNetDiag(net);
       setBatteryHealth(bat);
+      setStartupCount(startups.length);
+      const safeJunk = cleaner
+        .filter((c) => !c.requiresAdmin && c.group === "system")
+        .reduce((acc, c) => acc + c.sizeBytes, 0);
+      setCleanableBytes(safeJunk);
     } finally {
       setLoadingSecondary(false);
     }
@@ -96,6 +122,19 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       const msg = await api.setPowerPlan(p.guid);
       onToast("success", `${msg} (${p.name})`);
       setPowerPlans(await api.getPowerPlans());
+    } catch (e) {
+      onToast("error", String(e));
+    }
+  };
+
+  const handleQuickCleanTemp = async () => {
+    try {
+      const res = await api.runCleaner(["user_temp", "browser_cache"]);
+      onToast(
+        "success",
+        `Quick Clean selesai: ${formatBytes(res.freedBytes)} dibebaskan (${res.deletedFiles} file).`
+      );
+      loadSecondaryTelemetry();
     } catch (e) {
       onToast("error", String(e));
     }
@@ -121,13 +160,45 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
   const activePrivacy = privacyLogs.filter((p) => p.isActiveNow);
   const maxTopMem = Math.max(...sortedTopApps.map((p) => p.memoryBytes), 1);
+  const cDrive = snapshot.disks.find((d) => d.mountPoint.toUpperCase().startsWith("C:"));
+
+  // Smart 1-line System Health Insight
+  const insights: { tone: "ok" | "warn"; text: string }[] = [];
+  if (snapshot.memoryPercent >= 85 && sortedTopApps[0]) {
+    insights.push({
+      tone: "warn",
+      text: `RAM tinggi (${snapshot.memoryPercent.toFixed(0)}%) — ${sortedTopApps[0].name} memakai ${formatBytes(sortedTopApps[0].memoryBytes)}`,
+    });
+  }
+  if (cDrive && cDrive.usedPercent >= 85) {
+    insights.push({
+      tone: "warn",
+      text: `Drive C: terisi ${cDrive.usedPercent.toFixed(0)}% (kosong ${formatBytes(cDrive.availableSpace)})`,
+    });
+  }
+  if (activePrivacy.length > 0) {
+    insights.push({
+      tone: "warn",
+      text: `${activePrivacy[0].device} sedang dipakai oleh ${activePrivacy[0].appName}`,
+    });
+  }
+  const primaryInsight =
+    insights[0] || {
+      tone: "ok" as const,
+      text:
+        language === "en"
+          ? `All hardware & security sensors look healthy (${snapshot.processCount} active processes)`
+          : `Semua sensor hardware & keamanan dalam kondisi normal (${snapshot.processCount} proses aktif)`,
+    };
 
   return (
     <div className="space-y-4 pb-6">
-      {/* Top Header & Quick Telemetry Bar */}
+      {/* Top Header */}
       <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-800">
         <div>
-          <h2 className="text-lg font-bold text-slate-50 tracking-tight">System Overview</h2>
+          <h2 className="text-lg font-bold text-slate-50 tracking-tight">
+            {t(language, "overviewTitle")}
+          </h2>
           <p className="text-xs text-slate-400 mt-0.5">
             {snapshot.osVersion} &middot; Kernel {snapshot.kernelVersion} &middot;{" "}
             <span className="font-mono">{snapshot.hostname}</span>
@@ -164,7 +235,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           <button
             onClick={loadSecondaryTelemetry}
             disabled={loadingSecondary}
-            title="Segarkan audit, S.M.A.R.T., dan ping"
+            title="Segarkan audit, S.M.A.R.T., cleaner, dan ping"
             className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-xs text-slate-300 transition cursor-pointer"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loadingSecondary ? "animate-spin" : ""}`} />
@@ -173,33 +244,80 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         </div>
       </div>
 
-      {/* Inline Power Plan Strip */}
-      {powerPlans.length > 0 && (
-        <div className="rounded-xl bg-slate-900 border border-slate-800 px-3.5 py-2 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 text-xs font-medium text-slate-400">
-            <Zap className="w-3.5 h-3.5 text-amber-400" />
-            Power Plan Aktif
-          </div>
-          <div className="flex flex-wrap gap-1.5">
-            {powerPlans.map((p) => (
-              <button
-                key={p.guid}
-                onClick={() => handlePowerSwitch(p)}
-                className={`px-2.5 py-1 rounded-md text-[11px] font-medium border transition cursor-pointer ${
-                  p.isActive
-                    ? "bg-slate-800 text-slate-50 border-slate-600 font-semibold"
-                    : "bg-slate-950 hover:bg-slate-800/70 text-slate-400 border-slate-800"
-                }`}
-              >
-                {p.isActive && (
-                  <span className="inline-block w-1.5 h-1.5 rounded-full bg-emerald-400 mr-1.5 align-middle" />
-                )}
-                {p.name}
-              </button>
-            ))}
-          </div>
+      {/* System Health Insight Banner + Quick Actions Strip */}
+      <div className="rounded-xl bg-slate-900 border border-slate-800 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2 text-xs min-w-0">
+          {primaryInsight.tone === "ok" ? (
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+          ) : (
+            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+          )}
+          <span className="text-slate-200 font-medium truncate">{primaryInsight.text}</span>
         </div>
-      )}
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            onClick={handleQuickCleanTemp}
+            className="flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-950 hover:bg-slate-800 border border-slate-800 text-[11px] font-medium text-slate-200 cursor-pointer"
+          >
+            <Sparkles className="w-3 h-3 text-cyan-400" />
+            Quick Clean
+          </button>
+          <button
+            onClick={() =>
+              api
+                .runQuickAction("flush_dns")
+                .then((r) => onToast(r.ok ? "success" : "error", r.message))
+                .catch((e) => onToast("error", String(e)))
+            }
+            className="flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-950 hover:bg-slate-800 border border-slate-800 text-[11px] font-medium text-slate-200 cursor-pointer"
+          >
+            <Globe className="w-3 h-3 text-cyan-400" />
+            Flush DNS
+          </button>
+          <button
+            onClick={onToggleFocusMode}
+            className={`flex items-center gap-1 px-2.5 py-1 rounded-md border text-[11px] font-medium cursor-pointer ${
+              focusMode
+                ? "bg-amber-500/15 text-amber-400 border-amber-500/40"
+                : "bg-slate-950 hover:bg-slate-800 text-slate-200 border-slate-800"
+            }`}
+          >
+            <Flame className="w-3 h-3 text-amber-400" />
+            {focusMode ? "Matikan Focus" : "Focus Mode"}
+          </button>
+          <button
+            onClick={() =>
+              api
+                .exportHealthReport()
+                .then((p) => onToast("success", `Laporan HTML dibuat: ${p}`))
+                .catch((e) => onToast("error", String(e)))
+            }
+            className="flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-950 hover:bg-slate-800 border border-slate-800 text-[11px] font-medium text-slate-200 cursor-pointer"
+          >
+            <FileDown className="w-3 h-3 text-emerald-400" />
+            Export HTML
+          </button>
+          {powerPlans.length > 0 && (
+            <div className="hidden lg:flex items-center gap-1 pl-2 ml-1 border-l border-slate-800">
+              <Zap className="w-3 h-3 text-amber-400" />
+              {powerPlans.map((p) => (
+                <button
+                  key={p.guid}
+                  onClick={() => handlePowerSwitch(p)}
+                  className={`px-2 py-1 rounded-md text-[10px] font-semibold border cursor-pointer ${
+                    p.isActive
+                      ? "bg-slate-800 text-slate-50 border-slate-600"
+                      : "bg-slate-950 text-slate-400 border-slate-800 hover:text-slate-200"
+                  }`}
+                >
+                  {p.name}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
 
       {/* ROW 1: 4 Primary Hardware Telemetry Cards */}
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3.5">
@@ -208,7 +326,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">
               <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
-                <Cpu className="w-3.5 h-3.5 text-blue-500" />
+                <Cpu className="w-3.5 h-3.5 text-cyan-400" />
                 CPU
               </div>
               <div className="text-2xl font-bold mt-1.5 tabular-nums text-slate-50">
@@ -228,7 +346,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             </div>
           </div>
           <div className="mt-3">
-            <Sparkline data={cpuHistory} max={100} color="#3b82f6" height={46} />
+            <Sparkline data={cpuHistory} max={100} color={accentHex} height={46} />
           </div>
         </div>
 
@@ -237,7 +355,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           <div className="flex items-start justify-between gap-2">
             <div>
               <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
-                <MemoryStick className="w-3.5 h-3.5 text-emerald-500" />
+                <MemoryStick className="w-3.5 h-3.5 text-emerald-400" />
                 Memory
               </div>
               <div className="text-2xl font-bold mt-1.5 tabular-nums text-slate-50">
@@ -259,12 +377,12 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           </div>
         </div>
 
-        {/* GPU & Accurate 64-bit VRAM */}
+        {/* GPU & 64-bit VRAM */}
         <div className="rounded-xl bg-slate-900 border border-slate-800 p-4 flex flex-col justify-between">
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">
               <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
-                <Monitor className="w-3.5 h-3.5 text-amber-500" />
+                <Monitor className="w-3.5 h-3.5 text-amber-400" />
                 Graphics (GPU)
               </div>
               <div className="text-2xl font-bold mt-1.5 tabular-nums text-slate-50">
@@ -301,7 +419,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           <div>
             <div className="flex items-center justify-between text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
               <span className="flex items-center gap-1.5">
-                <Wifi className="w-3.5 h-3.5 text-indigo-500" />
+                <Wifi className="w-3.5 h-3.5 text-cyan-400" />
                 Net &amp; Disk I/O
               </span>
               <span className="font-mono text-[10px] text-slate-500">
@@ -312,7 +430,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               <div>
                 <div className="text-[10px] text-slate-500 uppercase">Network</div>
                 <div className="flex items-center gap-1 font-bold text-slate-100 font-mono tabular-nums mt-0.5">
-                  <ArrowDown className="w-3 h-3 text-blue-500 shrink-0" />
+                  <ArrowDown className="w-3 h-3 text-cyan-400 shrink-0" />
                   <span className="truncate">{formatSpeed(snapshot.netRxBytesPerSec)}</span>
                 </div>
                 <div className="flex items-center gap-1 text-[11px] text-slate-400 font-mono tabular-nums">
@@ -332,7 +450,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             </div>
           </div>
           <div className="mt-2.5 grid grid-cols-2 gap-2">
-            <Sparkline data={netDownHistory} max={1024 * 100} color="#3b82f6" height={36} />
+            <Sparkline data={netDownHistory} max={1024 * 100} color={accentHex} height={36} />
             <Sparkline data={netUpHistory} max={1024 * 50} color="#6366f1" height={36} />
           </div>
         </div>
@@ -345,7 +463,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           <div>
             <div className="flex items-center justify-between gap-2 mb-3">
               <div className="text-xs font-semibold text-slate-100">
-                Top Aplikasi Aktif
+                {t(language, "topApps")}
               </div>
               <div className="inline-flex rounded-md bg-slate-950 border border-slate-800 p-0.5 text-[10px]">
                 <button
@@ -388,7 +506,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                         className="h-full rounded-full"
                         style={{
                           width: `${Math.max(3, ratio)}%`,
-                          backgroundColor: topMetric === "cpu" ? "#f59e0b" : "var(--accent-hex)",
+                          backgroundColor: topMetric === "cpu" ? "#f59e0b" : accentHex,
                         }}
                       />
                     </div>
@@ -407,20 +525,20 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           </button>
         </div>
 
-        {/* Column 2: Storage Partitions + SSD S.M.A.R.T. Health */}
+        {/* Column 2: Storage Partitions + Cleaner Estimate + S.M.A.R.T. */}
         <div className="rounded-xl bg-slate-900 border border-slate-800 p-4 flex flex-col justify-between">
-          <div className="space-y-3">
+          <div className="space-y-2.5">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-100">
                 <HardDrive className="w-3.5 h-3.5 text-slate-400" />
-                Storage &amp; SSD Health
+                {t(language, "storageHealth")}
               </div>
               <span className="text-[11px] text-slate-500">
                 {snapshot.disks.length} partisi
               </span>
             </div>
 
-            <div className="space-y-2.5">
+            <div className="space-y-2">
               {snapshot.disks.map((d, idx) => {
                 const barColor =
                   d.usedPercent > 90
@@ -461,9 +579,25 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               })}
             </div>
 
-            {/* S.M.A.R.T. Physical Disk Summary */}
+            {/* Cleanable Junk Estimate */}
+            <div className="rounded-lg bg-slate-950 border border-slate-800 p-2.5 flex items-center justify-between gap-2 text-xs">
+              <div className="min-w-0">
+                <div className="text-[10px] text-slate-500 uppercase">Estimasi Cache / Temp</div>
+                <div className="font-mono font-bold text-cyan-300 mt-0.5">
+                  {cleanableBytes != null ? formatBytes(cleanableBytes) : "Memindai..."}
+                </div>
+              </div>
+              <button
+                onClick={handleQuickCleanTemp}
+                className="px-2.5 py-1 rounded-md bg-blue-600 hover:bg-blue-500 text-[11px] font-semibold text-white cursor-pointer shrink-0"
+              >
+                Bersihkan
+              </button>
+            </div>
+
+            {/* Physical Disk S.M.A.R.T. */}
             {diskHealth.length > 0 && (
-              <div className="space-y-1.5 pt-1">
+              <div className="space-y-1.5">
                 {diskHealth.slice(0, 2).map((dh, i) => (
                   <div
                     key={`${dh.friendlyName}-${i}`}
@@ -500,7 +634,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-100">
                 <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
-                Keamanan &amp; Privasi
+                {t(language, "secPrivacy")}
               </div>
               {securityAudit && (
                 <span
@@ -579,7 +713,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             onClick={() => onNavigate("security")}
             className="mt-3 pt-2.5 border-t border-slate-800 flex items-center justify-between text-[11px] font-medium text-slate-400 hover:text-slate-100 cursor-pointer"
           >
-            <span>Buka Security Center &amp; Threat Radar</span>
+            <span>Buka Security, Firewall &amp; Watchdog</span>
             <ArrowRight className="w-3.5 h-3.5" />
           </button>
         </div>
@@ -587,13 +721,12 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
       {/* ROW 3: Per-Thread CPU Matrix + Connectivity & Battery Detail */}
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-3.5">
-        {/* Per-Thread CPU Matrix (2 cols) */}
         <div className="xl:col-span-2 rounded-xl bg-slate-900 border border-slate-800 p-4 flex flex-col justify-between gap-3">
           <div>
             <div className="flex items-center justify-between mb-3">
               <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-100">
                 <Cpu className="w-3.5 h-3.5 text-slate-400" />
-                Distribusi Beban Per-Thread CPU ({snapshot.cpuCores.length} Logical Threads)
+                {t(language, "perThreadCpu")} ({snapshot.cpuCores.length} Threads)
               </div>
               <span className="text-[11px] font-mono text-slate-500">
                 {snapshot.physicalCores} Physical Cores
@@ -601,8 +734,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             </div>
             <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-2">
               {snapshot.cpuCores.map((load, i) => {
-                const barColor =
-                  load > 85 ? "bg-rose-500" : load > 60 ? "bg-amber-500" : "bg-blue-500";
+                const color =
+                  load > 85 ? "#f43f5e" : load > 60 ? "#f59e0b" : accentHex;
                 return (
                   <div
                     key={i}
@@ -616,8 +749,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                     </div>
                     <div className="h-1.5 w-full bg-slate-800 rounded-full overflow-hidden">
                       <div
-                        className={`h-full rounded-full transition-all duration-300 ${barColor}`}
-                        style={{ width: `${Math.min(100, load)}%` }}
+                        className="h-full rounded-full transition-all duration-300"
+                        style={{ width: `${Math.min(100, load)}%`, backgroundColor: color }}
                       />
                     </div>
                   </div>
@@ -632,24 +765,24 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 <Thermometer className="w-3.5 h-3.5 text-amber-500" />
                 Suhu:
               </span>
-              {snapshot.temperatures.slice(0, 6).map((t, idx) => (
+              {snapshot.temperatures.slice(0, 6).map((tItem, idx) => (
                 <span
                   key={idx}
                   className="px-2 py-0.5 rounded bg-slate-950 border border-slate-800 text-[11px] font-mono text-slate-300"
                 >
-                  {t.label}: <strong className="text-amber-400">{t.celsius.toFixed(0)}°C</strong>
+                  {tItem.label}: <strong className="text-amber-400">{tItem.celsius.toFixed(0)}°C</strong>
                 </span>
               ))}
             </div>
           )}
         </div>
 
-        {/* Connectivity & Battery Health Summary (1 col) */}
+        {/* Connectivity, Startup & Battery Panel */}
         <div className="rounded-xl bg-slate-900 border border-slate-800 p-4 flex flex-col justify-between gap-3">
           <div className="space-y-2.5">
             <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-100">
               <Globe className="w-3.5 h-3.5 text-slate-400" />
-              Jaringan, Latensi &amp; Baterai
+              {t(language, "netBattery")}
             </div>
 
             <div className="divide-y divide-slate-800 rounded-lg bg-slate-950 border border-slate-800 px-3 text-xs">
@@ -662,8 +795,11 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 </span>
               </div>
               <div className="py-2 flex justify-between gap-2">
-                <span className="text-slate-400">Gateway</span>
-                <span className="font-mono text-slate-200">{netDiag?.gateway || "-"}</span>
+                <span className="text-slate-400">Link / Gateway</span>
+                <span className="font-mono text-slate-200 truncate">
+                  {netDiag?.rxMbps ? `${netDiag.rxMbps} • ` : ""}
+                  {netDiag?.gateway || "-"}
+                </span>
               </div>
               <div className="py-2 flex justify-between gap-2">
                 <span className="text-slate-400">Ping 1.1.1.1 / 8.8.8.8</span>
@@ -673,19 +809,12 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 </span>
               </div>
               <div className="py-2 flex justify-between gap-2">
-                <span className="text-slate-400">Kesehatan Baterai</span>
+                <span className="text-slate-400">Baterai / Startup</span>
                 <span className="font-mono text-slate-200">
                   {batteryHealth?.hasBattery
-                    ? `${
-                        batteryHealth.healthPercent != null
-                          ? `${batteryHealth.healthPercent}%`
-                          : "N/A"
-                      }${
-                        batteryHealth.cycleCount != null
-                          ? ` (${batteryHealth.cycleCount} cycle)`
-                          : ""
-                      }`
-                    : "AC / Desktop"}
+                    ? `${batteryHealth.cycleCount != null ? `${batteryHealth.cycleCount} cyc` : "Active"}`
+                    : "AC"}
+                  {startupCount != null ? ` • ${startupCount} startup` : ""}
                 </span>
               </div>
             </div>
@@ -695,7 +824,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             onClick={() => onNavigate("tools")}
             className="pt-2.5 border-t border-slate-800 flex items-center justify-between text-[11px] font-medium text-slate-400 hover:text-slate-100 cursor-pointer"
           >
-            <span>Lihat spesifikasi lengkap &amp; Export HTML</span>
+            <span>Lihat Privacy Tweaker &amp; Spek Hardware</span>
             <ArrowRight className="w-3.5 h-3.5" />
           </button>
         </div>
