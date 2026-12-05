@@ -229,4 +229,4 @@ Contributions, bug reports, and feature ideas are very welcome! Please read [AGE
 
 Distributed under the **MIT License**. See [LICENSE](LICENSE) for full details.
 
-Copyright &copy; 2026 **Moch Syarif Hidayat**.
+Copyright &copy; 2026 **Mosyahi**.

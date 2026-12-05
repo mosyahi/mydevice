@@ -2,7 +2,7 @@
 name = "mydevice"
 version = "2.0.0"
 description = "MyDevice Pro — All-in-One Windows System Monitor, Cleaner & Security Center"
-authors = ["Mosyahizuku"]
+authors = ["Mosyahi"]
 edition = "2021"
 
 [lib]
