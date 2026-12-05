@@ -61,6 +61,7 @@ export interface SystemSnapshot {
   battery: BatteryQuickInfo | null;
   gpu: GpuMetric | null;
   temperatures: TempReading[];
+  topProcesses: ProcessEntry[];
 }
 
 export interface ProcessEntry {

@@ -27,14 +27,13 @@ interface SidebarProps {
 const NAV_ITEMS: {
   id: NavTab;
   label: string;
-  desc: string;
   icon: React.ComponentType<{ className?: string; style?: React.CSSProperties }>;
 }[] = [
-  { id: "dashboard", label: "Dashboard", desc: "CPU, RAM, GPU & Disk I/O", icon: Activity },
-  { id: "processes", label: "Processes", desc: "Grup app & task killer", icon: Cpu },
-  { id: "storage", label: "Storage & Clean", desc: "Treemap, Dev & Apps", icon: HardDrive },
-  { id: "security", label: "Security Center", desc: "Audit, Privasi & Log", icon: ShieldCheck },
-  { id: "tools", label: "System Tools", desc: "SSD, Power & Report", icon: Wrench },
+  { id: "dashboard", label: "Overview", icon: Activity },
+  { id: "processes", label: "Processes", icon: Cpu },
+  { id: "storage", label: "Storage & Clean", icon: HardDrive },
+  { id: "security", label: "Security", icon: ShieldCheck },
+  { id: "tools", label: "System Tools", icon: Wrench },
 ];
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -49,36 +48,36 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenSettings,
 }) => {
   return (
-    <aside className="w-64 shrink-0 bg-slate-900/80 border-r border-slate-800/80 flex flex-col justify-between select-none">
+    <aside className="w-58 shrink-0 bg-slate-900 border-r border-slate-800 flex flex-col justify-between select-none">
       <div>
-        {/* Brand */}
-        <div className="px-5 py-4 border-b border-slate-800/80 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-3 min-w-0">
+        {/* Brand Header */}
+        <div className="px-4 py-4 border-b border-slate-800 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
             <img
               src="/logo.png"
-              alt="MyDevice Logo"
-              className="w-10 h-10 object-contain drop-shadow-md shrink-0"
+              alt="MyDevice"
+              className="w-8 h-8 object-contain shrink-0"
             />
             <div className="min-w-0">
-              <h1 className="text-base font-bold tracking-tight text-slate-50 leading-tight">
-                MyDevice <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 align-middle">PRO</span>
-              </h1>
-              <p className="text-[11px] text-slate-400 font-medium truncate">
-                Ctrl+Shift+M
-              </p>
+              <div className="text-sm font-bold tracking-tight text-slate-50 leading-tight">
+                MyDevice
+              </div>
+              <div className="text-[11px] text-slate-500 font-mono truncate">
+                v2.0.0
+              </div>
             </div>
           </div>
           <button
             onClick={onOpenSettings}
-            title="Tema, Alerts & Pengaturan"
-            className="p-2 rounded-xl bg-slate-800/70 hover:bg-slate-800 text-slate-300 hover:text-white border border-slate-700/60 transition cursor-pointer"
+            title="Pengaturan & Tema"
+            className="p-1.5 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-slate-100 border border-transparent hover:border-slate-700 transition cursor-pointer"
           >
             <Settings className="w-4 h-4" />
           </button>
         </div>
 
         {/* Navigation */}
-        <nav className="p-3 space-y-1">
+        <nav className="p-2.5 space-y-0.5">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
@@ -86,73 +85,77 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <button
                 key={item.id}
                 onClick={() => onSelect(item.id)}
-                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-left transition-all cursor-pointer ${
+                className={`relative w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-left text-[13px] font-medium transition cursor-pointer ${
                   active
-                    ? "bg-slate-800/90 text-slate-50 border border-cyan-500/35 shadow-sm"
-                    : "text-slate-400 hover:text-slate-100 hover:bg-slate-800/50 border border-transparent"
+                    ? "bg-slate-800/80 text-slate-50 font-semibold"
+                    : "text-slate-400 hover:text-slate-100 hover:bg-slate-800/40"
                 }`}
               >
+                {active && (
+                  <span
+                    className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r-full"
+                    style={{ backgroundColor: "var(--accent-hex)" }}
+                  />
+                )}
                 <Icon
-                  className="w-4.5 h-4.5 shrink-0"
+                  className="w-4 h-4 shrink-0"
                   style={active ? { color: "var(--accent-hex)" } : undefined}
                 />
-                <div className="min-w-0">
-                  <div className="text-sm font-semibold leading-tight">{item.label}</div>
-                  <div className="text-[11px] text-slate-500 truncate">{item.desc}</div>
-                </div>
+                <span className="truncate">{item.label}</span>
               </button>
             );
           })}
         </nav>
       </div>
 
-      {/* Bottom Controls */}
-      <div className="p-3.5 border-t border-slate-800/80 space-y-2">
-        <div className="rounded-xl bg-slate-950/70 border border-slate-800/80 p-3">
+      {/* Bottom Device Info & Controls */}
+      <div className="p-3 border-t border-slate-800 space-y-2">
+        <div className="rounded-lg bg-slate-950 border border-slate-800 px-3 py-2.5">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-semibold text-slate-200 truncate">
+            <span className="text-xs font-semibold text-slate-100 truncate">
               {hostname || "Memuat..."}
             </span>
             <span
-              className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+              className={`text-[10px] font-semibold px-1.5 py-0.5 rounded border ${
                 isAdmin
-                  ? "bg-emerald-500/15 text-emerald-400 border border-emerald-500/30"
-                  : "bg-amber-500/15 text-amber-400 border border-amber-500/30"
+                  ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/30"
+                  : "bg-slate-800 text-slate-400 border-slate-700"
               }`}
             >
-              {isAdmin ? "ADMIN" : "USER"}
+              {isAdmin ? "Admin" : "User"}
             </span>
           </div>
-          <p className="text-[11px] text-slate-500 mt-0.5 truncate">
-            User: {username || "-"}
-          </p>
+          <p className="text-[11px] text-slate-500 mt-0.5 truncate">{username || "-"}</p>
         </div>
 
-        <button
-          onClick={onToggleWidget}
-          className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl text-xs font-semibold bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 transition cursor-pointer"
-        >
-          <PictureInPicture2 className="w-3.5 h-3.5" />
-          Mini HUD Widget
-        </button>
+        <div className="grid grid-cols-2 gap-1.5">
+          <button
+            onClick={onToggleWidget}
+            title="Buka/Tutup Mini HUD Widget"
+            className="flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-medium bg-slate-950 hover:bg-slate-800 text-slate-200 border border-slate-800 transition cursor-pointer"
+          >
+            <PictureInPicture2 className="w-3.5 h-3.5 text-slate-400" />
+            Widget
+          </button>
+          <button
+            onClick={onHideToTray}
+            title="Sembunyikan ke System Tray (Ctrl+Shift+M)"
+            className="flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-medium bg-slate-950 hover:bg-slate-800 text-slate-200 border border-slate-800 transition cursor-pointer"
+          >
+            <Minimize2 className="w-3.5 h-3.5 text-slate-400" />
+            Ke Tray
+          </button>
+        </div>
 
         {!isAdmin && (
           <button
             onClick={onRestartAdmin}
-            className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl text-xs font-semibold bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border border-amber-500/30 transition cursor-pointer"
+            className="w-full flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-medium bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 border border-amber-500/30 transition cursor-pointer"
           >
             <ShieldAlert className="w-3.5 h-3.5" />
-            Restart sebagai Admin
+            Jalankan sebagai Admin
           </button>
         )}
-
-        <button
-          onClick={onHideToTray}
-          className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl text-xs font-medium bg-slate-800/70 hover:bg-slate-800 text-slate-300 border border-slate-700/60 transition cursor-pointer"
-        >
-          <Minimize2 className="w-3.5 h-3.5" />
-          Sembunyikan ke Tray
-        </button>
       </div>
     </aside>
   );

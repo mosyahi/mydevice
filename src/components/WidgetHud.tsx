@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Cpu, MemoryStick, ArrowDown, ArrowUp, Maximize2, X, Monitor } from "lucide-react";
+import { Cpu, MemoryStick, ArrowDown, ArrowUp, Maximize2, X, Monitor, HardDrive } from "lucide-react";
 import { api } from "../api";
 import type { SystemSnapshot } from "../types";
 import { formatSpeed } from "../utils/format";
@@ -8,13 +8,16 @@ export const WidgetHud: React.FC = () => {
   const [snap, setSnap] = useState<SystemSnapshot | null>(null);
 
   useEffect(() => {
+    // Always keep the floating HUD crisp dark regardless of main window theme
+    document.documentElement.classList.remove("light-theme");
+
     let active = true;
     const poll = async () => {
       try {
         const s = await api.getSystemSnapshot();
         if (active) setSnap(s);
       } catch {
-        // ignore
+        // ignore transient errors
       }
     };
     poll();
@@ -26,57 +29,67 @@ export const WidgetHud: React.FC = () => {
   }, []);
 
   return (
-    <div className="h-screen w-screen bg-slate-950/95 text-slate-100 border border-cyan-500/35 rounded-xl flex flex-col justify-between p-3 select-none overflow-hidden shadow-2xl">
-      {/* Draggable Top Bar */}
+    <div className="h-screen w-screen bg-[#0e121a] text-[#eef2f7] border border-[#2a3345] flex flex-col justify-between p-3 select-none overflow-hidden">
+      {/* Draggable Header */}
       <div
         data-tauri-drag-region
-        className="flex items-center justify-between cursor-move pb-1.5 border-b border-slate-800/80"
+        className="flex items-center justify-between cursor-move pb-2 border-b border-[#222938]"
       >
-        <div data-tauri-drag-region className="flex items-center gap-1.5 text-[11px] font-bold text-cyan-300">
-          <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-          MyDevice HUD
+        <div data-tauri-drag-region className="flex items-center gap-2 min-w-0">
+          <img
+            src="/logo.png"
+            alt="MyDevice"
+            className="w-4 h-4 object-contain pointer-events-none"
+          />
+          <span
+            data-tauri-drag-region
+            className="text-[11px] font-semibold text-[#dce2ec] truncate"
+          >
+            {snap?.hostname || "MyDevice"}
+          </span>
+          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
         </div>
         <div className="flex items-center gap-1">
           <button
             onClick={() => api.showMainWindow()}
-            title="Buka Jendela Utama"
-            className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-cyan-300 cursor-pointer"
+            title="Buka MyDevice"
+            className="p-1 rounded hover:bg-[#1e2636] text-[#95a2b8] hover:text-white cursor-pointer"
           >
             <Maximize2 className="w-3 h-3" />
           </button>
           <button
             onClick={() => api.toggleWidget()}
-            title="Tutup HUD"
-            className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-rose-400 cursor-pointer"
+            title="Tutup Widget"
+            className="p-1 rounded hover:bg-[#1e2636] text-[#95a2b8] hover:text-rose-400 cursor-pointer"
           >
             <X className="w-3 h-3" />
           </button>
         </div>
       </div>
 
-      {/* Metrics */}
+      {/* Core KPI Grid */}
       <div className="grid grid-cols-3 gap-2 pt-2">
-        <div className="rounded-lg bg-slate-900/90 border border-slate-800 px-2 py-1.5">
-          <div className="flex items-center gap-1 text-[10px] text-slate-400">
-            <Cpu className="w-3 h-3 text-cyan-400" /> CPU
+        <div className="rounded-lg bg-[#151b26] border border-[#242d3e] px-2.5 py-1.5">
+          <div className="flex items-center gap-1 text-[10px] text-[#8a97ad] font-medium">
+            <Cpu className="w-3 h-3 text-blue-400" /> CPU
           </div>
-          <div className="text-sm font-bold text-cyan-300 tabular-nums">
+          <div className="text-sm font-bold text-[#eef2f7] tabular-nums mt-0.5">
             {snap ? `${snap.cpuUsage.toFixed(0)}%` : "--"}
           </div>
         </div>
-        <div className="rounded-lg bg-slate-900/90 border border-slate-800 px-2 py-1.5">
-          <div className="flex items-center gap-1 text-[10px] text-slate-400">
+        <div className="rounded-lg bg-[#151b26] border border-[#242d3e] px-2.5 py-1.5">
+          <div className="flex items-center gap-1 text-[10px] text-[#8a97ad] font-medium">
             <MemoryStick className="w-3 h-3 text-emerald-400" /> RAM
           </div>
-          <div className="text-sm font-bold text-emerald-300 tabular-nums">
+          <div className="text-sm font-bold text-[#eef2f7] tabular-nums mt-0.5">
             {snap ? `${snap.memoryPercent.toFixed(0)}%` : "--"}
           </div>
         </div>
-        <div className="rounded-lg bg-slate-900/90 border border-slate-800 px-2 py-1.5">
-          <div className="flex items-center gap-1 text-[10px] text-slate-400">
+        <div className="rounded-lg bg-[#151b26] border border-[#242d3e] px-2.5 py-1.5">
+          <div className="flex items-center gap-1 text-[10px] text-[#8a97ad] font-medium">
             <Monitor className="w-3 h-3 text-amber-400" /> GPU
           </div>
-          <div className="text-sm font-bold text-amber-300 tabular-nums">
+          <div className="text-sm font-bold text-[#eef2f7] tabular-nums mt-0.5">
             {snap?.gpu?.utilizationPercent != null
               ? `${snap.gpu.utilizationPercent.toFixed(0)}%`
               : "N/A"}
@@ -84,15 +97,23 @@ export const WidgetHud: React.FC = () => {
         </div>
       </div>
 
-      {/* Network strip */}
-      <div className="flex items-center justify-between text-[10px] text-slate-400 pt-1.5">
-        <span className="flex items-center gap-1 text-sky-300 font-mono">
-          <ArrowDown className="w-3 h-3" />
-          {snap ? formatSpeed(snap.netRxBytesPerSec) : "0 B/s"}
-        </span>
-        <span className="flex items-center gap-1 text-violet-300 font-mono">
-          <ArrowUp className="w-3 h-3" />
-          {snap ? formatSpeed(snap.netTxBytesPerSec) : "0 B/s"}
+      {/* Live Network & Disk I/O Footer */}
+      <div className="flex items-center justify-between text-[10px] text-[#95a2b8] pt-2 font-mono">
+        <div className="flex items-center gap-2.5">
+          <span className="flex items-center gap-0.5 text-sky-400">
+            <ArrowDown className="w-3 h-3" />
+            {snap ? formatSpeed(snap.netRxBytesPerSec) : "0 B/s"}
+          </span>
+          <span className="flex items-center gap-0.5 text-indigo-400">
+            <ArrowUp className="w-3 h-3" />
+            {snap ? formatSpeed(snap.netTxBytesPerSec) : "0 B/s"}
+          </span>
+        </div>
+        <span className="flex items-center gap-1 text-[#95a2b8] truncate">
+          <HardDrive className="w-3 h-3 text-amber-400 shrink-0" />
+          {snap
+            ? formatSpeed(snap.diskReadBytesPerSec + snap.diskWriteBytesPerSec)
+            : "0 B/s"}
         </span>
       </div>
     </div>

@@ -13,17 +13,17 @@
     "windows": [
       {
         "label": "main",
-        "title": "MyDevice Pro — Monitor, Cleaner & Security Center",
-        "width": 1320,
-        "height": 840,
-        "minWidth": 1000,
+        "title": "MyDevice — System Monitor, Cleaner & Security",
+        "width": 1340,
+        "height": 860,
+        "minWidth": 1024,
         "minHeight": 680,
         "resizable": true,
         "center": true
       }
     ],
     "security": {
-      "csp": null
+      "csp": "default-src 'self'; img-src 'self' asset: https://asset.localhost data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' ipc: http://ipc.localhost"
     }
   },
   "bundle": {
