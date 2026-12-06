@@ -9,9 +9,9 @@ use models::{
     ActionResponse, BatteryHealthReport, CleanResult, CleanerCategory, DevJunkScanResult,
     DiskHealthInfo, DuplicateScanResult, FileSecurityReport, FirewallRuleItem, HardwareSpec,
     InstalledApp, LanDevice, NetworkConnection, NetworkDiagnostics, PowerPlanInfo,
-    PrivacyAccessEntry, PrivacyTweakItem, ProcessEntry, ScheduledTaskItem, SecurityAuditReport,
-    StartupItem, StorageAnalysis, SuspiciousProcess, SystemEventItem, SystemSnapshot,
-    UpdateCheckResult,
+    PrivacyAccessEntry, PrivacyTweakItem, ProcessEntry, RamTrimResult, ScheduledTaskItem,
+    SecurityAuditReport, StartupItem, StorageAnalysis, SuspiciousProcess, SystemEventItem,
+    SystemSnapshot, UpdateCheckResult,
 };
 use monitor::MonitorState;
 use std::sync::{Arc, Mutex};
@@ -146,6 +146,16 @@ async fn kill_app_by_name(
     tauri::async_runtime::spawn_blocking(move || monitor::kill_all_processes_by_name(&st, &name))
         .await
         .map_err(|e| format!("Gagal menutup aplikasi: {e}"))?
+}
+
+#[tauri::command]
+async fn trim_ram(
+    state: State<'_, Arc<Mutex<MonitorState>>>,
+) -> Result<RamTrimResult, String> {
+    let st = Arc::clone(state.inner());
+    tauri::async_runtime::spawn_blocking(move || monitor::trim_ram_safe(&st))
+        .await
+        .map_err(|e| format!("Gagal melakukan RAM Trim: {e}"))?
 }
 
 #[tauri::command]
@@ -555,6 +565,7 @@ pub fn run() {
             get_processes,
             kill_process,
             kill_app_by_name,
+            trim_ram,
             scan_cleaner,
             scan_quick_cleaner_bytes,
             run_cleaner,

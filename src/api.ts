@@ -20,6 +20,7 @@ import type {
   PrivacyAccessEntry,
   PrivacyTweakItem,
   ProcessEntry,
+  RamTrimResult,
   ScheduledTaskItem,
   SecurityAuditReport,
   StartupItem,
@@ -36,6 +37,7 @@ export const api = {
   killProcess: (pid: number, killTree = false) =>
     invoke<string>("kill_process", { pid, killTree }),
   killAppByName: (name: string) => invoke<string>("kill_app_by_name", { name }),
+  trimRam: () => invoke<RamTrimResult>("trim_ram"),
 
   scanCleaner: () => invoke<CleanerCategory[]>("scan_cleaner"),
   scanQuickCleanerBytes: () => invoke<number>("scan_quick_cleaner_bytes"),

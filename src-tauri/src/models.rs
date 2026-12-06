@@ -417,3 +417,12 @@ pub struct UpdateCheckResult {
     pub release_url: String,
     pub message: String,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RamTrimResult {
+    pub freed_bytes: u64,
+    pub trimmed_processes: usize,
+    pub before_percent: f32,
+    pub after_percent: f32,
+}
