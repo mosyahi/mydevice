@@ -64,9 +64,55 @@ mod imp {
         fn CreateToolhelp32Snapshot(dw_flags: u32, th32_process_id: u32) -> *mut c_void;
         fn Process32FirstW(h_snapshot: *mut c_void, lppe: *mut ProcessEntry32W) -> i32;
         fn Process32NextW(h_snapshot: *mut c_void, lppe: *mut ProcessEntry32W) -> i32;
+        fn GetCurrentProcess() -> *mut c_void;
         fn GetLastError() -> u32;
+        fn SetLastError(dw_err_code: u32);
         fn CloseHandle(h_object: *mut c_void) -> i32;
     }
+
+    const TOKEN_QUERY: u32 = 0x0008;
+    const TOKEN_ELEVATION_CLASS: u32 = 20;
+
+    #[repr(C)]
+    struct TokenElevation {
+        token_is_elevated: u32,
+    }
+
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn OpenProcessToken(
+            process_handle: *mut c_void,
+            desired_access: u32,
+            token_handle: *mut *mut c_void,
+        ) -> i32;
+        fn GetTokenInformation(
+            token_handle: *mut c_void,
+            token_information_class: u32,
+            token_information: *mut c_void,
+            token_information_length: u32,
+            return_length: *mut u32,
+        ) -> i32;
+    }
+
+    const COINIT_APARTMENTTHREADED: u32 = 0x2;
+    const COINIT_DISABLE_OLE1DDE: u32 = 0x4;
+
+    #[link(name = "ole32")]
+    extern "system" {
+        fn CoInitializeEx(pv_reserved: *mut c_void, dw_co_init: u32) -> i32;
+        fn CoUninitialize();
+    }
+
+    #[repr(C)]
+    struct ShQueryRbInfo {
+        cb_size: u32,
+        i64_size: i64,
+        i64_num_items: i64,
+    }
+
+    const SHERB_NOCONFIRMATION: u32 = 0x0000_0001;
+    const SHERB_NOPROGRESSUI: u32 = 0x0000_0002;
+    const SHERB_NOSOUND: u32 = 0x0000_0004;
 
     #[link(name = "shell32")]
     extern "system" {
@@ -78,56 +124,141 @@ mod imp {
             lp_directory: *const u16,
             n_show_cmd: i32,
         ) -> isize;
+        fn SHQueryRecycleBinW(psz_root_path: *const u16, p_sh_query_rb_info: *mut ShQueryRbInfo) -> i32;
+        fn SHEmptyRecycleBinW(hwnd: *mut c_void, psz_root_path: *const u16, dw_flags: u32) -> i32;
     }
 
-    /// Opens a file or executable cleanly via native ShellExecuteW (zero cmd.exe shell invocation).
-    pub fn shell_execute_open(target: &str) -> Result<(), String> {
-        let op = to_wide_null("open");
-        let file = to_wide_null(target);
-        let res = unsafe {
-            ShellExecuteW(
-                ptr::null_mut(),
-                op.as_ptr(),
-                file.as_ptr(),
-                ptr::null(),
-                ptr::null(),
-                SW_SHOWNORMAL,
-            )
-        };
-        if res > 32 {
-            Ok(())
-        } else {
-            Err(format!("Gagal membuka '{}' (kode ShellExecute {}).", target, res))
+    /// Native Win32 elevation check (works even when LanmanServer service is disabled; zero subprocesses).
+    pub fn is_process_elevated_native() -> bool {
+        unsafe {
+            let mut token: *mut c_void = ptr::null_mut();
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 || token.is_null() {
+                return false;
+            }
+            let mut elev = TokenElevation { token_is_elevated: 0 };
+            let mut ret_len: u32 = 0;
+            let ok = GetTokenInformation(
+                token,
+                TOKEN_ELEVATION_CLASS,
+                (&mut elev as *mut TokenElevation).cast::<c_void>(),
+                std::mem::size_of::<TokenElevation>() as u32,
+                &mut ret_len,
+            );
+            CloseHandle(token);
+            ok != 0 && elev.token_is_elevated != 0
         }
     }
 
-    /// Launches an executable elevated via native Windows UAC (zero PowerShell / zero string interpolation).
-    pub fn shell_execute_runas(exe_path: &str) -> Result<(), String> {
-        let op = to_wide_null("runas");
-        let file = to_wide_null(exe_path);
-        let res = unsafe {
-            ShellExecuteW(
-                ptr::null_mut(),
-                op.as_ptr(),
-                file.as_ptr(),
-                ptr::null(),
-                ptr::null(),
-                SW_SHOWNORMAL,
-            )
+    /// Queries total Recycle Bin size (including recycled folders!) and item count natively (< 1ms, zero PowerShell).
+    pub fn query_recycle_bin_native() -> (u64, u64) {
+        let mut info = ShQueryRbInfo {
+            cb_size: std::mem::size_of::<ShQueryRbInfo>() as u32,
+            i64_size: 0,
+            i64_num_items: 0,
         };
-        if res > 32 {
-            Ok(())
+        let hr = unsafe { SHQueryRecycleBinW(ptr::null(), &mut info) };
+        if hr == 0 {
+            (info.i64_size.max(0) as u64, info.i64_num_items.max(0) as u64)
         } else {
-            let err = unsafe { GetLastError() };
+            (0, 0)
+        }
+    }
+
+    /// Empties the Windows Recycle Bin natively on a clean COM STA thread (zero PowerShell).
+    pub fn empty_recycle_bin_native() -> Result<(), String> {
+        let handle = std::thread::Builder::new()
+            .name("mydevice-empty-rb".to_string())
+            .spawn(|| unsafe {
+                let hr_init = CoInitializeEx(
+                    ptr::null_mut(),
+                    COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE,
+                );
+                let hr = SHEmptyRecycleBinW(
+                    ptr::null_mut(),
+                    ptr::null(),
+                    SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND,
+                );
+                if hr_init >= 0 {
+                    CoUninitialize();
+                }
+                // S_OK (0) or E_UNEXPECTED (0x8000FFFF when already empty)
+                if hr == 0 || hr == -2147418113 {
+                    Ok(())
+                } else {
+                    Err(format!("Gagal mengosongkan Recycle Bin (HRESULT 0x{:08X}).", hr as u32))
+                }
+            })
+            .map_err(|e| format!("Gagal memulai thread Recycle Bin: {e}"))?;
+        handle
+            .join()
+            .map_err(|_| "Thread Recycle Bin berhenti mendadak.".to_string())?
+    }
+
+    fn run_shell_execute_sta(op: &str, file: &str, params: Option<&str>) -> Result<(), (isize, u32)> {
+        let op_s = op.to_string();
+        let file_s = file.to_string();
+        let params_s = params.map(|s| s.to_string());
+        let handle = std::thread::Builder::new()
+            .name("mydevice-shellexec".to_string())
+            .spawn(move || unsafe {
+                let hr_init = CoInitializeEx(
+                    ptr::null_mut(),
+                    COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE,
+                );
+                let op_w = to_wide_null(&op_s);
+                let file_w = to_wide_null(&file_s);
+                let params_w = params_s.as_deref().map(to_wide_null);
+                let params_ptr = params_w.as_ref().map_or(ptr::null(), |v| v.as_ptr());
+                SetLastError(0);
+                let res = ShellExecuteW(
+                    ptr::null_mut(),
+                    op_w.as_ptr(),
+                    file_w.as_ptr(),
+                    params_ptr,
+                    ptr::null(),
+                    SW_SHOWNORMAL,
+                );
+                let err = GetLastError();
+                if hr_init >= 0 {
+                    CoUninitialize();
+                }
+                if res > 32 {
+                    Ok(())
+                } else {
+                    Err((res, err))
+                }
+            })
+            .map_err(|_| (0isize, 0u32))?;
+        handle.join().unwrap_or(Err((0isize, 0u32)))
+    }
+
+    /// Opens a file or executable cleanly via native ShellExecuteW on an isolated COM STA thread.
+    pub fn shell_execute_open(target: &str) -> Result<(), String> {
+        shell_execute_open_with_args(target, None)
+    }
+
+    pub fn shell_execute_open_with_args(target: &str, args: Option<&str>) -> Result<(), String> {
+        run_shell_execute_sta("open", target, args).map_err(|(res, err)| {
             if err == 1223 || res == 5 {
-                Err("Permintaan Administrator dibatalkan oleh pengguna.".into())
+                "Permintaan dibatalkan oleh pengguna atau akses ditolak.".into()
             } else {
-                Err(format!(
+                format!("Gagal membuka '{}' (kode ShellExecute {}).", target, res)
+            }
+        })
+    }
+
+    /// Launches an executable elevated via native Windows UAC on an isolated COM STA thread.
+    pub fn shell_execute_runas_with_args(exe_path: &str, args: Option<&str>) -> Result<(), String> {
+        run_shell_execute_sta("runas", exe_path, args).map_err(|(res, err)| {
+            if err == 1223 || res == 5 {
+                "Permintaan Administrator dibatalkan oleh pengguna.".into()
+            } else {
+                format!(
                     "Gagal membuka ulang sebagai Administrator (kode {}).",
                     if err != 0 { err as isize } else { res }
-                ))
+                )
             }
-        }
+        })
     }
 
     /// Safely trims working-set memory of MyDevice itself AND all descendant WebView2 processes
@@ -288,7 +419,7 @@ mod imp {
     pub fn get_gpu_adapter_static() -> Option<(String, Option<u64>)> {
         let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
         let class_key = hklm
-            .open_subkey(r"SYSTEM\ControlSet001\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}")
+            .open_subkey(r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}")
             .ok()?;
 
         let mut best_name = String::new();
@@ -332,7 +463,7 @@ mod imp {
         }
 
         let vram_mb = if best_mem_bytes > 0 {
-            Some((best_mem_bytes + 524_288) / 1_048_576)
+            Some(best_mem_bytes.saturating_add(524_288) / 1_048_576)
         } else {
             None
         };
@@ -706,11 +837,27 @@ mod imp {
         None
     }
 
+    pub fn is_process_elevated_native() -> bool {
+        false
+    }
+
+    pub fn query_recycle_bin_native() -> (u64, u64) {
+        (0, 0)
+    }
+
+    pub fn empty_recycle_bin_native() -> Result<(), String> {
+        Err("Hanya didukung di Windows.".into())
+    }
+
     pub fn shell_execute_open(_target: &str) -> Result<(), String> {
         Err("Hanya didukung di Windows.".into())
     }
 
-    pub fn shell_execute_runas(_exe_path: &str) -> Result<(), String> {
+    pub fn shell_execute_open_with_args(_target: &str, _args: Option<&str>) -> Result<(), String> {
+        Err("Hanya didukung di Windows.".into())
+    }
+
+    pub fn shell_execute_runas_with_args(_exe_path: &str, _args: Option<&str>) -> Result<(), String> {
         Err("Hanya didukung di Windows.".into())
     }
 
@@ -720,8 +867,10 @@ mod imp {
 }
 
 pub use imp::{
-    get_battery_native, get_gpu_adapter_static, get_process_other_io_bytes, shell_execute_open,
-    shell_execute_runas, trim_self_and_webview_memory, trim_working_sets, PdhTelemetry,
+    empty_recycle_bin_native, get_battery_native, get_gpu_adapter_static,
+    get_process_other_io_bytes, is_process_elevated_native, query_recycle_bin_native,
+    shell_execute_open, shell_execute_open_with_args, shell_execute_runas_with_args,
+    trim_self_and_webview_memory, trim_working_sets, PdhTelemetry,
 };
 
 #[cfg(all(test, windows))]

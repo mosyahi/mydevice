@@ -65,7 +65,8 @@ fn apply_tray_live_metric(
             if metric.temp_label.is_empty() {
                 format!("{:.0}°C · ", t)
             } else {
-                format!("{:.0}°C ({}) · ", t, metric.temp_label)
+                let short_lbl: String = metric.temp_label.chars().take(22).collect();
+                format!("{:.0}°C ({}) · ", t, short_lbl)
             }
         })
         .unwrap_or_default();
@@ -77,7 +78,7 @@ fn apply_tray_live_metric(
         .battery_percent
         .map(|b| format!(" · Bat {}%", b))
         .unwrap_or_default();
-    let tip = format!(
+    let raw_tip = format!(
         "MyDevice — {}CPU {:.0}% · RAM {:.0}% ({:.1}/{:.1} GB){}{}",
         temp_part,
         metric.cpu_percent,
@@ -87,6 +88,17 @@ fn apply_tray_live_metric(
         gpu_part,
         bat_part
     );
+    // Windows NOTIFYICONDATAW.szTip holds at most 127 UTF-16 code units + null terminator
+    let mut tip = String::new();
+    let mut utf16_len = 0usize;
+    for ch in raw_tip.chars() {
+        let clen = ch.len_utf16();
+        if utf16_len + clen > 127 {
+            break;
+        }
+        tip.push(ch);
+        utf16_len += clen;
+    }
     let _ = tray.set_tooltip(Some(tip));
 
     let enabled = tray_state.enabled.load(Ordering::Relaxed);
@@ -126,13 +138,71 @@ fn apply_tray_live_metric(
     }
 }
 
+fn attach_main_window_handlers(win: &tauri::WebviewWindow) {
+    let win_clone = win.clone();
+    let was_minimized = AtomicBool::new(false);
+    win.on_window_event(move |event| match event {
+        WindowEvent::CloseRequested { api, .. } => {
+            // Keep MyDevice & live taskbar temperature running cleanly in System Tray on X / Alt+F4
+            api.prevent_close();
+            let _ = win_clone.hide();
+            let _ = win_clone.emit("mydevice://visibility", false);
+            schedule_background_memory_trim();
+        }
+        WindowEvent::Resized(_) | WindowEvent::Focused(_) => {
+            let is_min = win_clone.is_minimized().unwrap_or(false);
+            let visible = win_clone.is_visible().unwrap_or(true) && !is_min;
+            let _ = win_clone.emit("mydevice://visibility", visible);
+            let prev_min = was_minimized.swap(is_min, Ordering::Relaxed);
+            if is_min && !prev_min {
+                schedule_background_memory_trim();
+            }
+        }
+        _ => {}
+    });
+}
+
 fn show_main_window_internal(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.show();
         let _ = win.unminimize();
         let _ = win.set_focus();
         let _ = win.emit("mydevice://visibility", true);
+        return;
     }
+
+    // Defensive recovery: if the main window was ever destroyed unexpectedly, recreate it off the UI thread
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Some(win) = handle.get_webview_window("main") {
+            let _ = win.show();
+            let _ = win.unminimize();
+            let _ = win.set_focus();
+            let _ = win.emit("mydevice://visibility", true);
+            return;
+        }
+        let mut builder =
+            WebviewWindowBuilder::new(&handle, "main", WebviewUrl::App("index.html".into()))
+                .title("MyDevice — System Monitor, Cleaner & Security")
+                .inner_size(1340.0, 860.0)
+                .min_inner_size(1024.0, 680.0)
+                .resizable(true)
+                .decorations(false)
+                .center();
+        if let Some(icon) = handle.default_window_icon() {
+            if let Ok(b) = builder.icon(icon.clone()) {
+                builder = b;
+            } else {
+                return;
+            }
+        }
+        if let Ok(win) = builder.build() {
+            attach_main_window_handlers(&win);
+            let _ = win.show();
+            let _ = win.set_focus();
+            let _ = win.emit("mydevice://visibility", true);
+        }
+    });
 }
 
 fn schedule_background_memory_trim() {
@@ -159,19 +229,25 @@ fn toggle_main_window(app: &AppHandle) {
         } else {
             show_main_window_internal(app);
         }
+    } else {
+        show_main_window_internal(app);
     }
 }
 
-fn toggle_widget_internal(app: &AppHandle) -> Result<bool, String> {
-    if let Some(win) = app.get_webview_window("widget") {
-        if win.is_visible().unwrap_or(false) {
+fn set_widget_visible_internal(app: &AppHandle, visible: bool) -> Result<bool, String> {
+    if !visible {
+        if let Some(win) = app.get_webview_window("widget") {
+            let _ = win.emit("mydevice://widget-visibility", false);
             let _ = win.hide();
-            return Ok(false);
-        } else {
-            let _ = win.show();
-            let _ = win.set_focus();
-            return Ok(true);
         }
+        return Ok(false);
+    }
+
+    if let Some(win) = app.get_webview_window("widget") {
+        let _ = win.show();
+        let _ = win.set_focus();
+        let _ = win.emit("mydevice://widget-visibility", true);
+        return Ok(true);
     }
 
     // IMPORTANT: Must be invoked off the main Win32 UI thread (from async command or spawned task)
@@ -194,8 +270,25 @@ fn toggle_widget_internal(app: &AppHandle) -> Result<bool, String> {
     let win = builder
         .build()
         .map_err(|e| format!("Gagal membuat Mini Widget: {e}"))?;
+    let widget_clone = win.clone();
+    win.on_window_event(move |event| {
+        if let WindowEvent::CloseRequested { api, .. } = event {
+            api.prevent_close();
+            let _ = widget_clone.emit("mydevice://widget-visibility", false);
+            let _ = widget_clone.hide();
+        }
+    });
     let _ = win.show();
+    let _ = win.emit("mydevice://widget-visibility", true);
     Ok(true)
+}
+
+fn toggle_widget_internal(app: &AppHandle) -> Result<bool, String> {
+    let currently_visible = app
+        .get_webview_window("widget")
+        .and_then(|w| w.is_visible().ok())
+        .unwrap_or(false);
+    set_widget_visible_internal(app, !currently_visible)
 }
 
 #[tauri::command]
@@ -584,10 +677,20 @@ fn open_in_explorer(path: String) -> Result<String, String> {
 }
 
 #[tauri::command]
-async fn run_quick_action(action: String) -> Result<ActionResponse, String> {
-    tauri::async_runtime::spawn_blocking(move || tools::run_quick_action(&action))
+async fn run_quick_action(app: AppHandle, action: String) -> Result<ActionResponse, String> {
+    let is_restart = action == "restart_as_admin";
+    let res = tauri::async_runtime::spawn_blocking(move || tools::run_quick_action(&action))
         .await
-        .map_err(|e| format!("Aksi gagal dijalankan: {e}"))?
+        .map_err(|e| format!("Aksi gagal dijalankan: {e}"))??;
+    if is_restart && res.ok {
+        // Exit cleanly via Tauri AppHandle so the tray icon drops cleanly and releases the single-instance lock
+        let handle = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(120));
+            handle.exit(0);
+        });
+    }
+    Ok(res)
 }
 
 #[tauri::command]
@@ -611,6 +714,18 @@ async fn toggle_widget(app: AppHandle) -> Result<bool, String> {
 }
 
 #[tauri::command]
+async fn set_widget_visible(app: AppHandle, visible: bool) -> Result<bool, String> {
+    set_widget_visible_internal(&app, visible)
+}
+
+#[tauri::command]
+fn is_widget_visible(app: AppHandle) -> bool {
+    app.get_webview_window("widget")
+        .and_then(|w| w.is_visible().ok())
+        .unwrap_or(false)
+}
+
+#[tauri::command]
 fn show_main_window(app: AppHandle) {
     show_main_window_internal(&app);
 }
@@ -625,8 +740,32 @@ fn send_desktop_notification(app: AppHandle, title: String, body: String) -> Res
         .map_err(|e| format!("Notifikasi gagal: {e}"))
 }
 
+fn wait_for_previous_instance_if_requested() {
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(pos) = args.iter().position(|a| a == "--wait-pid") {
+        if let Some(pid_str) = args.get(pos + 1) {
+            if let Ok(old_pid) = pid_str.parse::<u32>() {
+                let target = sysinfo::Pid::from_u32(old_pid);
+                let mut sys = sysinfo::System::new();
+                for _ in 0..40 {
+                    sys.refresh_processes_specifics(
+                        sysinfo::ProcessesToUpdate::Some(&[target]),
+                        true,
+                        sysinfo::ProcessRefreshKind::nothing(),
+                    );
+                    if sys.process(target).is_none() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+            }
+        }
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    wait_for_previous_instance_if_requested();
     let toggle_shortcut = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyM);
 
     tauri::Builder::default()
@@ -660,19 +799,7 @@ pub fn run() {
                     let _ = win.hide();
                     let _ = win.emit("mydevice://visibility", false);
                 }
-                let win_clone = win.clone();
-                let was_minimized = std::sync::atomic::AtomicBool::new(false);
-                win.on_window_event(move |event| {
-                    if let WindowEvent::Resized(_) | WindowEvent::Focused(_) = event {
-                        let is_min = win_clone.is_minimized().unwrap_or(false);
-                        let visible = win_clone.is_visible().unwrap_or(true) && !is_min;
-                        let _ = win_clone.emit("mydevice://visibility", visible);
-                        let prev_min = was_minimized.swap(is_min, std::sync::atomic::Ordering::Relaxed);
-                        if is_min && !prev_min {
-                            schedule_background_memory_trim();
-                        }
-                    }
-                });
+                attach_main_window_handlers(&win);
             }
 
             let show_i = MenuItem::with_id(app, "show", "Buka MyDevice (Ctrl+Shift+M)", true, None::<&str>)?;
@@ -835,6 +962,8 @@ pub fn run() {
             get_user_home,
             hide_to_tray,
             toggle_widget,
+            set_widget_visible,
+            is_widget_visible,
             show_main_window,
             send_desktop_notification
         ])

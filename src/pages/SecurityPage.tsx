@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ShieldCheck,
   ShieldAlert,
@@ -79,6 +79,9 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
 
   const [threats, setThreats] = useState<SuspiciousProcess[]>([]);
   const [loadingThreats, setLoadingThreats] = useState(false);
+  const [confirmThreat, setConfirmThreat] = useState<SuspiciousProcess | null>(null);
+  const [killingThreat, setKillingThreat] = useState(false);
+  const loadedTabsRef = useRef<Set<SecurityTab>>(new Set());
 
   const [privacyLogs, setPrivacyLogs] = useState<PrivacyAccessEntry[]>([]);
   const [loadingPrivacy, setLoadingPrivacy] = useState(false);
@@ -139,11 +142,14 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
   const loadStartupsAndTasks = async () => {
     setLoadingStartup(true);
     try {
-      const [s, t] = await Promise.all([api.getStartupItems(), api.getScheduledTasks()]);
-      setStartups(s);
-      setTasks(t);
-    } catch (e) {
-      onToast("error", String(e));
+      const [sRes, tRes] = await Promise.allSettled([
+        api.getStartupItems(),
+        api.getScheduledTasks(),
+      ]);
+      if (sRes.status === "fulfilled") setStartups(sRes.value);
+      else onToast("error", String(sRes.reason));
+      if (tRes.status === "fulfilled") setTasks(tRes.value);
+      else onToast("error", String(tRes.reason));
     } finally {
       setLoadingStartup(false);
     }
@@ -152,14 +158,14 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
   const loadNetworkAll = async () => {
     setLoadingNet(true);
     try {
-      const [c, d] = await Promise.all([
+      const [cRes, dRes] = await Promise.allSettled([
         api.getNetworkConnections(),
         api.getNetworkDiagnostics(),
       ]);
-      setConnections(c);
-      setNetDiag(d);
-    } catch (e) {
-      onToast("error", String(e));
+      if (cRes.status === "fulfilled") setConnections(cRes.value);
+      else onToast("error", String(cRes.reason));
+      if (dRes.status === "fulfilled") setNetDiag(dRes.value);
+      else onToast("error", String(dRes.reason));
     } finally {
       setLoadingNet(false);
     }
@@ -230,13 +236,51 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
   }, []);
 
   useEffect(() => {
-    if (subTab === "threats" && threats.length === 0) loadThreats();
-    if (subTab === "startup" && startups.length === 0) loadStartupsAndTasks();
-    if (subTab === "network" && connections.length === 0) loadNetworkAll();
-    if (subTab === "events" && events.length === 0) loadEvents();
-    if (subTab === "firewall" && firewallRules.length === 0) loadFirewall();
-    if (subTab === "lan" && lanDevices.length === 0) loadLan();
+    if (loadedTabsRef.current.has(subTab)) return;
+    if (subTab === "threats") {
+      loadedTabsRef.current.add("threats");
+      loadThreats();
+    } else if (subTab === "startup") {
+      loadedTabsRef.current.add("startup");
+      loadStartupsAndTasks();
+    } else if (subTab === "network") {
+      loadedTabsRef.current.add("network");
+      loadNetworkAll();
+    } else if (subTab === "events") {
+      loadedTabsRef.current.add("events");
+      loadEvents();
+    } else if (subTab === "firewall") {
+      loadedTabsRef.current.add("firewall");
+      loadFirewall();
+    } else if (subTab === "lan") {
+      loadedTabsRef.current.add("lan");
+      loadLan();
+    }
   }, [subTab]);
+
+  useEffect(() => {
+    if (!confirmThreat) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !killingThreat) setConfirmThreat(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [confirmThreat, killingThreat]);
+
+  const handleConfirmKillThreat = async (threat: SuspiciousProcess) => {
+    if (killingThreat) return;
+    setKillingThreat(true);
+    try {
+      const msg = await api.killProcess(threat.pid, true);
+      onToast("success", msg);
+      setConfirmThreat(null);
+      window.setTimeout(() => loadThreats(), 400);
+    } catch (e) {
+      onToast("error", String(e));
+    } finally {
+      setKillingThreat(false);
+    }
+  };
 
   const handleDeleteStartup = async (item: StartupItem) => {
     try {
@@ -677,7 +721,9 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
                     </div>
                     <div className="flex items-center gap-1.5">
                       <button
-                        onClick={() => api.openInExplorer(t.exePath)}
+                        onClick={() =>
+                          api.openInExplorer(t.exePath).catch((e) => onToast("error", String(e)))
+                        }
                         className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
                         title="Buka lokasi file"
                       >
@@ -693,15 +739,7 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
                         Cek Hash / VT
                       </button>
                       <button
-                        onClick={() =>
-                          api
-                            .killAppByName(t.name)
-                            .then((m) => {
-                              onToast("success", m);
-                              loadThreats();
-                            })
-                            .catch((e) => onToast("error", String(e)))
-                        }
+                        onClick={() => setConfirmThreat(t)}
                         className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold cursor-pointer"
                       >
                         <XCircle className="w-3.5 h-3.5" /> Hentikan
@@ -1146,7 +1184,11 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
                   <p className="text-[11px] text-slate-400 mt-0.5">Signer: {fileReport.signer}</p>
                 </div>
                 <button
-                  onClick={() => api.openExternalUrl(fileReport.virustotalUrl)}
+                  onClick={() =>
+                    api
+                      .openExternalUrl(fileReport.virustotalUrl)
+                      .catch((e) => onToast("error", String(e)))
+                  }
                   className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-cyan-300 cursor-pointer"
                 >
                   <ExternalLink className="w-3.5 h-3.5" /> Buka di VirusTotal
@@ -1158,6 +1200,8 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
                   className={`rounded-xl p-4 border text-xs ${
                     fileReport.vtResult.malicious > 0
                       ? "bg-rose-950/40 border-rose-500/40 text-rose-200"
+                      : fileReport.vtResult.suspicious > 0 || !fileReport.vtResult.found
+                      ? "bg-amber-950/40 border-amber-500/40 text-amber-200"
                       : "bg-emerald-950/35 border-emerald-500/35 text-emerald-200"
                   }`}
                 >
@@ -1184,8 +1228,10 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
                     </span>
                     <button
                       onClick={() => {
-                        navigator.clipboard.writeText(hash);
-                        onToast("info", `${label} disalin ke clipboard.`);
+                        navigator.clipboard
+                          .writeText(hash)
+                          .then(() => onToast("info", `${label} disalin ke clipboard.`))
+                          .catch((e) => onToast("error", `Gagal menyalin: ${String(e)}`));
                       }}
                       className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer shrink-0"
                     >
@@ -1196,6 +1242,48 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
               </div>
             </div>
           )}
+        </div>
+      )}
+
+      {/* Confirm Kill Flagged Threat PID Modal */}
+      {confirmThreat && (
+        <div
+          onClick={() => !killingThreat && setConfirmThreat(null)}
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-2xl bg-slate-900 border border-slate-700 p-5 shadow-2xl space-y-3"
+          >
+            <h3 className="text-base font-bold text-slate-50">
+              Hentikan Proses Mencurigakan ({confirmThreat.name})?
+            </h3>
+            <p className="text-xs text-slate-400 leading-relaxed">
+              Hanya proses spesifik <strong className="text-slate-100">{confirmThreat.name}</strong>{" "}
+              (PID <strong className="text-rose-300">{confirmThreat.pid}</strong>) beserta
+              sub-prosesnya yang akan dihentikan — instance aplikasi lain dengan nama sama tidak
+              ikut terpengaruh.
+            </p>
+            <div className="font-mono text-[11px] text-slate-400 bg-slate-950 border border-slate-800 rounded-lg p-2.5 break-all">
+              {confirmThreat.exePath}
+            </div>
+            <div className="pt-2 flex justify-end gap-2">
+              <button
+                disabled={killingThreat}
+                onClick={() => setConfirmThreat(null)}
+                className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-xs font-medium text-slate-200 cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                disabled={killingThreat}
+                onClick={() => handleConfirmKillThreat(confirmThreat)}
+                className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-xs font-semibold text-white cursor-pointer"
+              >
+                {killingThreat ? "Menghentikan..." : `Hentikan PID ${confirmThreat.pid}`}
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

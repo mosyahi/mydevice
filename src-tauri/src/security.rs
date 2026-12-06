@@ -399,6 +399,18 @@ try {{
     }
 }
 
+fn parse_ps_json_array<T: serde::de::DeserializeOwned>(raw: &str) -> Result<Vec<T>, serde_json::Error> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "[]" || trimmed == "null" {
+        return Ok(Vec::new());
+    }
+    if trimmed.starts_with('[') {
+        serde_json::from_str::<Vec<T>>(trimmed)
+    } else {
+        serde_json::from_str::<T>(trimmed).map(|single| vec![single])
+    }
+}
+
 fn extract_exe_from_command(cmd: &str) -> Option<String> {
     let trimmed = cmd.trim();
     if trimmed.is_empty() {
@@ -407,7 +419,8 @@ fn extract_exe_from_command(cmd: &str) -> Option<String> {
     if let Some(rest) = trimmed.strip_prefix('"') {
         rest.split('"').next().map(|s| s.to_string())
     } else {
-        let lower = trimmed.to_lowercase();
+        // Strictly ASCII lowercase preserves 1:1 byte lengths even on non-ASCII Unicode paths
+        let lower = trimmed.to_ascii_lowercase();
         if let Some(idx) = lower.find(".exe") {
             Some(trimmed[..idx + 4].to_string())
         } else {
@@ -625,7 +638,7 @@ pub fn list_network_connections(state: &Mutex<MonitorState>) -> Result<Vec<Netwo
         guard.ensure_initialized();
         guard
             .sys
-            .refresh_processes(ProcessesToUpdate::All, false);
+            .refresh_processes(ProcessesToUpdate::All, true);
         for (pid, proc_) in guard.sys.processes() {
             pid_map.insert(pid.as_u32(), proc_.name().to_string_lossy().to_string());
         }
@@ -726,6 +739,7 @@ pub fn get_app_bandwidth(state: &Mutex<MonitorState>) -> Result<Vec<AppBandwidth
             && c.remote_address != "[::]"
             && !c.remote_address.starts_with("127.")
             && c.remote_address != "::1"
+            && c.remote_address != "[::1]"
         {
             entry.1.insert(c.remote_address.clone());
         }
@@ -823,6 +837,7 @@ pub fn scan_suspicious_processes(state: &Mutex<MonitorState>) -> Result<Vec<Susp
             c.state == "ESTABLISHED"
                 && !c.remote_address.starts_with("127.")
                 && !c.remote_address.starts_with("::1")
+                && c.remote_address != "[::1]"
                 && c.remote_address != "0.0.0.0"
                 && c.remote_address != "[::]"
         })
@@ -834,7 +849,7 @@ pub fn scan_suspicious_processes(state: &Mutex<MonitorState>) -> Result<Vec<Susp
             .lock()
             .map_err(|_| "Gagal mengunci state monitor".to_string())?;
         guard.ensure_initialized();
-        guard.sys.refresh_processes(ProcessesToUpdate::All, false);
+        guard.sys.refresh_processes(ProcessesToUpdate::All, true);
 
         guard
             .sys
@@ -965,13 +980,10 @@ $tasks = Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object {
         author = [string]$_.Author
     }
 }
-if ($null -eq $tasks) { Write-Output "[]" } else { @($tasks) | ConvertTo-Json -Compress }
+if ($null -eq $tasks) { Write-Output "[]" } else { ConvertTo-Json -Compress -InputObject @($tasks) }
 "#;
     let out = run_hidden_powershell(script)?;
-    if out.is_empty() || out == "[]" {
-        return Ok(vec![]);
-    }
-    serde_json::from_str::<Vec<ScheduledTaskItem>>(&out)
+    parse_ps_json_array::<ScheduledTaskItem>(&out)
         .map_err(|e| format!("Gagal mem-parsing Scheduled Tasks: {e}"))
 }
 
@@ -1046,7 +1058,7 @@ pub fn list_privacy_access(state: &Mutex<MonitorState>) -> Vec<PrivacyAccessEntr
             if guard.last_process_refresh.elapsed().as_secs() >= 3 {
                 guard.sys.refresh_processes_specifics(
                     ProcessesToUpdate::All,
-                    false,
+                    true,
                     sysinfo::ProcessRefreshKind::nothing()
                         .with_exe(sysinfo::UpdateKind::OnlyIfNotSet),
                 );
@@ -1268,13 +1280,10 @@ $events = Get-WinEvent -FilterHashtable @{ LogName='System','Application'; Level
         message = $msg
     }
 }
-if ($null -eq $events) { Write-Output "[]" } else { @($events) | ConvertTo-Json -Compress }
+if ($null -eq $events) { Write-Output "[]" } else { ConvertTo-Json -Compress -InputObject @($events) }
 "#;
     let out = run_hidden_powershell(script)?;
-    if out.is_empty() || out == "[]" {
-        return Ok(vec![]);
-    }
-    serde_json::from_str::<Vec<SystemEventItem>>(&out)
+    parse_ps_json_array::<SystemEventItem>(&out)
         .map_err(|e| format!("Gagal membaca Event Log Windows: {e}"))
 }
 
@@ -1443,13 +1452,10 @@ $rules = Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object { $_.D
         enabled = ($_.Enabled -eq 'True' -or $_.Enabled -eq 1)
     }
 }
-if ($null -eq $rules) { Write-Output "[]" } else { @($rules) | ConvertTo-Json -Compress }
+if ($null -eq $rules) { Write-Output "[]" } else { ConvertTo-Json -Compress -InputObject @($rules) }
 "#;
     let out = run_hidden_powershell(script)?;
-    if out.is_empty() || out == "[]" {
-        return Ok(vec![]);
-    }
-    serde_json::from_str::<Vec<FirewallRuleItem>>(&out)
+    parse_ps_json_array::<FirewallRuleItem>(&out)
         .map_err(|e| format!("Gagal membaca daftar rule Firewall: {e}"))
 }
 
@@ -1500,19 +1506,25 @@ pub fn block_app_firewall(exe_path: &str) -> Result<String, String> {
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_else(|| "App".into());
 
+    // Include a short 4-hex path hash so binaries sharing the same filename in different folders don't collide
+    let path_hash = &blake3::hash(trimmed.to_lowercase().as_bytes()).to_hex()[..4];
+    let payload = format!("{}\n{}", trimmed, path_hash);
+
     let script = r#"
-$p = ($input | Select-Object -First 1).Trim()
+$lines = @($input)
+$p = if ($lines.Count -ge 1) { $lines[0].Trim() } else { '' }
+$h = if ($lines.Count -ge 2) { $lines[1].Trim() } else { '' }
 if ($p.Length -eq 0) { throw "Path kosong" }
 $name = [System.IO.Path]::GetFileName($p)
-$ruleOut = "MyDevice Block - $name (Outbound)"
-$ruleIn  = "MyDevice Block - $name (Inbound)"
-Remove-NetFirewallRule -DisplayName $ruleOut -ErrorAction SilentlyContinue | Out-Null
-Remove-NetFirewallRule -DisplayName $ruleIn  -ErrorAction SilentlyContinue | Out-Null
+$suffix = if ($h.Length -gt 0) { " [$h]" } else { '' }
+$ruleOut = "MyDevice Block - $name$suffix (Outbound)"
+$ruleIn  = "MyDevice Block - $name$suffix (Inbound)"
+Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -eq $ruleOut -or $_.DisplayName -eq $ruleIn } | Remove-NetFirewallRule -ErrorAction SilentlyContinue | Out-Null
 New-NetFirewallRule -DisplayName $ruleOut -Direction Outbound -Program $p -Action Block -Profile Any -ErrorAction Stop | Out-Null
 New-NetFirewallRule -DisplayName $ruleIn  -Direction Inbound  -Program $p -Action Block -Profile Any -ErrorAction Stop | Out-Null
 Write-Output "OK"
 "#;
-    run_hidden_powershell_with_stdin(script, trimmed)?;
+    run_hidden_powershell_with_stdin(script, &payload)?;
     Ok(format!(
         "Akses internet untuk '{}' berhasil diblokir via Windows Firewall.",
         app_name
@@ -1527,9 +1539,12 @@ pub fn unblock_app_firewall(display_name: &str) -> Result<String, String> {
     if !trimmed.starts_with("MyDevice Block - ") {
         return Err("Hanya rule yang dibuat oleh MyDevice yang dapat dihapus dari sini.".into());
     }
+    // Exact string comparison (-eq) prevents PowerShell wildcard injection (*, ?, [...]) in Remove-NetFirewallRule
     let script = r#"
 $dn = ($input | Select-Object -First 1).Trim()
-Remove-NetFirewallRule -DisplayName $dn -ErrorAction Stop | Out-Null
+$matched = @(Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -eq $dn })
+if ($matched.Count -eq 0) { throw "Rule tidak ditemukan." }
+$matched | Remove-NetFirewallRule -ErrorAction Stop | Out-Null
 Write-Output "OK"
 "#;
     run_hidden_powershell_with_stdin(script, trimmed)?;

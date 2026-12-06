@@ -4,7 +4,8 @@ use crate::models::{
     SystemSnapshot, TempReading,
 };
 use crate::win_telemetry::{
-    get_battery_native, get_gpu_adapter_static, trim_working_sets, PdhTelemetry,
+    get_battery_native, get_gpu_adapter_static, is_process_elevated_native, trim_working_sets,
+    PdhTelemetry,
 };
 use chrono::Utc;
 use std::collections::HashMap;
@@ -34,9 +35,11 @@ pub struct MonitorState {
     pub last_net_refresh: Instant,
     pub last_process_refresh: Instant,
     pub last_disk_list_refresh: Instant,
+    pub last_components_refresh: Instant,
     pub last_battery_check: Instant,
     pub last_gpu_check: Instant,
     pub last_pdh_sample: Instant,
+    pub initialized_at: Instant,
     pub cached_battery: Option<BatteryQuickInfo>,
     pub cached_gpu: Option<GpuMetric>,
     pub cached_gpu_static: Option<(String, Option<u64>)>,
@@ -67,9 +70,11 @@ impl MonitorState {
             last_net_refresh: now,
             last_process_refresh: now,
             last_disk_list_refresh: now,
+            last_components_refresh: now,
             last_battery_check: now,
             last_gpu_check: now,
             last_pdh_sample: now,
+            initialized_at: now,
             cached_battery: None,
             cached_gpu: None,
             cached_gpu_static: None,
@@ -91,7 +96,7 @@ impl MonitorState {
             self.sys.refresh_memory();
             self.sys.refresh_processes_specifics(
                 ProcessesToUpdate::All,
-                false,
+                true,
                 ProcessRefreshKind::nothing()
                     .with_cpu()
                     .with_memory()
@@ -140,30 +145,18 @@ impl MonitorState {
             self.last_net_refresh = now;
             self.last_process_refresh = now;
             self.last_disk_list_refresh = now;
+            self.last_components_refresh = now;
             self.last_battery_check = now;
             self.last_gpu_check = now;
             self.last_pdh_sample = now;
+            self.initialized_at = now;
             self.initialized = true;
         }
     }
 }
 
 pub fn check_is_admin() -> bool {
-    #[cfg(windows)]
-    {
-        let output = Command::new("net")
-            .args(["session"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output();
-        match output {
-            Ok(out) => out.status.success(),
-            Err(_) => false,
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        false
-    }
+    is_process_elevated_native()
 }
 
 pub fn sanitize_ps_error(raw: &str) -> String {
@@ -189,14 +182,21 @@ pub fn sanitize_ps_error(raw: &str) -> String {
         .map(|(_, rhs)| rhs.trim())
         .filter(|s| !s.is_empty())
         .unwrap_or(first_line);
-    if cleaned.len() > 160 {
-        format!("{}...", &cleaned[..157])
+    if cleaned.chars().count() > 160 {
+        let truncated: String = cleaned.chars().take(157).collect();
+        format!("{}...", truncated)
     } else {
         cleaned.to_string()
     }
 }
 
+const PS_UTF8_PREAMBLE: &str =
+    "[Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false); \
+     [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); \
+     $OutputEncoding = [System.Text.UTF8Encoding]::new($false); ";
+
 pub fn run_hidden_powershell(script: &str) -> Result<String, String> {
+    let full_script = format!("{PS_UTF8_PREAMBLE}{script}");
     let mut cmd = Command::new("powershell");
     cmd.args([
         "-NoProfile",
@@ -204,7 +204,7 @@ pub fn run_hidden_powershell(script: &str) -> Result<String, String> {
         "-ExecutionPolicy",
         "Bypass",
         "-Command",
-        script,
+        &full_script,
     ]);
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
@@ -229,6 +229,7 @@ pub fn run_hidden_powershell(script: &str) -> Result<String, String> {
 
 /// Executes a PowerShell script safely passing untrusted data via stdin (zero string interpolation / injection risk).
 pub fn run_hidden_powershell_with_stdin(script: &str, stdin_data: &str) -> Result<String, String> {
+    let full_script = format!("{PS_UTF8_PREAMBLE}{script}");
     let mut cmd = Command::new("powershell");
     cmd.args([
         "-NoProfile",
@@ -236,7 +237,7 @@ pub fn run_hidden_powershell_with_stdin(script: &str, stdin_data: &str) -> Resul
         "-ExecutionPolicy",
         "Bypass",
         "-Command",
-        script,
+        &full_script,
     ])
     .stdin(Stdio::piped())
     .stdout(Stdio::piped())
@@ -311,21 +312,50 @@ fn fetch_nvidia_gpu_metric(has_nvidia_cache: &mut Option<bool>) -> Option<GpuMet
 }
 
 pub fn capture_snapshot(state: &Mutex<MonitorState>) -> Result<SystemSnapshot, String> {
+    // Check if an external NVIDIA GPU poll is due and run it OFF the MonitorState mutex lock
+    let should_poll_nvidia = {
+        let mut guard = state
+            .lock()
+            .map_err(|_| "Gagal mengunci state monitor".to_string())?;
+        guard.ensure_initialized();
+        if guard.has_nvidia_smi == Some(true) && guard.last_gpu_check.elapsed().as_secs() >= 3 {
+            guard.last_gpu_check = Instant::now();
+            true
+        } else {
+            false
+        }
+    };
+    let polled_nvidia = if should_poll_nvidia {
+        let mut flag = Some(true);
+        let res = fetch_nvidia_gpu_metric(&mut flag);
+        Some((res, flag))
+    } else {
+        None
+    };
+
     let mut guard = state
         .lock()
         .map_err(|_| "Gagal mengunci state monitor".to_string())?;
 
     guard.ensure_initialized();
+    if let Some((nv_opt, flag)) = polled_nvidia {
+        if let Some(nv) = nv_opt {
+            guard.cached_gpu = Some(nv);
+        }
+        guard.has_nvidia_smi = flag;
+    }
+
     guard.sys.refresh_cpu_usage();
     guard.sys.refresh_memory();
-    // Lightweight per-tick process refresh (skips expensive cmdline/env/cwd/user lookups)
+    // Prune exited processes (prevents Windows HANDLE leak & stale process_count) and capture exe paths once
     guard.sys.refresh_processes_specifics(
         ProcessesToUpdate::All,
-        false,
+        true,
         ProcessRefreshKind::nothing()
             .with_cpu()
             .with_memory()
-            .with_disk_usage(),
+            .with_disk_usage()
+            .with_exe(UpdateKind::OnlyIfNotSet),
     );
     guard.last_process_refresh = Instant::now();
 
@@ -334,7 +364,9 @@ pub fn capture_snapshot(state: &Mutex<MonitorState>) -> Result<SystemSnapshot, S
         guard.sys.refresh_cpu_frequency();
         guard.disks.refresh(true);
         guard.components.refresh(true);
-        guard.last_disk_list_refresh = Instant::now();
+        let now = Instant::now();
+        guard.last_disk_list_refresh = now;
+        guard.last_components_refresh = now;
     }
 
     let elapsed = guard.last_net_refresh.elapsed().as_secs_f64().max(0.25);
@@ -400,16 +432,6 @@ pub fn capture_snapshot(state: &Mutex<MonitorState>) -> Result<SystemSnapshot, S
         guard.last_battery_check = Instant::now();
     }
 
-    // NVIDIA discrete GPU refresh every 3s (only runs if nvidia-smi is present)
-    if guard.has_nvidia_smi == Some(true) && guard.last_gpu_check.elapsed().as_secs() >= 3 {
-        let mut flag = guard.has_nvidia_smi;
-        if let Some(nv) = fetch_nvidia_gpu_metric(&mut flag) {
-            guard.cached_gpu = Some(nv);
-        }
-        guard.has_nvidia_smi = flag;
-        guard.last_gpu_check = Instant::now();
-    }
-
     let cpus = guard.sys.cpus();
     let logical_cpus = cpus.len().max(1) as f32;
     let cpu_brand = cpus
@@ -464,9 +486,26 @@ pub fn capture_snapshot(state: &Mutex<MonitorState>) -> Result<SystemSnapshot, S
                 status: format!("{:?}", proc_.status()),
             });
     }
-    let mut top_processes: Vec<ProcessEntry> = app_agg.into_values().collect();
-    top_processes.sort_by(|a, b| b.memory_bytes.cmp(&a.memory_bytes));
-    top_processes.truncate(8);
+    let all_apps: Vec<ProcessEntry> = app_agg.into_values().collect();
+    let mut by_ram = all_apps.clone();
+    by_ram.sort_by(|a, b| b.memory_bytes.cmp(&a.memory_bytes));
+    let mut by_cpu = all_apps;
+    by_cpu.sort_by(|a, b| {
+        b.cpu_usage
+            .partial_cmp(&a.cpu_usage)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    // Return union of top-8 RAM apps and top-6 CPU apps so Dashboard's Top CPU tab never misses low-RAM/high-CPU apps
+    let mut top_processes: Vec<ProcessEntry> = by_ram.into_iter().take(8).collect();
+    for entry in by_cpu.into_iter().take(6) {
+        if !top_processes
+            .iter()
+            .any(|existing| existing.name.eq_ignore_ascii_case(&entry.name))
+        {
+            top_processes.push(entry);
+        }
+    }
 
     let disks: Vec<DiskEntry> = guard
         .disks
@@ -496,19 +535,21 @@ pub fn capture_snapshot(state: &Mutex<MonitorState>) -> Result<SystemSnapshot, S
 
     let temperatures = collect_merged_temperatures(&guard);
 
-    // Record persistent 24-hour telemetry history sample (1 sample/minute, ~90KB ring buffer)
+    // Record persistent 24-hour telemetry history sample (skip the initial 0ms-delta reading right after startup)
     let gpu_pct = guard
         .cached_gpu
         .as_ref()
         .and_then(|g| g.utilization_percent)
         .unwrap_or(0.0);
-    guard.history.maybe_record(
-        cpu_usage,
-        memory_percent,
-        gpu_pct,
-        net_rx_bytes_per_sec.saturating_add(net_tx_bytes_per_sec),
-        disk_read_bytes_per_sec.saturating_add(disk_write_bytes_per_sec),
-    );
+    if guard.initialized_at.elapsed().as_secs() >= 1 {
+        guard.history.maybe_record(
+            cpu_usage,
+            memory_percent,
+            gpu_pct,
+            net_rx_bytes_per_sec.saturating_add(net_tx_bytes_per_sec),
+            disk_read_bytes_per_sec.saturating_add(disk_write_bytes_per_sec),
+        );
+    }
 
     Ok(SystemSnapshot {
         timestamp: Utc::now().timestamp_millis(),
@@ -588,9 +629,58 @@ pub fn list_processes(state: &Mutex<MonitorState>) -> Result<Vec<ProcessEntry>, 
     Ok(items)
 }
 
+const PROTECTED_SYSTEM_PROCS: &[&str] = &[
+    "system",
+    "registry",
+    "smss.exe",
+    "csrss.exe",
+    "wininit.exe",
+    "services.exe",
+    "lsass.exe",
+    "winlogon.exe",
+    "dwm.exe",
+    "svchost.exe",
+    "explorer.exe",
+];
+
+fn is_protected_system_proc(name: &str) -> bool {
+    let lower = name.trim().to_lowercase();
+    PROTECTED_SYSTEM_PROCS.contains(&lower.as_str())
+}
+
 pub fn kill_process_by_pid(state: &Mutex<MonitorState>, pid: u32, kill_tree: bool) -> Result<String, String> {
     if pid <= 4 {
         return Err("Proses sistem kritis Windows tidak boleh dihentikan.".to_string());
+    }
+
+    // Look up the process name first to prevent killing critical Windows system processes even as Administrator
+    let resolved_name = {
+        let mut guard = state
+            .lock()
+            .map_err(|_| "Gagal mengunci state monitor".to_string())?;
+        guard.ensure_initialized();
+        guard.sys.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            ProcessRefreshKind::nothing()
+                .with_cpu()
+                .with_memory()
+                .with_disk_usage()
+                .with_exe(UpdateKind::OnlyIfNotSet),
+        );
+        guard
+            .sys
+            .process(Pid::from_u32(pid))
+            .map(|p| p.name().to_string_lossy().to_string())
+    };
+
+    if let Some(ref name) = resolved_name {
+        if is_protected_system_proc(name) {
+            return Err(format!(
+                "'{}' (PID {}) adalah proses sistem kritis Windows dan dilindungi agar tidak dimatikan.",
+                name, pid
+            ));
+        }
     }
 
     if kill_tree {
@@ -616,20 +706,9 @@ pub fn kill_process_by_pid(state: &Mutex<MonitorState>, pid: u32, kill_tree: boo
         }
     }
 
-    let mut guard = state
+    let guard = state
         .lock()
         .map_err(|_| "Gagal mengunci state monitor".to_string())?;
-    guard.ensure_initialized();
-    guard.sys.refresh_processes_specifics(
-        ProcessesToUpdate::All,
-        true,
-        ProcessRefreshKind::nothing()
-            .with_cpu()
-            .with_memory()
-            .with_disk_usage()
-            .with_exe(UpdateKind::OnlyIfNotSet),
-    );
-
     let target_pid = Pid::from_u32(pid);
     if let Some(proc_) = guard.sys.process(target_pid) {
         let name = proc_.name().to_string_lossy().to_string();
@@ -649,24 +728,10 @@ pub fn kill_process_by_pid(state: &Mutex<MonitorState>, pid: u32, kill_tree: boo
 /// Closes ALL processes matching an application executable name (e.g. all brave.exe processes).
 pub fn kill_all_processes_by_name(state: &Mutex<MonitorState>, name: &str) -> Result<String, String> {
     let trimmed = name.trim();
-    if trimmed.is_empty() || trimmed.contains(['&', '|', ';', '"', '\'', '\n', '\r']) {
+    if trimmed.is_empty() || trimmed.contains(['&', '|', ';', '"', '\'', '\n', '\r', '*', '?']) {
         return Err("Nama proses tidak valid.".into());
     }
-    let lower = trimmed.to_lowercase();
-    let protected = [
-        "system",
-        "registry",
-        "smss.exe",
-        "csrss.exe",
-        "wininit.exe",
-        "services.exe",
-        "lsass.exe",
-        "winlogon.exe",
-        "dwm.exe",
-        "svchost.exe",
-        "explorer.exe",
-    ];
-    if protected.contains(&lower.as_str()) {
+    if is_protected_system_proc(trimmed) {
         return Err(format!(
             "'{}' adalah proses sistem penting Windows dan dilindungi agar tidak dimatikan massal.",
             trimmed
@@ -831,13 +896,39 @@ pub struct TrayLiveMetric {
 /// Ultra-lightweight (< 1ms) background telemetry tick for continuous System Tray temperature icon & tooltip.
 /// Never enumerates processes and never spawns PowerShell; safe to call every 3s even while hidden in tray.
 pub fn sample_tray_live_metric(state: &Mutex<MonitorState>) -> Result<TrayLiveMetric, String> {
+    // Poll NVIDIA discrete GPU off-lock every 6s in tray mode so NVIDIA-only thermal systems stay live
+    let should_poll_nvidia = {
+        let mut guard = state
+            .lock()
+            .map_err(|_| "Gagal mengunci state monitor".to_string())?;
+        guard.ensure_initialized();
+        if guard.has_nvidia_smi == Some(true) && guard.last_gpu_check.elapsed().as_secs() >= 6 {
+            guard.last_gpu_check = Instant::now();
+            true
+        } else {
+            false
+        }
+    };
+    let polled_nvidia = if should_poll_nvidia {
+        let mut flag = Some(true);
+        Some((fetch_nvidia_gpu_metric(&mut flag), flag))
+    } else {
+        None
+    };
+
     let mut guard = state
         .lock()
         .map_err(|_| "Gagal mengunci state monitor".to_string())?;
     guard.ensure_initialized();
+    if let Some((nv_opt, flag)) = polled_nvidia {
+        if let Some(nv) = nv_opt {
+            guard.cached_gpu = Some(nv);
+        }
+        guard.has_nvidia_smi = flag;
+    }
 
     // Only refresh PDH & CPU/RAM if dashboard isn't already refreshing them faster
-    if guard.last_pdh_sample.elapsed().as_millis() >= 2200 {
+    let refreshed_in_tray = if guard.last_pdh_sample.elapsed().as_millis() >= 2200 {
         guard.sys.refresh_cpu_usage();
         guard.sys.refresh_memory();
         let pdh_sample = guard.pdh.as_mut().map(|p| p.sample());
@@ -870,10 +961,14 @@ pub fn sample_tray_live_metric(state: &Mutex<MonitorState>) -> Result<TrayLiveMe
             }
         }
         guard.last_pdh_sample = Instant::now();
-    }
+        true
+    } else {
+        false
+    };
 
-    if guard.last_disk_list_refresh.elapsed().as_secs() >= 6 {
+    if guard.last_components_refresh.elapsed().as_secs() >= 6 {
         guard.components.refresh(true);
+        guard.last_components_refresh = Instant::now();
     }
 
     if guard.last_battery_check.elapsed().as_secs() >= 10 {
@@ -894,15 +989,29 @@ pub fn sample_tray_live_metric(state: &Mutex<MonitorState>) -> Result<TrayLiveMe
     } else {
         0.0
     };
+    let cpu_percent = guard.sys.global_cpu_usage();
+    let gpu_percent = guard.cached_gpu.as_ref().and_then(|g| g.utilization_percent);
+
+    // Keep 24-hour telemetry history recording even while minimized/hidden in System Tray
+    if refreshed_in_tray && guard.initialized_at.elapsed().as_secs() >= 2 {
+        let (dr, dw) = guard.cached_disk_io;
+        guard.history.maybe_record(
+            cpu_percent,
+            ram_percent,
+            gpu_percent.unwrap_or(0.0),
+            0,
+            dr.saturating_add(dw),
+        );
+    }
 
     Ok(TrayLiveMetric {
         primary_temp_c,
         temp_label,
-        cpu_percent: guard.sys.global_cpu_usage(),
+        cpu_percent,
         ram_percent,
         mem_used_gb: memory_used as f64 / 1_073_741_824.0,
         mem_total_gb: memory_total as f64 / 1_073_741_824.0,
-        gpu_percent: guard.cached_gpu.as_ref().and_then(|g| g.utilization_percent),
+        gpu_percent,
         battery_percent: guard.cached_battery.as_ref().map(|b| b.percent),
     })
 }

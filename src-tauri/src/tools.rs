@@ -3,7 +3,7 @@ use crate::models::{
     PrivacyTweakItem, UpdateCheckResult,
 };
 use crate::monitor::{capture_snapshot, run_hidden_powershell, MonitorState};
-use crate::win_telemetry::{shell_execute_open, shell_execute_runas};
+use crate::win_telemetry::{shell_execute_open, shell_execute_runas_with_args};
 use crate::security::run_security_audit;
 use chrono::Local;
 use std::fs;
@@ -73,14 +73,19 @@ $disks = Get-PhysicalDisk -ErrorAction SilentlyContinue | ForEach-Object {
         writeErrors = if ($rel -and $null -ne $rel.WriteErrorsTotal) { [uint64]$rel.WriteErrorsTotal } else { $null }
     }
 }
-if ($null -eq $disks) { Write-Output "[]" } else { @($disks) | ConvertTo-Json -Compress }
+if ($null -eq $disks) { Write-Output "[]" } else { ConvertTo-Json -Compress -InputObject @($disks) }
 "#;
     let out = run_hidden_powershell(script)?;
-    if out.is_empty() || out == "[]" {
+    let trimmed = out.trim();
+    if trimmed.is_empty() || trimmed == "[]" || trimmed == "null" {
         return Ok(vec![]);
     }
-    serde_json::from_str::<Vec<DiskHealthInfo>>(&out)
-        .map_err(|e| format!("Gagal membaca status kesehatan SSD/HDD: {e}"))
+    if trimmed.starts_with('[') {
+        serde_json::from_str::<Vec<DiskHealthInfo>>(trimmed)
+    } else {
+        serde_json::from_str::<DiskHealthInfo>(trimmed).map(|single| vec![single])
+    }
+    .map_err(|e| format!("Gagal membaca status kesehatan SSD/HDD: {e}"))
 }
 
 pub fn get_power_plans() -> Result<Vec<PowerPlanInfo>, String> {
@@ -103,7 +108,11 @@ pub fn get_power_plans() -> Result<Vec<PowerPlanInfo>, String> {
             let tail = parts.next().unwrap_or("").trim();
             let is_active = tail.ends_with('*');
             let name = if let (Some(l), Some(r)) = (tail.find('('), tail.rfind(')')) {
-                tail[l + 1..r].to_string()
+                if r > l {
+                    tail[l + 1..r].to_string()
+                } else {
+                    tail.trim_end_matches('*').trim().to_string()
+                }
             } else {
                 tail.trim_end_matches('*').trim().to_string()
             };
@@ -442,7 +451,7 @@ $obj = [PSCustomObject]@{
     hasBattery = $true
     name = [string]$b.Name
     status = $stText
-    chargePercent = [int]$b.EstimatedChargeRemaining
+    chargePercent = [math]::Min(100, [math]::Max(0, [int]$b.EstimatedChargeRemaining))
     designCapacityMwh = $design
     fullChargeCapacityMwh = $full
     healthPercent = $health
@@ -458,15 +467,17 @@ $obj | ConvertTo-Json -Compress
 }
 
 pub fn open_path_in_explorer(path_str: &str) -> Result<String, String> {
-    let p = Path::new(path_str);
+    let normalized = path_str.trim().replace('/', "\\");
+    let p = Path::new(&normalized);
     if !p.exists() {
         return Err(format!("Path tidak ditemukan: {}", path_str));
     }
     let mut cmd = Command::new("explorer");
     if p.is_file() {
-        cmd.arg(format!("/select,{}", path_str));
+        // Passing "/select," and the path as separate args works reliably even when path contains spaces
+        cmd.args(["/select,", &normalized]);
     } else {
-        cmd.arg(path_str);
+        cmd.arg(&normalized);
     }
     cmd.spawn()
         .map_err(|e| format!("Gagal membuka Windows Explorer: {e}"))?;
@@ -481,11 +492,17 @@ pub fn run_quick_action(action: &str) -> Result<ActionResponse, String> {
             #[cfg(windows)]
             cmd.creation_flags(CREATE_NO_WINDOW);
             let out = cmd.output().map_err(|e| format!("Gagal flush DNS: {e}"))?;
-            let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            let ok = out.status.success();
             Ok(ActionResponse {
-                ok: out.status.success(),
-                message: "DNS Resolver Cache berhasil dibersihkan.".into(),
-                output: Some(text),
+                ok,
+                message: if ok {
+                    "DNS Resolver Cache berhasil dibersihkan.".into()
+                } else {
+                    "Gagal membersihkan DNS Resolver Cache.".into()
+                },
+                output: Some(if !stdout.is_empty() { stdout } else { stderr }),
             })
         }
         "battery_report" => {
@@ -515,12 +532,40 @@ pub fn run_quick_action(action: &str) -> Result<ActionResponse, String> {
             }
         }
         "defender_quick_scan" => {
-            let out = run_hidden_powershell("Start-MpScan -ScanType QuickScan -AsJob | Out-Null; Write-Output 'Quick Scan Windows Defender dimulai di latar belakang.'")?;
-            Ok(ActionResponse {
-                ok: true,
-                message: "Quick Scan Windows Defender dimulai!".into(),
-                output: Some(out),
-            })
+            let pf = std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".into());
+            let mpcmd = format!(r"{}\Windows Defender\MpCmdRun.exe", pf);
+            if Path::new(&mpcmd).is_file() {
+                let mut cmd = Command::new(&mpcmd);
+                cmd.args(["-Scan", "-ScanType", "1"]);
+                #[cfg(windows)]
+                cmd.creation_flags(CREATE_NO_WINDOW);
+                cmd.spawn()
+                    .map_err(|e| format!("Gagal memulai Windows Defender Quick Scan: {e}"))?;
+                Ok(ActionResponse {
+                    ok: true,
+                    message: "Quick Scan Windows Defender dimulai di latar belakang!".into(),
+                    output: Some(mpcmd),
+                })
+            } else {
+                let mut cmd = Command::new("powershell");
+                cmd.args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-Command",
+                    "Start-MpScan -ScanType QuickScan",
+                ]);
+                #[cfg(windows)]
+                cmd.creation_flags(CREATE_NO_WINDOW);
+                cmd.spawn()
+                    .map_err(|e| format!("Gagal memulai Windows Defender Quick Scan: {e}"))?;
+                Ok(ActionResponse {
+                    ok: true,
+                    message: "Quick Scan Windows Defender dimulai di latar belakang!".into(),
+                    output: None,
+                })
+            }
         }
         "open_windows_security" => {
             let _ = Command::new("explorer").arg("windowsdefender:").spawn();
@@ -558,18 +603,14 @@ pub fn run_quick_action(action: &str) -> Result<ActionResponse, String> {
             let exe = std::env::current_exe()
                 .map_err(|e| format!("Gagal mendapatkan path aplikasi: {e}"))?;
             let exe_str = exe.to_string_lossy().to_string();
-            match shell_execute_runas(&exe_str) {
-                Ok(_) => {
-                    std::thread::spawn(|| {
-                        std::thread::sleep(std::time::Duration::from_millis(350));
-                        std::process::exit(0);
-                    });
-                    Ok(ActionResponse {
-                        ok: true,
-                        message: "Membuka ulang MyDevice dengan hak Administrator...".into(),
-                        output: None,
-                    })
-                }
+            // Pass --wait-pid so the new elevated process waits for this instance to release the single-instance lock
+            let wait_arg = format!("--wait-pid {}", std::process::id());
+            match shell_execute_runas_with_args(&exe_str, Some(&wait_arg)) {
+                Ok(_) => Ok(ActionResponse {
+                    ok: true,
+                    message: "Membuka ulang MyDevice dengan hak Administrator...".into(),
+                    output: None,
+                }),
                 Err(msg) => Ok(ActionResponse {
                     ok: false,
                     message: msg,
@@ -713,15 +754,38 @@ pub fn set_privacy_tweak(id: &str, harden: bool) -> Result<String, String> {
 }
 
 pub fn restore_privacy_defaults() -> Result<String, String> {
+    let mut failures: Vec<String> = Vec::new();
     for id in [
         "advertising_id",
         "tailored_experiences",
         "start_bing_search",
         "windows_tips",
     ] {
-        let _ = set_privacy_tweak(id, false);
+        if let Err(e) = set_privacy_tweak(id, false) {
+            failures.push(format!("{}: {}", id, e));
+        }
     }
-    Ok("Semua pengaturan privasi Windows berhasil dikembalikan ke default.".into())
+    if failures.is_empty() {
+        Ok("Semua pengaturan privasi Windows berhasil dikembalikan ke default.".into())
+    } else {
+        Err(format!(
+            "Sebagian pengaturan gagal dikembalikan: {}",
+            failures.join("; ")
+        ))
+    }
+}
+
+fn parse_semver_tuple(v: &str) -> Option<(u64, u64, u64)> {
+    let clean = v
+        .trim()
+        .trim_start_matches(['v', 'V'])
+        .split(['-', '+'])
+        .next()?;
+    let mut parts = clean.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next().unwrap_or("0").parse::<u64>().ok()?;
+    let patch = parts.next().unwrap_or("0").parse::<u64>().ok()?;
+    Some((major, minor, patch))
 }
 
 pub async fn check_github_updates() -> Result<UpdateCheckResult, String> {
@@ -758,13 +822,17 @@ pub async fn check_github_updates() -> Result<UpdateCheckResult, String> {
             let tag = json["tag_name"]
                 .as_str()
                 .unwrap_or(&current)
-                .trim_start_matches('v')
+                .trim()
+                .trim_start_matches(['v', 'V'])
                 .to_string();
             let url = json["html_url"]
                 .as_str()
                 .map(|s| s.to_string())
                 .unwrap_or(repo_url);
-            let has_update = tag != current && !tag.is_empty();
+            let has_update = match (parse_semver_tuple(&tag), parse_semver_tuple(&current)) {
+                (Some(latest_v), Some(curr_v)) => latest_v > curr_v,
+                _ => !tag.is_empty() && tag != current,
+            };
             Ok(UpdateCheckResult {
                 current_version: current.clone(),
                 latest_version: tag.clone(),
@@ -791,5 +859,13 @@ mod tests {
         assert!(!is_valid_windows_guid("381b4222-f694-41f0-9685-ff5bb260df2e;calc"));
         assert!(!is_valid_windows_guid("short-guid"));
         assert!(!is_valid_windows_guid("zzzzzzzz-zzzz-zzzz-zzzz-zzzzzzzzzzzz"));
+    }
+
+    #[test]
+    fn compares_semver_versions_correctly() {
+        assert!(parse_semver_tuple("v2.8.1") > parse_semver_tuple("2.8.0"));
+        assert!(parse_semver_tuple("V2.10.0") > parse_semver_tuple("2.9.9"));
+        assert!(!(parse_semver_tuple("v2.7.0") > parse_semver_tuple("2.8.0")));
+        assert_eq!(parse_semver_tuple("v2.8.0"), parse_semver_tuple("2.8.0"));
     }
 }

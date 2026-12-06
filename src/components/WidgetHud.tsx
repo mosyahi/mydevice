@@ -1,4 +1,6 @@
 import React, { useEffect, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { Cpu, MemoryStick, ArrowDown, ArrowUp, Maximize2, X, Monitor, HardDrive } from "lucide-react";
 import { api } from "../api";
 import type { SystemSnapshot } from "../types";
@@ -6,18 +8,56 @@ import { formatSpeed } from "../utils/format";
 
 export const WidgetHud: React.FC = () => {
   const [snap, setSnap] = useState<SystemSnapshot | null>(null);
+  const [visible, setVisible] = useState(() => !document.hidden);
 
   useEffect(() => {
     // Always keep the floating HUD crisp dark regardless of main window theme
     document.documentElement.classList.remove("light-theme");
 
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+
+    const win = getCurrentWebviewWindow();
+    win
+      .isVisible()
+      .then((v) => {
+        if (!disposed) setVisible(v && !document.hidden);
+      })
+      .catch(() => {});
+
+    const onDocVis = () => setVisible(!document.hidden);
+    document.addEventListener("visibilitychange", onDocVis);
+
+    listen<boolean>("mydevice://widget-visibility", (event) => {
+      if (!disposed) setVisible(Boolean(event.payload));
+    })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {});
+
+    return () => {
+      disposed = true;
+      document.removeEventListener("visibilitychange", onDocVis);
+      if (unlisten) unlisten();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!visible) return;
     let active = true;
+    let inFlight = false;
     const poll = async () => {
+      if (inFlight) return;
+      inFlight = true;
       try {
         const s = await api.getSystemSnapshot();
         if (active) setSnap(s);
       } catch {
         // ignore transient errors
+      } finally {
+        inFlight = false;
       }
     };
     poll();
@@ -26,7 +66,7 @@ export const WidgetHud: React.FC = () => {
       active = false;
       clearInterval(id);
     };
-  }, []);
+  }, [visible]);
 
   return (
     <div className="h-screen w-screen bg-[#0e121a] text-[#eef2f7] border border-[#2a3345] flex flex-col justify-between p-3 select-none overflow-hidden">
@@ -58,7 +98,7 @@ export const WidgetHud: React.FC = () => {
             <Maximize2 className="w-3 h-3" />
           </button>
           <button
-            onClick={() => api.toggleWidget()}
+            onClick={() => api.setWidgetVisible(false).catch(() => {})}
             title="Tutup Widget"
             className="p-1 rounded hover:bg-[#1e2636] text-[#95a2b8] hover:text-rose-400 cursor-pointer"
           >

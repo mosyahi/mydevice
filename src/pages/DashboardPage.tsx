@@ -177,7 +177,11 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     try {
       const msg = await api.setPowerPlan(p.guid);
       onToast("success", `${msg} (${p.name})`);
-      setPowerPlans(await api.getPowerPlans());
+      const freshPlans = await api.getPowerPlans();
+      setPowerPlans(freshPlans);
+      if (dashboardSecondaryCache) {
+        dashboardSecondaryCache = { ...dashboardSecondaryCache, powerPlans: freshPlans };
+      }
     } catch (e) {
       onToast("error", String(e));
     }
@@ -218,14 +222,19 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   const maxTopMem = Math.max(...sortedTopApps.map((p) => p.memoryBytes), 1);
   const cDrive = snapshot.disks.find((d) => d.mountPoint.toUpperCase().startsWith("C:"));
 
+  // Always pick the actual highest-RAM app for the High RAM health insight (independent of topMetric tab)
+  const topRamApp = [...(snapshot.topProcesses || [])].sort(
+    (a, b) => b.memoryBytes - a.memoryBytes
+  )[0];
+
   // Smart 1-line System Health Insight
   const insights: { tone: "ok" | "warn"; text: string }[] = [];
-  if (snapshot.memoryPercent >= 85 && sortedTopApps[0]) {
+  if (snapshot.memoryPercent >= 85 && topRamApp) {
     insights.push({
       tone: "warn",
       text: en
-        ? `High RAM (${snapshot.memoryPercent.toFixed(0)}%) — ${sortedTopApps[0].name} using ${formatBytes(sortedTopApps[0].memoryBytes)}`
-        : `RAM tinggi (${snapshot.memoryPercent.toFixed(0)}%) — ${sortedTopApps[0].name} memakai ${formatBytes(sortedTopApps[0].memoryBytes)}`,
+        ? `High RAM (${snapshot.memoryPercent.toFixed(0)}%) — ${topRamApp.name} using ${formatBytes(topRamApp.memoryBytes)}`
+        : `RAM tinggi (${snapshot.memoryPercent.toFixed(0)}%) — ${topRamApp.name} memakai ${formatBytes(topRamApp.memoryBytes)}`,
     });
   }
   if (cDrive && cDrive.usedPercent >= 85) {
@@ -720,7 +729,15 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                         {dh.temperatureC != null ? ` • ${dh.temperatureC}°C` : ""}
                       </span>
                     </div>
-                    <span className="text-[10px] font-semibold text-emerald-400 shrink-0">
+                    <span
+                      className={`text-[10px] font-semibold shrink-0 ${
+                        dh.healthStatus.toLowerCase() === "healthy"
+                          ? "text-emerald-400"
+                          : dh.healthStatus.toLowerCase().includes("warn")
+                          ? "text-amber-400"
+                          : "text-rose-400"
+                      }`}
+                    >
                       {dh.healthStatus}
                     </span>
                   </div>

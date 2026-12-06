@@ -16,13 +16,29 @@ pub struct TelemetryHistoryStore {
     storage_path: PathBuf,
 }
 
+fn sanitize_pct(v: f32) -> f32 {
+    if v.is_finite() {
+        (v.clamp(0.0, 100.0) * 10.0).round() / 10.0
+    } else {
+        0.0
+    }
+}
+
 impl TelemetryHistoryStore {
     pub fn load() -> Self {
         let storage_path = resolve_storage_path();
         let mut points: VecDeque<HistoryPoint> = fs::read_to_string(&storage_path)
             .ok()
             .and_then(|s| serde_json::from_str::<Vec<HistoryPoint>>(&s).ok())
-            .map(VecDeque::from)
+            .map(|v| {
+                v.into_iter()
+                    .filter(|p| {
+                        p.cpu_percent.is_finite()
+                            && p.ram_percent.is_finite()
+                            && p.gpu_percent.is_finite()
+                    })
+                    .collect()
+            })
             .unwrap_or_default();
 
         prune_points(&mut points, Utc::now().timestamp_millis());
@@ -51,9 +67,9 @@ impl TelemetryHistoryStore {
         let now_ms = Utc::now().timestamp_millis();
         self.points.push_back(HistoryPoint {
             timestamp: now_ms,
-            cpu_percent: (cpu_percent * 10.0).round() / 10.0,
-            ram_percent: (ram_percent * 10.0).round() / 10.0,
-            gpu_percent: (gpu_percent * 10.0).round() / 10.0,
+            cpu_percent: sanitize_pct(cpu_percent),
+            ram_percent: sanitize_pct(ram_percent),
+            gpu_percent: sanitize_pct(gpu_percent),
             net_bytes_per_sec,
             disk_bytes_per_sec,
         });

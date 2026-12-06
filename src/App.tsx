@@ -1,5 +1,6 @@
 import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { api } from "./api";
 import type {
   AppSettings,
@@ -77,6 +78,10 @@ export default function App() {
   const [focusMode, setFocusMode] = useState(false);
   const [windowVisible, setWindowVisible] = useState(() => !document.hidden);
   const prevPowerGuidRef = useRef<string | null>(null);
+  const prevWidgetVisibleRef = useRef<boolean>(false);
+  const focusBusyRef = useRef<boolean>(false);
+  const settingsRef = useRef<AppSettings>(settings);
+  settingsRef.current = settings;
 
   const [snapshot, setSnapshot] = useState<SystemSnapshot | null>(null);
   const [cpuHistory, setCpuHistory] = useState<number[]>([]);
@@ -93,14 +98,20 @@ export default function App() {
   const knownStartupsRef = useRef<Set<string> | null>(null);
   const knownActivePrivacyRef = useRef<Set<string> | null>(null);
 
-  const updateSettings = useCallback((next: AppSettings) => {
-    setSettings(next);
-    try {
-      localStorage.setItem(SETTINGS_KEY, JSON.stringify(next));
-    } catch {
-      // ignore
-    }
-  }, []);
+  const updateSettings = useCallback(
+    (updater: AppSettings | ((prev: AppSettings) => AppSettings)) => {
+      setSettings((prev) => {
+        const next = typeof updater === "function" ? updater(prev) : updater;
+        try {
+          localStorage.setItem(SETTINGS_KEY, JSON.stringify(next));
+        } catch {
+          // ignore
+        }
+        return next;
+      });
+    },
+    []
+  );
 
   useEffect(() => {
     document.documentElement.setAttribute("data-accent", settings.theme);
@@ -114,28 +125,25 @@ export default function App() {
 
   // Stay in sync when user toggles Core Temp mode from System Tray right-click menu
   useEffect(() => {
+    let disposed = false;
     let unlisten: (() => void) | null = null;
     listen<boolean>("mydevice://tray-temp-changed", (event) => {
+      if (disposed) return;
       const enabled = Boolean(event.payload);
-      setSettings((prev) => {
-        if (prev.trayTempIcon === enabled) return prev;
-        const next = { ...prev, trayTempIcon: enabled };
-        try {
-          localStorage.setItem(SETTINGS_KEY, JSON.stringify(next));
-        } catch {
-          // ignore
-        }
-        return next;
-      });
+      updateSettings((prev) =>
+        prev.trayTempIcon === enabled ? prev : { ...prev, trayTempIcon: enabled }
+      );
     })
       .then((fn) => {
-        unlisten = fn;
+        if (disposed) fn();
+        else unlisten = fn;
       })
       .catch(() => {});
     return () => {
+      disposed = true;
       if (unlisten) unlisten();
     };
-  }, []);
+  }, [updateSettings]);
 
   // Ctrl+K Global In-App Command Palette Listener
   useEffect(() => {
@@ -174,21 +182,32 @@ export default function App() {
     [pushToast, focusMode]
   );
 
-  // Track window visibility (taskbar minimize & System Tray hide) for automatic low-power throttling
+  // Track window visibility (taskbar minimize, --minimized autostart & System Tray hide)
   useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+
+    const win = getCurrentWebviewWindow();
+    Promise.all([win.isVisible(), win.isMinimized()])
+      .then(([vis, min]) => {
+        if (!disposed) setWindowVisible(vis && !min && !document.hidden);
+      })
+      .catch(() => {});
+
     const onDocVis = () => setWindowVisible(!document.hidden);
     document.addEventListener("visibilitychange", onDocVis);
 
-    let unlisten: (() => void) | null = null;
     listen<boolean>("mydevice://visibility", (event) => {
-      setWindowVisible(Boolean(event.payload));
+      if (!disposed) setWindowVisible(Boolean(event.payload));
     })
       .then((fn) => {
-        unlisten = fn;
+        if (disposed) fn();
+        else unlisten = fn;
       })
       .catch(() => {});
 
     return () => {
+      disposed = true;
       document.removeEventListener("visibilitychange", onDocVis);
       if (unlisten) unlisten();
     };
@@ -226,15 +245,16 @@ export default function App() {
         ]);
         setNetUpHistory((prev) => [...prev.slice(-(HISTORY_LIMIT - 1)), snap.netTxBytesPerSec]);
 
-        if (settings.alertsEnabled) {
-          if (snap.memoryPercent >= settings.ramAlertThreshold) {
+        const cur = settingsRef.current;
+        if (cur.alertsEnabled) {
+          if (snap.memoryPercent >= cur.ramAlertThreshold) {
             fireSmartAlert(
               "ram",
               "Peringatan RAM Tinggi",
               `Penggunaan RAM mencapai ${snap.memoryPercent.toFixed(0)}%.`
             );
           }
-          if (snap.cpuUsage >= settings.cpuAlertThreshold) {
+          if (snap.cpuUsage >= cur.cpuAlertThreshold) {
             fireSmartAlert(
               "cpu",
               "Peringatan CPU Tinggi",
@@ -246,7 +266,7 @@ export default function App() {
           );
           if (cDrive) {
             const freeGb = cDrive.availableSpace / 1073741824;
-            if (freeGb < settings.diskLowGbThreshold) {
+            if (freeGb < cur.diskLowGbThreshold) {
               fireSmartAlert(
                 "disk_c",
                 "Storage Drive C: Hampir Penuh",
@@ -277,7 +297,7 @@ export default function App() {
       active = false;
       clearInterval(interval);
     };
-  }, [settings, fireSmartAlert, windowVisible]);
+  }, [settings.pollIntervalMs, settings.alertsEnabled, fireSmartAlert, windowVisible]);
 
   // Live Security & Privacy Watchdog (20s interval)
   useEffect(() => {
@@ -287,52 +307,58 @@ export default function App() {
     const tickWatchdog = async () => {
       try {
         const [priv, startups] = await Promise.all([
-          api.getPrivacyAccess().catch(() => []),
-          api.getStartupItems().catch(() => []),
+          api.getPrivacyAccess().catch(() => null),
+          api.getStartupItems().catch(() => null),
         ]);
         if (!active) return;
 
         const nowTime = new Date().toLocaleTimeString("id-ID", { hour12: false });
 
-        // Detect newly activated Camera / Microphone
-        const activePrivKeys = new Set(
-          priv.filter((p) => p.isActiveNow).map((p) => `${p.device}:${p.appName}`)
-        );
-        if (knownActivePrivacyRef.current !== null) {
-          for (const key of activePrivKeys) {
-            if (!knownActivePrivacyRef.current.has(key)) {
-              const [dev, appName] = key.split(":");
-              const title = `Watchdog: ${dev} Diaktifkan`;
-              const detail = `Aplikasi ${appName} baru saja mulai menggunakan ${dev}.`;
-              setWatchdogEvents((prev) => [
-                { id: watchdogIdRef.current++, time: nowTime, severity: "warning", title, detail },
-                ...prev.slice(0, 29),
-              ]);
-              pushToast("info", `${title} — ${appName}`);
-              api.sendNotification(title, detail).catch(() => {});
+        // Only update privacy baseline & diff when the IPC call actually succeeded
+        if (priv !== null) {
+          const activePrivKeys = new Set(
+            priv.filter((p) => p.isActiveNow).map((p) => `${p.device}:${p.appName}`)
+          );
+          if (knownActivePrivacyRef.current !== null) {
+            for (const key of activePrivKeys) {
+              if (!knownActivePrivacyRef.current.has(key)) {
+                const sep = key.indexOf(":");
+                const dev = sep >= 0 ? key.slice(0, sep) : key;
+                const appName = sep >= 0 ? key.slice(sep + 1) : key;
+                const title = `Watchdog: ${dev} Diaktifkan`;
+                const detail = `Aplikasi ${appName} baru saja mulai menggunakan ${dev}.`;
+                setWatchdogEvents((prev) => [
+                  { id: watchdogIdRef.current++, time: nowTime, severity: "warning", title, detail },
+                  ...prev.slice(0, 29),
+                ]);
+                pushToast("info", `${title} — ${appName}`);
+                api.sendNotification(title, detail).catch(() => {});
+              }
             }
           }
+          knownActivePrivacyRef.current = activePrivKeys;
         }
-        knownActivePrivacyRef.current = activePrivKeys;
 
-        // Detect newly added Startup Registry / Folder entries
-        const startupKeys = new Set(startups.map((s) => `${s.name}|${s.command}`));
-        if (knownStartupsRef.current !== null) {
-          for (const s of startups) {
-            const k = `${s.name}|${s.command}`;
-            if (!knownStartupsRef.current.has(k)) {
-              const title = "Watchdog: Item Startup Baru Terdeteksi";
-              const detail = `${s.name} (${s.scope}) ditambahkan ke ${s.location}`;
-              setWatchdogEvents((prev) => [
-                { id: watchdogIdRef.current++, time: nowTime, severity: "warning", title, detail },
-                ...prev.slice(0, 29),
-              ]);
-              pushToast("error", `${title}: ${s.name}`);
-              api.sendNotification(title, detail).catch(() => {});
+        // Only update startup baseline & diff when the IPC call actually succeeded
+        if (startups !== null) {
+          const startupKeys = new Set(startups.map((s) => `${s.name}|${s.command}`));
+          if (knownStartupsRef.current !== null) {
+            for (const s of startups) {
+              const k = `${s.name}|${s.command}`;
+              if (!knownStartupsRef.current.has(k)) {
+                const title = "Watchdog: Item Startup Baru Terdeteksi";
+                const detail = `${s.name} (${s.scope}) ditambahkan ke ${s.location}`;
+                setWatchdogEvents((prev) => [
+                  { id: watchdogIdRef.current++, time: nowTime, severity: "warning", title, detail },
+                  ...prev.slice(0, 29),
+                ]);
+                pushToast("error", `${title}: ${s.name}`);
+                api.sendNotification(title, detail).catch(() => {});
+              }
             }
           }
+          knownStartupsRef.current = startupKeys;
         }
-        knownStartupsRef.current = startupKeys;
       } catch {
         // ignore
       }
@@ -373,30 +399,50 @@ export default function App() {
   };
 
   const handleToggleFocusMode = async () => {
-    if (!focusMode) {
-      try {
-        const plans = await api.getPowerPlans().catch(() => []);
+    if (focusBusyRef.current) return;
+    focusBusyRef.current = true;
+    try {
+      if (!focusMode) {
+        const [plans, wasWidgetOpen] = await Promise.all([
+          api.getPowerPlans().catch(() => []),
+          api.isWidgetVisible().catch(() => false),
+        ]);
+        prevWidgetVisibleRef.current = wasWidgetOpen;
         const current = plans.find((p) => p.isActive);
         if (current) prevPowerGuidRef.current = current.guid;
         const high = plans.find((p) => p.name.toLowerCase().includes("high"));
+        let switchedHigh = false;
         if (high) {
-          await api.setPowerPlan(high.guid).catch(() => {});
+          await api
+            .setPowerPlan(high.guid)
+            .then(() => {
+              switchedHigh = true;
+            })
+            .catch(() => {});
         }
-        await api.toggleWidget().catch(() => {});
+        await api.setWidgetVisible(true).catch(() => {});
         setFocusMode(true);
         pushToast(
           "success",
-          "Focus / Gaming Mode aktif: High Performance, Mini HUD terbuka, alert non-kritis diredam."
+          switchedHigh
+            ? "Focus / Gaming Mode aktif: High Performance, Mini HUD terbuka, alert non-kritis diredam."
+            : "Focus / Gaming Mode aktif: Mini HUD terbuka & alert non-kritis diredam (Power Plan High Performance tidak tersedia di perangkat ini)."
         );
-      } catch (e) {
-        pushToast("error", String(e));
+      } else {
+        if (prevPowerGuidRef.current) {
+          await api.setPowerPlan(prevPowerGuidRef.current).catch(() => {});
+          prevPowerGuidRef.current = null;
+        }
+        if (!prevWidgetVisibleRef.current) {
+          await api.setWidgetVisible(false).catch(() => {});
+        }
+        setFocusMode(false);
+        pushToast("info", "Focus / Gaming Mode dimatikan, Power Plan & Mini HUD dikembalikan.");
       }
-    } else {
-      if (prevPowerGuidRef.current) {
-        await api.setPowerPlan(prevPowerGuidRef.current).catch(() => {});
-      }
-      setFocusMode(false);
-      pushToast("info", "Focus / Gaming Mode dimatikan, Power Plan dikembalikan.");
+    } catch (e) {
+      pushToast("error", String(e));
+    } finally {
+      focusBusyRef.current = false;
     }
   };
 
@@ -423,17 +469,21 @@ export default function App() {
     }
   };
 
+  const autoCleanInFlightRef = useRef(false);
   const handleRunAutoClean = useCallback(
     async (reason?: string) => {
+      if (autoCleanInFlightRef.current) return;
+      autoCleanInFlightRef.current = true;
       try {
         const res = await api.runCleaner(["user_temp", "browser_cache"]);
-        updateSettings({
-          ...settings,
+        updateSettings((prev) => ({
+          ...prev,
           lastAutoCleanAt: Date.now(),
           lastAutoCleanFreed: res.freedBytes,
-        });
+        }));
+        const lang = settingsRef.current.language;
         const label =
-          settings.language === "en"
+          lang === "en"
             ? `Auto-Clean${reason ? ` (${reason})` : ""}: freed ${formatBytes(res.freedBytes)} (${res.deletedFiles} files)`
             : `Auto-Clean${reason ? ` (${reason})` : ""}: ${formatBytes(res.freedBytes)} dibebaskan (${res.deletedFiles} file)`;
         pushToast("success", label);
@@ -442,18 +492,25 @@ export default function App() {
         }
       } catch (e) {
         if (!reason) pushToast("error", String(e));
+      } finally {
+        autoCleanInFlightRef.current = false;
       }
     },
-    [settings, updateSettings, pushToast]
+    [updateSettings, pushToast]
   );
 
-  // Scheduled Auto-Clean background trigger (checks schedule or low Drive C: free space, 24h cooldown)
-  const autoCleanCheckedRef = useRef(false);
+  // Scheduled Auto-Clean background trigger (re-evaluates over multi-day tray uptime, 24h cooldown)
   useEffect(() => {
-    if (!settings.autoCleanEnabled || !snapshot || autoCleanCheckedRef.current) return;
+    if (!settings.autoCleanEnabled || !snapshot || autoCleanInFlightRef.current) return;
     const now = Date.now();
-    const last = settings.lastAutoCleanAt ?? 0;
-    const hoursSinceLast = (now - last) / 3_600_000;
+    // On first enable (lastAutoCleanAt === null), set baseline timestamp rather than cleaning immediately
+    if (settings.lastAutoCleanAt === null) {
+      updateSettings((prev) =>
+        prev.lastAutoCleanAt === null ? { ...prev, lastAutoCleanAt: now } : prev
+      );
+      return;
+    }
+    const hoursSinceLast = (now - settings.lastAutoCleanAt) / 3_600_000;
     if (hoursSinceLast < 24) return;
 
     const intervalDue = hoursSinceLast >= settings.autoCleanIntervalDays * 24;
@@ -462,17 +519,23 @@ export default function App() {
     const lowDiskDue = freeGb < settings.autoCleanLowDiskGb;
 
     if (intervalDue || lowDiskDue) {
-      autoCleanCheckedRef.current = true;
       const reason = lowDiskDue
-        ? settings.language === "en"
-          ? `Drive C: < ${settings.autoCleanLowDiskGb} GB`
-          : `Drive C: < ${settings.autoCleanLowDiskGb} GB`
+        ? `Drive C: < ${settings.autoCleanLowDiskGb} GB`
         : settings.language === "en"
         ? "scheduled"
         : "terjadwal";
       handleRunAutoClean(reason);
     }
-  }, [settings, snapshot, handleRunAutoClean]);
+  }, [
+    settings.autoCleanEnabled,
+    settings.lastAutoCleanAt,
+    settings.autoCleanIntervalDays,
+    settings.autoCleanLowDiskGb,
+    settings.language,
+    snapshot,
+    handleRunAutoClean,
+    updateSettings,
+  ]);
 
   return (
     <div className="h-screen w-screen flex flex-col bg-slate-950 text-slate-100 overflow-hidden border border-slate-800/80">
