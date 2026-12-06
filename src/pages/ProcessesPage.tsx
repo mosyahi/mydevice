@@ -16,6 +16,7 @@ import type { ProcessEntry } from "../types";
 import { formatBytes } from "../utils/format";
 
 interface ProcessesPageProps {
+  isVisible?: boolean;
   onToast: (type: "success" | "error" | "info", text: string) => void;
 }
 
@@ -32,7 +33,10 @@ interface ProcessGroup {
   items: ProcessEntry[];
 }
 
-export const ProcessesPage: React.FC<ProcessesPageProps> = ({ onToast }) => {
+export const ProcessesPage: React.FC<ProcessesPageProps> = ({
+  isVisible = true,
+  onToast,
+}) => {
   const [processes, setProcesses] = useState<ProcessEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
@@ -57,11 +61,12 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({ onToast }) => {
   };
 
   useEffect(() => {
+    if (!isVisible) return;
     loadProcesses();
     if (!autoRefresh) return;
     const timer = setInterval(loadProcesses, 3000);
     return () => clearInterval(timer);
-  }, [autoRefresh]);
+  }, [autoRefresh, isVisible]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();

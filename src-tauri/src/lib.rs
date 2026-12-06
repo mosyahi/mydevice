@@ -3,6 +3,7 @@ mod monitor;
 mod security;
 mod storage;
 mod tools;
+mod win_telemetry;
 
 use models::{
     ActionResponse, BatteryHealthReport, CleanResult, CleanerCategory, DevJunkScanResult,
@@ -17,21 +18,35 @@ use std::sync::{Arc, Mutex};
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder,
+    AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent,
 };
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 use tauri_plugin_notification::NotificationExt;
+
+fn show_main_window_internal(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.show();
+        let _ = win.unminimize();
+        let _ = win.set_focus();
+        let _ = win.emit("mydevice://visibility", true);
+    }
+}
+
+fn hide_main_window_internal(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.hide();
+        let _ = win.emit("mydevice://visibility", false);
+    }
+}
 
 fn toggle_main_window(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
         let visible = win.is_visible().unwrap_or(true);
         let minimized = win.is_minimized().unwrap_or(false);
         if visible && !minimized {
-            let _ = win.hide();
+            hide_main_window_internal(app);
         } else {
-            let _ = win.show();
-            let _ = win.unminimize();
-            let _ = win.set_focus();
+            show_main_window_internal(app);
         }
     }
 }
@@ -138,6 +153,13 @@ async fn scan_cleaner() -> Result<Vec<CleanerCategory>, String> {
     tauri::async_runtime::spawn_blocking(storage::scan_cleaner_targets)
         .await
         .map_err(|e| format!("Scan cleaner gagal: {e}"))
+}
+
+#[tauri::command]
+async fn scan_quick_cleaner_bytes() -> Result<u64, String> {
+    tauri::async_runtime::spawn_blocking(storage::scan_quick_cleaner_bytes)
+        .await
+        .map_err(|e| format!("Gagal menghitung estimasi cache: {e}"))
 }
 
 #[tauri::command]
@@ -396,6 +418,7 @@ fn get_user_home() -> String {
 
 #[tauri::command]
 fn hide_to_tray(window: tauri::Window) -> Result<(), String> {
+    let _ = window.emit("mydevice://visibility", false);
     window.hide().map_err(|e| e.to_string())
 }
 
@@ -406,11 +429,7 @@ async fn toggle_widget(app: AppHandle) -> Result<bool, String> {
 
 #[tauri::command]
 fn show_main_window(app: AppHandle) {
-    if let Some(win) = app.get_webview_window("main") {
-        let _ = win.show();
-        let _ = win.unminimize();
-        let _ = win.set_focus();
-    }
+    show_main_window_internal(&app);
 }
 
 #[tauri::command]
@@ -429,11 +448,7 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            if let Some(win) = app.get_webview_window("main") {
-                let _ = win.show();
-                let _ = win.unminimize();
-                let _ = win.set_focus();
-            }
+            show_main_window_internal(app);
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
@@ -452,14 +467,23 @@ pub fn run() {
             // Register Ctrl+Shift+M globally (ignore if already bound by another app)
             let _ = app.global_shortcut().register(toggle_shortcut);
 
-            // Ensure main window explicitly uses the latest bundled icon
+            // Ensure main window explicitly uses the latest bundled icon & emits visibility transitions
             if let Some(win) = app.get_webview_window("main") {
                 if let Some(icon) = app.default_window_icon() {
                     let _ = win.set_icon(icon.clone());
                 }
                 if std::env::args().any(|a| a == "--minimized") {
                     let _ = win.hide();
+                    let _ = win.emit("mydevice://visibility", false);
                 }
+                let win_clone = win.clone();
+                win.on_window_event(move |event| {
+                    if let WindowEvent::Resized(_) | WindowEvent::Focused(_) = event {
+                        let visible = win_clone.is_visible().unwrap_or(true)
+                            && !win_clone.is_minimized().unwrap_or(false);
+                        let _ = win_clone.emit("mydevice://visibility", visible);
+                    }
+                });
             }
 
             let show_i = MenuItem::with_id(app, "show", "Buka MyDevice (Ctrl+Shift+M)", true, None::<&str>)?;
@@ -479,11 +503,7 @@ pub fn run() {
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "show" => {
-                        if let Some(win) = app.get_webview_window("main") {
-                            let _ = win.show();
-                            let _ = win.unminimize();
-                            let _ = win.set_focus();
-                        }
+                        show_main_window_internal(app);
                     }
                     "widget" => {
                         let handle = app.clone();
@@ -519,11 +539,7 @@ pub fn run() {
                     } = event
                     {
                         let app = tray.app_handle();
-                        if let Some(win) = app.get_webview_window("main") {
-                            let _ = win.show();
-                            let _ = win.unminimize();
-                            let _ = win.set_focus();
-                        }
+                        show_main_window_internal(app);
                     }
                 });
 
@@ -540,6 +556,7 @@ pub fn run() {
             kill_process,
             kill_app_by_name,
             scan_cleaner,
+            scan_quick_cleaner_bytes,
             run_cleaner,
             analyze_storage,
             find_duplicates,

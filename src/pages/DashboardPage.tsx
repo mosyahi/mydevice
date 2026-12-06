@@ -57,6 +57,21 @@ interface DashboardPageProps {
   onToast: (type: "success" | "error" | "info", text: string) => void;
 }
 
+interface SecondaryCacheData {
+  ts: number;
+  powerPlans: PowerPlanInfo[];
+  diskHealth: DiskHealthInfo[];
+  securityAudit: SecurityAuditReport | null;
+  privacyLogs: PrivacyAccessEntry[];
+  netDiag: NetworkDiagnostics | null;
+  batteryHealth: BatteryHealthReport | null;
+  cleanableBytes: number | null;
+  startupCount: number | null;
+}
+
+let dashboardSecondaryCache: SecondaryCacheData | null = null;
+const SECONDARY_CACHE_TTL_MS = 120_000;
+
 export const DashboardPage: React.FC<DashboardPageProps> = ({
   snapshot,
   accentTheme,
@@ -72,29 +87,52 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   onToast,
 }) => {
   const [topMetric, setTopMetric] = useState<"ram" | "cpu">("ram");
-  const [powerPlans, setPowerPlans] = useState<PowerPlanInfo[]>([]);
-  const [diskHealth, setDiskHealth] = useState<DiskHealthInfo[]>([]);
-  const [securityAudit, setSecurityAudit] = useState<SecurityAuditReport | null>(null);
-  const [privacyLogs, setPrivacyLogs] = useState<PrivacyAccessEntry[]>([]);
-  const [netDiag, setNetDiag] = useState<NetworkDiagnostics | null>(null);
-  const [batteryHealth, setBatteryHealth] = useState<BatteryHealthReport | null>(null);
-  const [cleanableBytes, setCleanableBytes] = useState<number | null>(null);
-  const [startupCount, setStartupCount] = useState<number | null>(null);
+  const [powerPlans, setPowerPlans] = useState<PowerPlanInfo[]>(
+    () => dashboardSecondaryCache?.powerPlans ?? []
+  );
+  const [diskHealth, setDiskHealth] = useState<DiskHealthInfo[]>(
+    () => dashboardSecondaryCache?.diskHealth ?? []
+  );
+  const [securityAudit, setSecurityAudit] = useState<SecurityAuditReport | null>(
+    () => dashboardSecondaryCache?.securityAudit ?? null
+  );
+  const [privacyLogs, setPrivacyLogs] = useState<PrivacyAccessEntry[]>(
+    () => dashboardSecondaryCache?.privacyLogs ?? []
+  );
+  const [netDiag, setNetDiag] = useState<NetworkDiagnostics | null>(
+    () => dashboardSecondaryCache?.netDiag ?? null
+  );
+  const [batteryHealth, setBatteryHealth] = useState<BatteryHealthReport | null>(
+    () => dashboardSecondaryCache?.batteryHealth ?? null
+  );
+  const [cleanableBytes, setCleanableBytes] = useState<number | null>(
+    () => dashboardSecondaryCache?.cleanableBytes ?? null
+  );
+  const [startupCount, setStartupCount] = useState<number | null>(
+    () => dashboardSecondaryCache?.startupCount ?? null
+  );
   const [loadingSecondary, setLoadingSecondary] = useState(false);
 
   const accentHex = ACCENT_HEX_MAP[accentTheme];
 
-  const loadSecondaryTelemetry = async () => {
+  const loadSecondaryTelemetry = async (force = false) => {
+    if (
+      !force &&
+      dashboardSecondaryCache &&
+      Date.now() - dashboardSecondaryCache.ts < SECONDARY_CACHE_TTL_MS
+    ) {
+      return;
+    }
     setLoadingSecondary(true);
     try {
-      const [pp, dh, sec, priv, net, bat, cleaner, startups] = await Promise.all([
+      const [pp, dh, sec, priv, net, bat, quickJunk, startups] = await Promise.all([
         api.getPowerPlans().catch(() => []),
         api.getDiskHealth().catch(() => []),
         api.runSecurityAudit().catch(() => null),
         api.getPrivacyAccess().catch(() => []),
         api.getNetworkDiagnostics().catch(() => null),
         api.getBatteryHealth().catch(() => null),
-        api.scanCleaner().catch(() => []),
+        api.scanQuickCleanerBytes().catch(() => null),
         api.getStartupItems().catch(() => []),
       ]);
       setPowerPlans(pp);
@@ -104,17 +142,25 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       setNetDiag(net);
       setBatteryHealth(bat);
       setStartupCount(startups.length);
-      const safeJunk = cleaner
-        .filter((c) => !c.requiresAdmin && c.group === "system")
-        .reduce((acc, c) => acc + c.sizeBytes, 0);
-      setCleanableBytes(safeJunk);
+      setCleanableBytes(quickJunk);
+      dashboardSecondaryCache = {
+        ts: Date.now(),
+        powerPlans: pp,
+        diskHealth: dh,
+        securityAudit: sec,
+        privacyLogs: priv,
+        netDiag: net,
+        batteryHealth: bat,
+        cleanableBytes: quickJunk,
+        startupCount: startups.length,
+      };
     } finally {
       setLoadingSecondary(false);
     }
   };
 
   useEffect(() => {
-    loadSecondaryTelemetry();
+    loadSecondaryTelemetry(false);
   }, []);
 
   const handlePowerSwitch = async (p: PowerPlanInfo) => {
@@ -134,7 +180,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         "success",
         `Quick Clean selesai: ${formatBytes(res.freedBytes)} dibebaskan (${res.deletedFiles} file).`
       );
-      loadSecondaryTelemetry();
+      loadSecondaryTelemetry(true);
     } catch (e) {
       onToast("error", String(e));
     }
@@ -233,7 +279,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             </button>
           )}
           <button
-            onClick={loadSecondaryTelemetry}
+            onClick={() => loadSecondaryTelemetry(true)}
             disabled={loadingSecondary}
             title="Segarkan audit, S.M.A.R.T., cleaner, dan ping"
             className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-xs text-slate-300 transition cursor-pointer"

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import { api } from "./api";
 import type {
   AppSettings,
@@ -50,6 +51,7 @@ export default function App() {
   const [showSettings, setShowSettings] = useState(false);
   const [showPalette, setShowPalette] = useState(false);
   const [focusMode, setFocusMode] = useState(false);
+  const [windowVisible, setWindowVisible] = useState(() => !document.hidden);
   const prevPowerGuidRef = useRef<string | null>(null);
 
   const [snapshot, setSnapshot] = useState<SystemSnapshot | null>(null);
@@ -118,10 +120,42 @@ export default function App() {
     [pushToast, focusMode]
   );
 
-  // Main System Telemetry Polling
+  // Track window visibility (taskbar minimize & System Tray hide) for automatic low-power throttling
   useEffect(() => {
+    const onDocVis = () => setWindowVisible(!document.hidden);
+    document.addEventListener("visibilitychange", onDocVis);
+
+    let unlisten: (() => void) | null = null;
+    listen<boolean>("mydevice://visibility", (event) => {
+      setWindowVisible(Boolean(event.payload));
+    })
+      .then((fn) => {
+        unlisten = fn;
+      })
+      .catch(() => {});
+
+    return () => {
+      document.removeEventListener("visibilitychange", onDocVis);
+      if (unlisten) unlisten();
+    };
+  }, []);
+
+  // Main System Telemetry Polling (auto-throttles in System Tray / minimized state)
+  useEffect(() => {
+    // When hidden in tray & Smart Alerts disabled, pause polling completely (0% background wakeups)
+    if (!windowVisible && !settings.alertsEnabled) {
+      return;
+    }
+
     let active = true;
+    let inFlight = false;
+    const effectiveIntervalMs = windowVisible
+      ? settings.pollIntervalMs
+      : Math.max(settings.pollIntervalMs, 10000);
+
     const poll = async () => {
+      if (inFlight) return;
+      inFlight = true;
       try {
         const snap = await api.getSystemSnapshot();
         if (!active) return;
@@ -176,16 +210,20 @@ export default function App() {
         }
       } catch {
         // ignore transient polling errors
+      } finally {
+        inFlight = false;
       }
     };
 
-    poll();
-    const interval = setInterval(poll, settings.pollIntervalMs);
+    if (windowVisible) {
+      poll();
+    }
+    const interval = setInterval(poll, effectiveIntervalMs);
     return () => {
       active = false;
       clearInterval(interval);
     };
-  }, [settings, fireSmartAlert]);
+  }, [settings, fireSmartAlert, windowVisible]);
 
   // Live Security & Privacy Watchdog (20s interval)
   useEffect(() => {
@@ -366,7 +404,9 @@ export default function App() {
                 onToast={pushToast}
               />
             )}
-            {activeTab === "processes" && <ProcessesPage onToast={pushToast} />}
+            {activeTab === "processes" && (
+              <ProcessesPage isVisible={windowVisible} onToast={pushToast} />
+            )}
             {activeTab === "storage" && <StoragePage onToast={pushToast} />}
             {activeTab === "security" && (
               <SecurityPage

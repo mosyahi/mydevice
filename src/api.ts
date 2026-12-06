@@ -38,6 +38,7 @@ export const api = {
   killAppByName: (name: string) => invoke<string>("kill_app_by_name", { name }),
 
   scanCleaner: () => invoke<CleanerCategory[]>("scan_cleaner"),
+  scanQuickCleanerBytes: () => invoke<number>("scan_quick_cleaner_bytes"),
   runCleaner: (categoryIds: string[]) => invoke<CleanResult>("run_cleaner", { categoryIds }),
   analyzeStorage: (path: string) => invoke<StorageAnalysis>("analyze_storage", { path }),
   findDuplicates: (path: string, minSizeKb: number) =>
