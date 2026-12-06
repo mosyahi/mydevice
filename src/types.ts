@@ -176,6 +176,8 @@ export interface StartupItem {
   location: string;
   scope: string;
   canDelete: boolean;
+  impact: "High" | "Medium" | "Low";
+  impactReason: string;
 }
 
 export interface NetworkConnection {
@@ -349,6 +351,25 @@ export interface RamTrimResult {
   afterPercent: number;
 }
 
+export interface AppBandwidthEntry {
+  name: string;
+  exePath: string;
+  pids: number[];
+  activeConnections: number;
+  bytesPerSec: number;
+  totalBytes: number;
+  remoteHosts: string[];
+}
+
+export interface HistoryPoint {
+  timestamp: number;
+  cpuPercent: number;
+  ramPercent: number;
+  gpuPercent: number;
+  netBytesPerSec: number;
+  diskBytesPerSec: number;
+}
+
 export interface WatchdogEvent {
   id: number;
   time: string;
@@ -373,6 +394,12 @@ export interface AppSettings {
   ramAlertThreshold: number;
   diskLowGbThreshold: number;
   cpuAlertThreshold: number;
+  compactMode: boolean;
+  autoCleanEnabled: boolean;
+  autoCleanIntervalDays: number;
+  autoCleanLowDiskGb: number;
+  lastAutoCleanAt: number | null;
+  lastAutoCleanFreed: number;
 }
 
 export interface ToastMessage {

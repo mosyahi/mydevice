@@ -11,10 +11,12 @@ import {
   List,
   Power,
   Radio,
+  Activity,
+  ShieldBan,
 } from "lucide-react";
 import { api } from "../api";
-import type { AppLanguage, NetworkConnection, ProcessEntry } from "../types";
-import { formatBytes } from "../utils/format";
+import type { AppBandwidthEntry, AppLanguage, NetworkConnection, ProcessEntry } from "../types";
+import { formatBytes, formatSpeed } from "../utils/format";
 
 interface ProcessesPageProps {
   isVisible?: boolean;
@@ -23,7 +25,7 @@ interface ProcessesPageProps {
 }
 
 type SortField = "memoryBytes" | "cpuUsage" | "name" | "pid";
-type ViewMode = "grouped" | "pid" | "ports";
+type ViewMode = "grouped" | "pid" | "ports" | "bandwidth";
 
 const parsePort = (p: string | number): number => {
   const n = Number(p);
@@ -76,6 +78,9 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
   const [loadingPorts, setLoadingPorts] = useState(false);
   const [devPortsOnly, setDevPortsOnly] = useState(false);
   const [confirmPort, setConfirmPort] = useState<NetworkConnection | null>(null);
+  const [bandwidthList, setBandwidthList] = useState<AppBandwidthEntry[]>([]);
+  const [loadingBw, setLoadingBw] = useState(false);
+  const [blockingApp, setBlockingApp] = useState<string | null>(null);
 
   const [confirmPid, setConfirmPid] = useState<ProcessEntry | null>(null);
   const [confirmAppGroup, setConfirmAppGroup] = useState<ProcessGroup | null>(null);
@@ -115,6 +120,18 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
     }
   };
 
+  const loadBandwidth = async () => {
+    setLoadingBw(true);
+    try {
+      const list = await api.getAppBandwidth();
+      setBandwidthList(list);
+    } catch (e) {
+      onToast("error", String(e));
+    } finally {
+      setLoadingBw(false);
+    }
+  };
+
   useEffect(() => {
     if (!isVisible) return;
     if (viewMode === "ports") {
@@ -123,11 +140,49 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
       const timer = setInterval(loadPorts, 4000);
       return () => clearInterval(timer);
     }
+    if (viewMode === "bandwidth") {
+      loadBandwidth();
+      if (!autoRefresh) return;
+      const timer = setInterval(loadBandwidth, 2500);
+      return () => clearInterval(timer);
+    }
     loadProcesses();
     if (!autoRefresh) return;
     const timer = setInterval(loadProcesses, 3000);
     return () => clearInterval(timer);
   }, [autoRefresh, isVisible, viewMode]);
+
+  const filteredBandwidth = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return bandwidthList;
+    return bandwidthList.filter(
+      (b) =>
+        b.name.toLowerCase().includes(q) ||
+        b.exePath.toLowerCase().includes(q) ||
+        b.remoteHosts.some((h) => h.toLowerCase().includes(q))
+    );
+  }, [bandwidthList, search]);
+
+  const handleBlockFirewall = async (entry: AppBandwidthEntry) => {
+    if (!entry.exePath) {
+      onToast(
+        "error",
+        en
+          ? "Executable path unavailable for this process (may require Admin)."
+          : "Path file aplikasi tidak terbaca (mungkin perlu hak Administrator)."
+      );
+      return;
+    }
+    setBlockingApp(entry.name);
+    try {
+      const msg = await api.blockAppFirewall(entry.exePath);
+      onToast("success", msg);
+    } catch (e) {
+      onToast("error", String(e));
+    } finally {
+      setBlockingApp(null);
+    }
+  };
 
   const filteredPorts = useMemo(() => {
     const q = search.trim().toLowerCase().replace(/^:/, "");
@@ -264,6 +319,10 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
               ? en
                 ? "Listening Ports & Dev Port Killer"
                 : "Port Aktif & Dev Port Killer"
+              : viewMode === "bandwidth"
+              ? en
+                ? "Per-App Network & Socket Activity"
+                : "Monitor Bandwidth & Koneksi per Aplikasi"
               : "Process Manager"}
           </h2>
           <p className="text-xs text-slate-400 mt-0.5">
@@ -271,6 +330,10 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
               ? en
                 ? `${filteredPorts.length} active listening ports · Find stuck dev servers (3000, 5173, 8080) and free them in 1 click`
                 : `${filteredPorts.length} port aktif · Temukan server lokal yang nyangkut (3000, 5173, 8080) dan hentikan dalam 1 klik`
+              : viewMode === "bandwidth"
+              ? en
+                ? `${filteredBandwidth.length} network-active apps · Spot high traffic apps and block them in Windows Firewall in 1 click`
+                : `${filteredBandwidth.length} aplikasi aktif di jaringan · Pantau trafik live per aplikasi dan blokir ke Firewall dalam 1 klik`
               : en
               ? `${groups.length} app groups (${processes.length} total processes) · Grouped mode closes multi-process browsers cleanly`
               : `${groups.length} grup aplikasi (${processes.length} total proses) · Mode grup menutup aplikasi multi-proses seperti Brave/Chrome secara tuntas`}
@@ -309,6 +372,16 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
             >
               <Radio className="w-3.5 h-3.5" /> {en ? "Ports (Dev)" : "Port (Dev)"}
             </button>
+            <button
+              onClick={() => setViewMode("bandwidth")}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                viewMode === "bandwidth"
+                  ? "bg-cyan-500/20 text-cyan-300"
+                  : "text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              <Activity className="w-3.5 h-3.5" /> Bandwidth
+            </button>
           </div>
 
           {viewMode === "ports" && (
@@ -330,10 +403,16 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
               onChange={(e) => setAutoRefresh(e.target.checked)}
               className="accent-cyan-500"
             />
-            {viewMode === "ports" ? "Auto (4s)" : "Auto (3s)"}
+            {viewMode === "ports" ? "Auto (4s)" : viewMode === "bandwidth" ? "Auto (2.5s)" : "Auto (3s)"}
           </label>
           <button
-            onClick={viewMode === "ports" ? loadPorts : loadProcesses}
+            onClick={
+              viewMode === "ports"
+                ? loadPorts
+                : viewMode === "bandwidth"
+                ? loadBandwidth
+                : loadProcesses
+            }
             className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-medium text-slate-200 transition cursor-pointer"
           >
             <RefreshCw className="w-3.5 h-3.5" />
@@ -365,7 +444,90 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
       {/* Table */}
       <div className="flex-1 min-h-0 rounded-2xl bg-slate-900/75 border border-slate-800/80 overflow-hidden flex flex-col">
         <div className="overflow-auto flex-1">
-          {viewMode === "ports" ? (
+          {viewMode === "bandwidth" ? (
+            <table className="w-full text-left border-collapse text-xs">
+              <thead className="sticky top-0 bg-slate-950/95 backdrop-blur border-b border-slate-800 text-slate-400 uppercase tracking-wider text-[11px]">
+                <tr>
+                  <th className="py-3 px-4">{en ? "Application" : "Aplikasi"}</th>
+                  <th className="py-3 px-3 text-right">{en ? "Live Rate" : "Trafik Live"}</th>
+                  <th className="py-3 px-3 text-right">{en ? "Session Total" : "Total Sesi"}</th>
+                  <th className="py-3 px-3 text-center">{en ? "Sockets" : "Koneksi"}</th>
+                  <th className="py-3 px-3">{en ? "Remote Endpoints" : "Alamat Tujuan"}</th>
+                  <th className="py-3 px-4 text-right">{en ? "Firewall" : "Aksi Firewall"}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800/60">
+                {loadingBw && bandwidthList.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="py-10 text-center text-slate-500">
+                      {en ? "Measuring per-app network activity..." : "Mengukur aktivitas jaringan per aplikasi..."}
+                    </td>
+                  </tr>
+                ) : filteredBandwidth.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="py-10 text-center text-slate-500">
+                      {en ? "No active network applications found." : "Tidak ada aplikasi jaringan aktif."}
+                    </td>
+                  </tr>
+                ) : (
+                  filteredBandwidth.map((entry) => {
+                    const isProtected = PROTECTED_PROCS.has(entry.name.toLowerCase());
+                    return (
+                      <tr key={entry.name} className="hover:bg-slate-800/40 transition">
+                        <td className="py-2.5 px-4">
+                          <div className="font-semibold text-slate-100">{entry.name}</div>
+                          <div className="text-[10px] font-mono text-slate-500 truncate max-w-[260px]" title={entry.exePath}>
+                            {entry.exePath || `${entry.pids.length} PID`}
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono font-bold tabular-nums">
+                          <span className={entry.bytesPerSec > 102400 ? "text-amber-400" : entry.bytesPerSec > 0 ? "text-emerald-400" : "text-slate-500"}>
+                            {formatSpeed(entry.bytesPerSec)}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono text-slate-300 tabular-nums">
+                          {formatBytes(entry.totalBytes)}
+                        </td>
+                        <td className="py-2.5 px-3 text-center font-mono text-cyan-300">
+                          {entry.activeConnections}
+                        </td>
+                        <td className="py-2.5 px-3 font-mono text-[11px] text-slate-400 truncate max-w-[220px]" title={entry.remoteHosts.join(", ")}>
+                          {entry.remoteHosts.length > 0 ? entry.remoteHosts.join(", ") : "Local / UDP"}
+                        </td>
+                        <td className="py-2.5 px-4 text-right">
+                          <button
+                            disabled={isProtected || !entry.exePath || blockingApp === entry.name}
+                            onClick={() => handleBlockFirewall(entry)}
+                            title={
+                              isProtected
+                                ? en
+                                  ? "Protected Windows system process"
+                                  : "Proses sistem Windows dilindungi"
+                                : en
+                                ? "Block outbound internet via Windows Firewall (requires Admin)"
+                                : "Blokir akses internet aplikasi di Windows Firewall (butuh Admin)"
+                            }
+                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold transition ${
+                              isProtected || !entry.exePath
+                                ? "bg-slate-800/60 text-slate-600 cursor-not-allowed"
+                                : "bg-rose-500/15 hover:bg-rose-600 text-rose-400 hover:text-white border border-rose-500/30 cursor-pointer"
+                            }`}
+                          >
+                            <ShieldBan className="w-3.5 h-3.5" />
+                            {blockingApp === entry.name
+                              ? "..."
+                              : en
+                              ? "Block Internet"
+                              : "Blokir Internet"}
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          ) : viewMode === "ports" ? (
             <table className="w-full text-left border-collapse text-xs">
               <thead className="sticky top-0 bg-slate-950/95 backdrop-blur border-b border-slate-800 text-slate-400 uppercase tracking-wider text-[11px]">
                 <tr>

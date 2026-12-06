@@ -24,6 +24,17 @@ mod imp {
         battery_full_life_time: u32,
     }
 
+    #[repr(C)]
+    #[derive(Default)]
+    struct IoCounters {
+        read_operation_count: u64,
+        write_operation_count: u64,
+        other_operation_count: u64,
+        read_transfer_count: u64,
+        write_transfer_count: u64,
+        other_transfer_count: u64,
+    }
+
     const PROCESS_SET_QUOTA: u32 = 0x0100;
     const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
 
@@ -32,7 +43,29 @@ mod imp {
         fn GetSystemPowerStatus(lp_system_power_status: *mut SystemPowerStatus) -> i32;
         fn OpenProcess(dw_desired_access: u32, b_inherit_handle: i32, dw_process_id: u32) -> *mut c_void;
         fn K32EmptyWorkingSet(h_process: *mut c_void) -> i32;
+        fn GetProcessIoCounters(h_process: *mut c_void, lp_io_counters: *mut IoCounters) -> i32;
         fn CloseHandle(h_object: *mut c_void) -> i32;
+    }
+
+    /// Reads non-disk I/O transfer bytes (sockets/network/IPC) for a PID without requiring Admin rights.
+    pub fn get_process_other_io_bytes(pid: u32) -> Option<u64> {
+        if pid <= 4 {
+            return None;
+        }
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if handle.is_null() {
+                return None;
+            }
+            let mut counters = IoCounters::default();
+            let ok = GetProcessIoCounters(handle, &mut counters);
+            let _ = CloseHandle(handle);
+            if ok != 0 {
+                Some(counters.other_transfer_count)
+            } else {
+                None
+            }
+        }
     }
 
     /// Safely trims idle working-set pages of accessible user processes via kernel32!K32EmptyWorkingSet.
@@ -479,9 +512,16 @@ mod imp {
     pub fn trim_working_sets(_pids: &[u32]) -> usize {
         0
     }
+
+    pub fn get_process_other_io_bytes(_pid: u32) -> Option<u64> {
+        None
+    }
 }
 
-pub use imp::{get_battery_native, get_gpu_adapter_static, trim_working_sets, PdhTelemetry};
+pub use imp::{
+    get_battery_native, get_gpu_adapter_static, get_process_other_io_bytes, trim_working_sets,
+    PdhTelemetry,
+};
 
 #[cfg(all(test, windows))]
 mod tests {

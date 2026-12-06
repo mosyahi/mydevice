@@ -816,21 +816,37 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
                   <thead className="sticky top-0 bg-slate-950 border-b border-slate-800 text-slate-400 text-[11px] uppercase">
                     <tr>
                       <th className="py-2.5 px-4">Nama Aplikasi</th>
+                      <th className="py-2.5 px-3">Impact</th>
                       <th className="py-2.5 px-3">Scope</th>
                       <th className="py-2.5 px-3">Perintah</th>
                       <th className="py-2.5 px-4 text-right">Aksi</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800/60">
-                    {startups.map((st) => (
+                    {startups.map((st) => {
+                      const impactClass =
+                        st.impact === "High"
+                          ? "bg-rose-500/15 text-rose-400 border-rose-500/30"
+                          : st.impact === "Medium"
+                          ? "bg-amber-500/15 text-amber-400 border-amber-500/30"
+                          : "bg-emerald-500/15 text-emerald-400 border-emerald-500/30";
+                      return (
                       <tr key={st.id} className="hover:bg-slate-800/40">
                         <td className="py-2.5 px-4 font-semibold text-slate-100">{st.name}</td>
+                        <td className="py-2.5 px-3">
+                          <span
+                            title={st.impactReason}
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${impactClass}`}
+                          >
+                            {st.impact}
+                          </span>
+                        </td>
                         <td className="py-2.5 px-3">
                           <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-cyan-500/15 text-cyan-300">
                             {st.scope}
                           </span>
                         </td>
-                        <td className="py-2.5 px-3 max-w-[380px] font-mono text-[11px] text-slate-400 truncate" title={st.command}>
+                        <td className="py-2.5 px-3 max-w-[340px] font-mono text-[11px] text-slate-400 truncate" title={st.command}>
                           {st.command}
                         </td>
                         <td className="py-2.5 px-4 text-right">
@@ -843,7 +859,8 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
                           </button>
                         </td>
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
