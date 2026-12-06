@@ -83,7 +83,7 @@ impl MonitorState {
 
     pub fn ensure_initialized(&mut self) {
         if !self.initialized {
-            self.sys.refresh_cpu_usage();
+            self.sys.refresh_cpu_all();
             self.sys.refresh_memory();
             self.sys.refresh_processes_specifics(
                 ProcessesToUpdate::All,
@@ -314,8 +314,9 @@ pub fn capture_snapshot(state: &Mutex<MonitorState>) -> Result<SystemSnapshot, S
             .with_disk_usage(),
     );
 
-    // Disk volume free space and thermal sensors change slowly; refresh every 5s instead of every tick
+    // Disk volume free space, CPU clock frequency, and thermal sensors change slowly; refresh every 5s
     if guard.last_disk_list_refresh.elapsed().as_secs() >= 5 {
+        guard.sys.refresh_cpu_frequency();
         guard.disks.refresh(true);
         guard.components.refresh(true);
         guard.last_disk_list_refresh = Instant::now();

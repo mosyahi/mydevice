@@ -23,6 +23,7 @@
 
 /* Native Graphite Dark Palette (Default: Steel Blue Accent) */
 :root {
+  color-scheme: dark;
   --color-slate-950: #0b0e14;
   --color-slate-900: #12161f;
   --color-slate-800: #222938;
@@ -90,6 +91,7 @@
 
 /* Authentic Semantic Light Theme */
 html.light-theme {
+  color-scheme: light;
   --color-slate-950: #f3f5f8;
   --color-slate-900: #ffffff;
   --color-slate-800: #dde3ec;
@@ -102,31 +104,69 @@ html.light-theme {
   --color-slate-100: #0f172a;
   --color-slate-50: #020617;
 
+  /* Semantic foreground contrast on light surfaces */
+  --color-emerald-200: #065f46;
   --color-emerald-300: #047857;
   --color-emerald-400: #059669;
+  --color-amber-200: #92400e;
   --color-amber-300: #b45309;
   --color-amber-400: #d97706;
+  --color-rose-200: #9f1239;
   --color-rose-300: #be123c;
   --color-rose-400: #e11d48;
+  --color-violet-200: #3730a3;
   --color-violet-300: #4338ca;
   --color-violet-400: #4f46e5;
+  --color-blue-200: #1e40af;
+
+  /* Semantic soft surface tints replacing dark-only -950/-900 backgrounds */
+  --color-emerald-950: #dcfce7;
+  --color-emerald-900: #bbf7d0;
+  --color-amber-950: #fef3c7;
+  --color-amber-900: #fde68a;
+  --color-rose-950: #ffe4e6;
+  --color-rose-900: #fecdd3;
+  --color-violet-950: #ede9fe;
+  --color-violet-900: #ddd6fe;
+  --color-blue-950: #dbeafe;
+  --color-blue-900: #bfdbfe;
+  --color-cyan-950: #dbeafe;
+  --color-cyan-900: #bfdbfe;
+}
+
+html.light-theme * {
+  scrollbar-color: #cbd5e1 transparent;
+}
+html.light-theme *::-webkit-scrollbar-thumb {
+  background-color: #cbd5e1;
+}
+html.light-theme *::-webkit-scrollbar-thumb:hover {
+  background-color: #94a3b8;
 }
 
 html.light-theme[data-accent="cyan"] {
+  --color-cyan-200: #1e40af;
   --color-cyan-300: #1d4ed8;
   --color-cyan-400: #2563eb;
+  --color-cyan-950: #dbeafe;
 }
 html.light-theme[data-accent="emerald"] {
+  --color-cyan-200: #065f46;
   --color-cyan-300: #047857;
   --color-cyan-400: #059669;
+  --color-cyan-950: #d1fae5;
 }
 html.light-theme[data-accent="amber"] {
+  --color-cyan-200: #92400e;
   --color-cyan-300: #b45309;
   --color-cyan-400: #d97706;
+  --color-cyan-950: #fef3c7;
 }
 html.light-theme[data-accent="violet"] {
+  --color-cyan-200: #3730a3;
   --color-cyan-300: #4338ca;
   --color-cyan-400: #4f46e5;
+  --color-cyan-950: #e0e7ff;
 }
 
 body {

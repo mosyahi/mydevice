@@ -975,17 +975,26 @@ if ($null -eq $tasks) { Write-Output "[]" } else { @($tasks) | ConvertTo-Json -C
         .map_err(|e| format!("Gagal mem-parsing Scheduled Tasks: {e}"))
 }
 
-fn filetime_to_local_string(ft: u64) -> String {
+fn filetime_to_unix_secs(ft: u64) -> Option<i64> {
     if ft == 0 {
-        return "Belum pernah".into();
+        return None;
     }
     // Windows FILETIME: 100-nanosecond intervals since 1601-01-01
     const EPOCH_DIFF_SECS: u64 = 11_644_473_600;
     let total_secs = ft / 10_000_000;
     if total_secs < EPOCH_DIFF_SECS {
-        return "-".into();
+        return None;
     }
-    let unix_secs = (total_secs - EPOCH_DIFF_SECS) as i64;
+    Some((total_secs - EPOCH_DIFF_SECS) as i64)
+}
+
+fn filetime_to_local_string(ft: u64) -> String {
+    if ft == 0 {
+        return "Belum pernah".into();
+    }
+    let Some(unix_secs) = filetime_to_unix_secs(ft) else {
+        return "-".into();
+    };
     match Utc.timestamp_opt(unix_secs, 0).single() {
         Some(dt) => {
             let local_dt: DateTime<Local> = dt.into();
@@ -995,8 +1004,61 @@ fn filetime_to_local_string(ft: u64) -> String {
     }
 }
 
-pub fn list_privacy_access() -> Vec<PrivacyAccessEntry> {
+/// Validates whether a CapabilityAccessManager Registry entry is genuinely active right now.
+/// Rejects stale Windows Registry entries where LastUsedTimeStop remained 0 after a crash/unclean exit
+/// or before the current Windows boot session.
+fn is_privacy_entry_truly_active(
+    start_ft: u64,
+    stop_ft: u64,
+    boot_unix_secs: i64,
+    require_running_exe: bool,
+    app_name_lower: &str,
+    decoded_path_lower: &str,
+    running_names: &HashSet<String>,
+    running_paths: &HashSet<String>,
+) -> bool {
+    if stop_ft != 0 {
+        return false;
+    }
+    let Some(start_unix) = filetime_to_unix_secs(start_ft) else {
+        return false;
+    };
+    // A session started before the current Windows boot cannot still be active now
+    if start_unix < boot_unix_secs.saturating_sub(10) {
+        return false;
+    }
+    if require_running_exe {
+        return running_names.contains(app_name_lower) || running_paths.contains(decoded_path_lower);
+    }
+    true
+}
+
+pub fn list_privacy_access(state: &Mutex<MonitorState>) -> Vec<PrivacyAccessEntry> {
     let mut entries: Vec<(u64, PrivacyAccessEntry)> = Vec::new();
+
+    // Snapshot currently running process names & paths to eliminate stale Registry false positives
+    let (running_names, running_paths) = {
+        let mut names = HashSet::new();
+        let mut paths = HashSet::new();
+        if let Ok(mut guard) = state.lock() {
+            guard.ensure_initialized();
+            guard.sys.refresh_processes_specifics(
+                ProcessesToUpdate::All,
+                false,
+                sysinfo::ProcessRefreshKind::nothing()
+                    .with_exe(sysinfo::UpdateKind::OnlyIfNotSet),
+            );
+            for proc_ in guard.sys.processes().values() {
+                names.insert(proc_.name().to_string_lossy().to_lowercase());
+                if let Some(exe) = proc_.exe() {
+                    paths.insert(exe.to_string_lossy().to_lowercase());
+                }
+            }
+        }
+        (names, paths)
+    };
+
+    let boot_unix_secs = Utc::now().timestamp() - (sysinfo::System::uptime() as i64);
 
     #[cfg(windows)]
     {
@@ -1016,8 +1078,17 @@ pub fn list_privacy_access() -> Vec<PrivacyAccessEntry> {
                         let start: u64 = sub.get_value("LastUsedTimeStart").unwrap_or(0);
                         let stop: u64 = sub.get_value("LastUsedTimeStop").unwrap_or(0);
                         if start > 0 {
-                            let is_active = stop == 0;
                             let app_name = sub_name.split('_').next().unwrap_or(&sub_name).to_string();
+                            let is_active = is_privacy_entry_truly_active(
+                                start,
+                                stop,
+                                boot_unix_secs,
+                                false,
+                                &app_name.to_lowercase(),
+                                &sub_name.to_lowercase(),
+                                &running_names,
+                                &running_paths,
+                            );
                             entries.push((
                                 start,
                                 PrivacyAccessEntry {
@@ -1038,12 +1109,21 @@ pub fn list_privacy_access() -> Vec<PrivacyAccessEntry> {
                             let start: u64 = sub.get_value("LastUsedTimeStart").unwrap_or(0);
                             let stop: u64 = sub.get_value("LastUsedTimeStop").unwrap_or(0);
                             if start > 0 {
-                                let is_active = stop == 0;
                                 let decoded_path = sub_name.replace('#', "\\");
                                 let app_name = Path::new(&decoded_path)
                                     .file_name()
                                     .map(|n| n.to_string_lossy().to_string())
                                     .unwrap_or_else(|| decoded_path.clone());
+                                let is_active = is_privacy_entry_truly_active(
+                                    start,
+                                    stop,
+                                    boot_unix_secs,
+                                    true,
+                                    &app_name.to_lowercase(),
+                                    &decoded_path.to_lowercase(),
+                                    &running_names,
+                                    &running_paths,
+                                );
                                 entries.push((
                                     start,
                                     PrivacyAccessEntry {
@@ -1465,4 +1545,70 @@ pub fn scan_lan_devices() -> Result<Vec<LanDevice>, String> {
     }
 
     Ok(devices)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn unix_to_filetime(unix_secs: i64) -> u64 {
+        ((unix_secs as u64) + 11_644_473_600) * 10_000_000
+    }
+
+    #[test]
+    fn privacy_active_rejects_stale_and_non_running_entries() {
+        let boot = 1_750_000_000i64;
+        let running_names: HashSet<String> = ["obs64.exe".to_string()].into_iter().collect();
+        let running_paths: HashSet<String> = HashSet::new();
+
+        // 1. Stale pre-boot Discord entry with Stop=0 -> MUST be false
+        let old_start = unix_to_filetime(boot - 86_400 * 30);
+        assert!(!is_privacy_entry_truly_active(
+            old_start,
+            0,
+            boot,
+            true,
+            "discord.exe",
+            "c:\\discord\\discord.exe",
+            &running_names,
+            &running_paths
+        ));
+
+        // 2. Post-boot entry with Stop=0, but process NOT running -> MUST be false
+        let recent_start = unix_to_filetime(boot + 300);
+        assert!(!is_privacy_entry_truly_active(
+            recent_start,
+            0,
+            boot,
+            true,
+            "discord.exe",
+            "c:\\discord\\discord.exe",
+            &running_names,
+            &running_paths
+        ));
+
+        // 3. Post-boot entry with Stop=0 AND process IS running -> MUST be true
+        assert!(is_privacy_entry_truly_active(
+            recent_start,
+            0,
+            boot,
+            true,
+            "obs64.exe",
+            "c:\\obs\\obs64.exe",
+            &running_names,
+            &running_paths
+        ));
+
+        // 4. Already stopped (Stop > 0) -> MUST be false
+        assert!(!is_privacy_entry_truly_active(
+            recent_start,
+            unix_to_filetime(boot + 400),
+            boot,
+            true,
+            "obs64.exe",
+            "c:\\obs\\obs64.exe",
+            &running_names,
+            &running_paths
+        ));
+    }
 }
