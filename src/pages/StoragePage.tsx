@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Trash2,
   FolderSearch,
@@ -63,6 +63,8 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
   const [scanningDev, setScanningDev] = useState(false);
   const [devResult, setDevResult] = useState<DevJunkScanResult | null>(null);
   const [selectedDevPaths, setSelectedDevPaths] = useState<Record<string, boolean>>({});
+  const [trashing, setTrashing] = useState(false);
+  const analyzeReqIdRef = useRef(0);
 
   // Installed Apps state
   const [apps, setApps] = useState<InstalledApp[]>([]);
@@ -146,20 +148,27 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
   const handleAnalyze = async (target?: string) => {
     const p = (target ?? analyzePath).trim();
     if (!p) return;
+    const reqId = ++analyzeReqIdRef.current;
     setAnalyzePath(p);
     setAnalyzing(true);
     try {
       const res = await api.analyzeStorage(p);
-      setAnalysis(res);
+      if (reqId === analyzeReqIdRef.current) {
+        setAnalysis(res);
+      }
     } catch (e) {
-      onToast("error", String(e));
+      if (reqId === analyzeReqIdRef.current) {
+        onToast("error", String(e));
+      }
     } finally {
-      setAnalyzing(false);
+      if (reqId === analyzeReqIdRef.current) {
+        setAnalyzing(false);
+      }
     }
   };
 
   const goParentDir = () => {
-    const clean = analyzePath.replace(/[\\\/]+$/, "");
+    const clean = analyzePath.trim().replace(/\//g, "\\").replace(/\\+$/, "");
     const idx = clean.lastIndexOf("\\");
     if (idx > 2) {
       handleAnalyze(clean.slice(0, idx));
@@ -184,10 +193,12 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
 
   const handleScanDuplicates = async () => {
     if (!dupPath.trim()) return;
+    const safeMinKb = Math.max(1, Math.floor(Number(minSizeKb) || 1));
+    setMinSizeKb(safeMinKb);
     setScanningDup(true);
     setSelectedDupFiles({});
     try {
-      const res = await api.findDuplicates(dupPath.trim(), minSizeKb);
+      const res = await api.findDuplicates(dupPath.trim(), safeMinKb);
       setDupResult(res);
       if (res.groups.length === 0) {
         onToast("info", "Tidak ditemukan file duplikat di folder tersebut.");
@@ -216,6 +227,7 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
   };
 
   const handleTrashSelectedDuplicates = async () => {
+    if (trashing) return;
     const paths = Object.entries(selectedDupFiles)
       .filter(([, checked]) => checked)
       .map(([p]) => p);
@@ -223,15 +235,38 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
       onToast("info", "Pilih file duplikat yang ingin dipindahkan ke Recycle Bin.");
       return;
     }
+    if (dupResult) {
+      const fullySelectedGroups = dupResult.groups.filter((g) =>
+        g.files.every((f) => selectedDupFiles[f])
+      );
+      if (fullySelectedGroups.length > 0) {
+        onToast(
+          "error",
+          `Peringatan: ${fullySelectedGroups.length} grup memiliki SEMUA salinan (termasuk file Utama) tercentang. Sisakan minimal 1 salinan agar file asli tidak ikut terhapus, atau klik 'Pilih Otomatis Salinan Ekstra'.`
+        );
+        return;
+      }
+    }
+    setTrashing(true);
     try {
       const res = await api.moveToTrash(paths);
-      onToast(
-        "success",
-        `${res.deletedFiles} file duplikat dipindahkan ke Recycle Bin (${formatBytes(res.freedBytes)} dihemat).`
-      );
-      await handleScanDuplicates();
+      if (res.deletedFiles > 0) {
+        const skipNote = res.skippedFiles > 0 ? ` (${res.skippedFiles} dilewati)` : "";
+        onToast(
+          "success",
+          `${res.deletedFiles} file duplikat dipindahkan ke Recycle Bin (${formatBytes(res.freedBytes)} dihemat)${skipNote}.`
+        );
+        await handleScanDuplicates();
+      } else {
+        onToast(
+          "error",
+          res.details[0] || "Tidak ada file yang berhasil dipindahkan ke Recycle Bin."
+        );
+      }
     } catch (e) {
       onToast("error", String(e));
+    } finally {
+      setTrashing(false);
     }
   };
 
@@ -260,6 +295,7 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
   };
 
   const handleTrashSelectedDev = async () => {
+    if (trashing) return;
     const paths = Object.entries(selectedDevPaths)
       .filter(([, checked]) => checked)
       .map(([p]) => p);
@@ -267,15 +303,26 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
       onToast("info", "Pilih folder build/dependency yang ingin dipindahkan ke Recycle Bin.");
       return;
     }
+    setTrashing(true);
     try {
       const res = await api.moveToTrash(paths);
-      onToast(
-        "success",
-        `${res.deletedFiles} folder dipindahkan ke Recycle Bin (${formatBytes(res.freedBytes)} dibebaskan).`
-      );
-      await handleScanDevJunk();
+      if (res.deletedFiles > 0) {
+        const skipNote = res.skippedFiles > 0 ? ` (${res.skippedFiles} dilewati)` : "";
+        onToast(
+          "success",
+          `${res.deletedFiles} folder dipindahkan ke Recycle Bin (${formatBytes(res.freedBytes)} dibebaskan)${skipNote}.`
+        );
+        await handleScanDevJunk();
+      } else {
+        onToast(
+          "error",
+          res.details[0] || "Tidak ada folder yang berhasil dipindahkan ke Recycle Bin."
+        );
+      }
     } catch (e) {
       onToast("error", String(e));
+    } finally {
+      setTrashing(false);
     }
   };
 
@@ -553,7 +600,11 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
                               {formatBytes(item.sizeBytes)}
                             </span>
                             <button
-                              onClick={() => api.openInExplorer(item.path)}
+                              onClick={() =>
+                                api
+                                  .openInExplorer(item.path)
+                                  .catch((e) => onToast("error", String(e)))
+                              }
                               title="Buka di Explorer"
                               className="p-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
                             >
@@ -598,7 +649,9 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
                             {formatBytes(f.sizeBytes)}
                           </span>
                           <button
-                            onClick={() => api.openInExplorer(f.path)}
+                            onClick={() =>
+                              api.openInExplorer(f.path).catch((e) => onToast("error", String(e)))
+                            }
                             className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
                           >
                             <FolderOpen className="w-3.5 h-3.5" />
@@ -637,8 +690,9 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
               <input
                 type="number"
                 min={1}
+                step={1}
                 value={minSizeKb}
-                onChange={(e) => setMinSizeKb(Number(e.target.value) || 1)}
+                onChange={(e) => setMinSizeKb(Math.max(1, Math.floor(Number(e.target.value) || 1)))}
                 className="w-20 px-2.5 py-2 rounded-xl bg-slate-950 border border-slate-800 text-slate-100 font-mono"
               />
             </div>
@@ -685,11 +739,16 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
                       Pilih Otomatis Salinan Ekstra
                     </button>
                     <button
+                      disabled={trashing}
                       onClick={handleTrashSelectedDuplicates}
-                      className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-xs font-semibold text-white cursor-pointer"
+                      className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-xs font-semibold text-white cursor-pointer"
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      Pindah ke Recycle Bin
+                      {trashing ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Trash2 className="w-3.5 h-3.5" />
+                      )}
+                      {trashing ? "Memindahkan..." : "Pindah ke Recycle Bin"}
                     </button>
                   </div>
                 )}
@@ -739,7 +798,9 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
                               )}
                             </label>
                             <button
-                              onClick={() => api.openInExplorer(fp)}
+                              onClick={() =>
+                                api.openInExplorer(fp).catch((e) => onToast("error", String(e)))
+                              }
                               className="p-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer shrink-0"
                             >
                               <FolderOpen className="w-3.5 h-3.5" />
@@ -802,11 +863,16 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
                 </div>
                 {devResult.items.length > 0 && (
                   <button
+                    disabled={trashing}
                     onClick={handleTrashSelectedDev}
-                    className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-xs font-semibold text-white cursor-pointer"
+                    className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-xs font-semibold text-white cursor-pointer"
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    Pindah Terpilih ke Recycle Bin
+                    {trashing ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Trash2 className="w-3.5 h-3.5" />
+                    )}
+                    {trashing ? "Memindahkan..." : "Pindah Terpilih ke Recycle Bin"}
                   </button>
                 )}
               </div>
@@ -849,7 +915,9 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
                         {formatBytes(item.sizeBytes)}
                       </span>
                       <button
-                        onClick={() => api.openInExplorer(item.path)}
+                        onClick={() =>
+                          api.openInExplorer(item.path).catch((e) => onToast("error", String(e)))
+                        }
                         className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
                       >
                         <FolderOpen className="w-3.5 h-3.5" />

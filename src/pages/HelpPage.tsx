@@ -131,7 +131,11 @@ export const HelpPage: React.FC<HelpPageProps> = ({ language, onToast }) => {
             {isEn ? "Check for Updates" : "Cek Pembaruan (GitHub)"}
           </button>
           <button
-            onClick={() => api.openExternalUrl("https://github.com/mosyahi/mydevice")}
+            onClick={() =>
+              api
+                .openExternalUrl("https://github.com/mosyahi/mydevice")
+                .catch((e) => onToast("error", String(e)))
+            }
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-medium text-slate-200 cursor-pointer"
           >
             <ExternalLink className="w-3.5 h-3.5" /> GitHub Repo
@@ -151,7 +155,9 @@ export const HelpPage: React.FC<HelpPageProps> = ({ language, onToast }) => {
             </div>
           </div>
           <button
-            onClick={() => api.openExternalUrl(updateInfo.releaseUrl)}
+            onClick={() =>
+              api.openExternalUrl(updateInfo.releaseUrl).catch((e) => onToast("error", String(e)))
+            }
             className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 font-semibold cursor-pointer"
           >
             Buka Releases &rarr;
@@ -215,7 +221,7 @@ export const HelpPage: React.FC<HelpPageProps> = ({ language, onToast }) => {
         <div className="flex items-center gap-3">
           <img src="/logo.png" alt="MyDevice" className="w-8 h-8 object-contain" />
           <div>
-            <div className="font-bold text-slate-100">MyDevice v2.8.0 — Open Source (MIT License)</div>
+            <div className="font-bold text-slate-100">MyDevice v2.8.1 — Open Source (MIT License)</div>
             <div className="text-[11px] text-slate-400">
               Built with Rust &amp; Tauri v2 by Mosyahi &middot; 100% local, zero telemetry
             </div>
@@ -223,14 +229,26 @@ export const HelpPage: React.FC<HelpPageProps> = ({ language, onToast }) => {
         </div>
         <div className="flex flex-wrap gap-2">
           <button
-            onClick={() => api.openExternalUrl("https://github.com/mosyahi/mydevice/issues/new?template=bug_report.md")}
+            onClick={() =>
+              api
+                .openExternalUrl(
+                  "https://github.com/mosyahi/mydevice/issues/new?template=bug_report.md"
+                )
+                .catch((e) => onToast("error", String(e)))
+            }
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-800 text-slate-200 cursor-pointer"
           >
             <Bug className="w-3.5 h-3.5 text-rose-400" />
             {isEn ? "Report Bug" : "Laporkan Bug"}
           </button>
           <button
-            onClick={() => api.openExternalUrl("https://github.com/mosyahi/mydevice/issues/new?template=feature_request.md")}
+            onClick={() =>
+              api
+                .openExternalUrl(
+                  "https://github.com/mosyahi/mydevice/issues/new?template=feature_request.md"
+                )
+                .catch((e) => onToast("error", String(e)))
+            }
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-800 text-slate-200 cursor-pointer"
           >
             <Sparkles className="w-3.5 h-3.5 text-amber-400" />

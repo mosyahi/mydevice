@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import { X, Palette, Bell, Gauge, Keyboard, Sun, Moon, ShieldCheck, Globe, Sparkles, Thermometer } from "lucide-react";
 import { api } from "../api";
 import type { AccentTheme, AppSettings } from "../types";
@@ -27,6 +27,50 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onToast,
 }) => {
   const en = settings.language === "en";
+  const [ramDraft, setRamDraft] = useState(String(settings.ramAlertThreshold));
+  const [cpuDraft, setCpuDraft] = useState(String(settings.cpuAlertThreshold));
+  const [diskDraft, setDiskDraft] = useState(String(settings.diskLowGbThreshold));
+  const [autoCleanDiskDraft, setAutoCleanDiskDraft] = useState(
+    String(settings.autoCleanLowDiskGb)
+  );
+
+  useEffect(() => {
+    setRamDraft(String(settings.ramAlertThreshold));
+    setCpuDraft(String(settings.cpuAlertThreshold));
+    setDiskDraft(String(settings.diskLowGbThreshold));
+    setAutoCleanDiskDraft(String(settings.autoCleanLowDiskGb));
+  }, [
+    settings.ramAlertThreshold,
+    settings.cpuAlertThreshold,
+    settings.diskLowGbThreshold,
+    settings.autoCleanLowDiskGb,
+  ]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  const commitClamped = (
+    raw: string,
+    min: number,
+    max: number,
+    fallback: number,
+    field: "ramAlertThreshold" | "cpuAlertThreshold" | "diskLowGbThreshold" | "autoCleanLowDiskGb",
+    setDraft: (v: string) => void
+  ) => {
+    const parsed = Math.round(Number(raw));
+    const safe = Number.isFinite(parsed) && raw.trim() !== ""
+      ? Math.min(max, Math.max(min, parsed))
+      : fallback;
+    setDraft(String(safe));
+    if (settings[field] !== safe) {
+      onChange({ ...settings, [field]: safe });
+    }
+  };
   return (
     <div
       onClick={onClose}
@@ -195,9 +239,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 type="number"
                 min={50}
                 max={99}
-                value={settings.ramAlertThreshold}
-                onChange={(e) =>
-                  onChange({ ...settings, ramAlertThreshold: Number(e.target.value) || 90 })
+                value={ramDraft}
+                onChange={(e) => setRamDraft(e.target.value)}
+                onBlur={() =>
+                  commitClamped(ramDraft, 50, 99, 90, "ramAlertThreshold", setRamDraft)
                 }
                 className="w-full mt-1 bg-transparent font-mono font-bold text-slate-100 focus:outline-none"
               />
@@ -208,9 +253,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 type="number"
                 min={50}
                 max={100}
-                value={settings.cpuAlertThreshold}
-                onChange={(e) =>
-                  onChange({ ...settings, cpuAlertThreshold: Number(e.target.value) || 95 })
+                value={cpuDraft}
+                onChange={(e) => setCpuDraft(e.target.value)}
+                onBlur={() =>
+                  commitClamped(cpuDraft, 50, 100, 95, "cpuAlertThreshold", setCpuDraft)
                 }
                 className="w-full mt-1 bg-transparent font-mono font-bold text-slate-100 focus:outline-none"
               />
@@ -221,9 +267,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 type="number"
                 min={1}
                 max={100}
-                value={settings.diskLowGbThreshold}
-                onChange={(e) =>
-                  onChange({ ...settings, diskLowGbThreshold: Number(e.target.value) || 15 })
+                value={diskDraft}
+                onChange={(e) => setDiskDraft(e.target.value)}
+                onBlur={() =>
+                  commitClamped(diskDraft, 1, 100, 15, "diskLowGbThreshold", setDiskDraft)
                 }
                 className="w-full mt-1 bg-transparent font-mono font-bold text-slate-100 focus:outline-none"
               />
@@ -301,9 +348,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 type="number"
                 min={5}
                 max={200}
-                value={settings.autoCleanLowDiskGb}
-                onChange={(e) =>
-                  onChange({ ...settings, autoCleanLowDiskGb: Number(e.target.value) || 20 })
+                value={autoCleanDiskDraft}
+                onChange={(e) => setAutoCleanDiskDraft(e.target.value)}
+                onBlur={() =>
+                  commitClamped(
+                    autoCleanDiskDraft,
+                    5,
+                    200,
+                    20,
+                    "autoCleanLowDiskGb",
+                    setAutoCleanDiskDraft
+                  )
                 }
                 className="w-full mt-1 bg-transparent font-mono font-bold text-slate-100 focus:outline-none"
               />

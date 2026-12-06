@@ -38,10 +38,22 @@ export const HistoryChart24h: React.FC<HistoryChart24hProps> = React.memo(({
     };
   }, [hours]);
 
-  // Append current live reading as final point so chart is never empty on fresh install
+  // Ensure at least 2 points so SVG polyline renders cleanly on fresh install or single-sample windows
   const displayPoints: HistoryPoint[] =
-    points.length > 0
+    points.length >= 2
       ? points
+      : points.length === 1
+      ? [
+          points[0],
+          {
+            timestamp: Date.now(),
+            cpuPercent: liveCpu ?? points[0].cpuPercent,
+            ramPercent: liveRam ?? points[0].ramPercent,
+            gpuPercent: points[0].gpuPercent,
+            netBytesPerSec: points[0].netBytesPerSec,
+            diskBytesPerSec: points[0].diskBytesPerSec,
+          },
+        ]
       : liveCpu != null && liveRam != null
       ? [
           {

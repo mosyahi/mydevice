@@ -95,6 +95,8 @@ export const api = {
   getUserHome: () => invoke<string>("get_user_home"),
   hideToTray: () => invoke<void>("hide_to_tray"),
   toggleWidget: () => invoke<boolean>("toggle_widget"),
+  setWidgetVisible: (visible: boolean) => invoke<boolean>("set_widget_visible", { visible }),
+  isWidgetVisible: () => invoke<boolean>("is_widget_visible"),
   showMainWindow: () => invoke<void>("show_main_window"),
   sendNotification: (title: string, body: string) =>
     invoke<void>("send_desktop_notification", { title, body }),

@@ -89,9 +89,15 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     inputRef.current?.focus();
   }, []);
 
+  const itemRefs = useRef<(HTMLButtonElement | null)[]>([]);
+
   useEffect(() => {
     setSelectedIdx(0);
   }, [query]);
+
+  useEffect(() => {
+    itemRefs.current[selectedIdx]?.scrollIntoView({ block: "nearest" });
+  }, [selectedIdx]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -148,6 +154,9 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             return (
               <button
                 key={cmd.id}
+                ref={(el) => {
+                  itemRefs.current[idx] = el;
+                }}
                 onMouseEnter={() => setSelectedIdx(idx)}
                 onClick={() => {
                   cmd.run();

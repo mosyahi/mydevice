@@ -10,7 +10,7 @@ interface TreemapProps {
 
 const PALETTE = [
   "bg-blue-700/85 border-blue-500/50",
-  "bg-slate-700/90 border-slate-500/50",
+  "bg-[#334155]/90 border-[#64748b]/50",
   "bg-teal-700/85 border-teal-500/50",
   "bg-indigo-700/85 border-indigo-500/50",
   "bg-amber-700/85 border-amber-500/50",

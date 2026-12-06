@@ -46,21 +46,22 @@ export const ToolsPage: React.FC<ToolsPageProps> = ({ onToast }) => {
     setLoading(true);
     try {
       const [h, b, dh, pp, auto, pt] = await Promise.all([
-        api.getHardwareSpec(),
-        api.getBatteryHealth(),
+        api.getHardwareSpec().catch((e) => {
+          onToast("error", String(e));
+          return null;
+        }),
+        api.getBatteryHealth().catch(() => null),
         api.getDiskHealth().catch(() => []),
         api.getPowerPlans().catch(() => []),
         api.getAutostart().catch(() => false),
         api.getPrivacyTweaks().catch(() => []),
       ]);
-      setHw(h);
-      setBattery(b);
+      if (h) setHw(h);
+      if (b) setBattery(b);
       setDiskHealth(dh);
       setPowerPlans(pp);
       setAutostart(auto);
       setPrivacyTweaks(pt);
-    } catch (e) {
-      onToast("error", String(e));
     } finally {
       setLoading(false);
     }
@@ -405,8 +406,16 @@ export const ToolsPage: React.FC<ToolsPageProps> = ({ onToast }) => {
                 <div className="rounded-xl bg-slate-950/70 border border-slate-800 p-3">
                   <div className="text-slate-400 text-[11px]">Status / Level</div>
                   <div className="text-lg font-bold text-emerald-400 mt-0.5">
-                    {battery.chargePercent}%{" "}
-                    <span className="text-xs font-normal text-slate-300">({battery.status})</span>
+                    {battery.hasBattery ? (
+                      <>
+                        {battery.chargePercent}%{" "}
+                        <span className="text-xs font-normal text-slate-300">
+                          ({battery.status})
+                        </span>
+                      </>
+                    ) : (
+                      <span className="text-sm text-slate-200">AC Power (Desktop)</span>
+                    )}
                   </div>
                 </div>
                 <div className="rounded-xl bg-slate-950/70 border border-slate-800 p-3">

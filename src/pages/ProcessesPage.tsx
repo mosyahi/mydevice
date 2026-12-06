@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Search,
   RefreshCw,
@@ -84,21 +84,67 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
 
   const [confirmPid, setConfirmPid] = useState<ProcessEntry | null>(null);
   const [confirmAppGroup, setConfirmAppGroup] = useState<ProcessGroup | null>(null);
+  const [killing, setKilling] = useState(false);
+
+  const mountedRef = useRef(true);
+  const procInFlightRef = useRef(false);
+  const portsInFlightRef = useRef(false);
+  const bwInFlightRef = useRef(false);
+  const timersRef = useRef<number[]>([]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      for (const id of timersRef.current) clearTimeout(id);
+      timersRef.current = [];
+    };
+  }, []);
+
+  // Close active confirmation modal on Escape
+  useEffect(() => {
+    if (!confirmPort && !confirmAppGroup && !confirmPid) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !killing) {
+        setConfirmPort(null);
+        setConfirmAppGroup(null);
+        setConfirmPid(null);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [confirmPort, confirmAppGroup, confirmPid, killing]);
+
+  const scheduleDelayed = (fn: () => void, ms: number) => {
+    const id = window.setTimeout(() => {
+      timersRef.current = timersRef.current.filter((t) => t !== id);
+      if (mountedRef.current) fn();
+    }, ms);
+    timersRef.current.push(id);
+  };
+
+  const isProtectedProc = (name: string, pid?: number) =>
+    (pid !== undefined && pid <= 4) || PROTECTED_PROCS.has(name.toLowerCase());
 
   const groupedMode = viewMode === "grouped";
 
   const loadProcesses = async () => {
+    if (procInFlightRef.current) return;
+    procInFlightRef.current = true;
     try {
       const data = await api.getProcesses();
-      setProcesses(data);
+      if (mountedRef.current) setProcesses(data);
     } catch (e) {
-      onToast("error", String(e));
+      if (mountedRef.current) onToast("error", String(e));
     } finally {
-      setLoading(false);
+      procInFlightRef.current = false;
+      if (mountedRef.current) setLoading(false);
     }
   };
 
   const loadPorts = async () => {
+    if (portsInFlightRef.current) return;
+    portsInFlightRef.current = true;
     setLoadingPorts(true);
     try {
       const conns = await api.getNetworkConnections();
@@ -112,23 +158,27 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
         const key = `${c.protocol}:${c.localPort}:${c.pid}`;
         if (!dedup.has(key)) dedup.set(key, c);
       }
-      setPorts(Array.from(dedup.values()));
+      if (mountedRef.current) setPorts(Array.from(dedup.values()));
     } catch (e) {
-      onToast("error", String(e));
+      if (mountedRef.current) onToast("error", String(e));
     } finally {
-      setLoadingPorts(false);
+      portsInFlightRef.current = false;
+      if (mountedRef.current) setLoadingPorts(false);
     }
   };
 
   const loadBandwidth = async () => {
+    if (bwInFlightRef.current) return;
+    bwInFlightRef.current = true;
     setLoadingBw(true);
     try {
       const list = await api.getAppBandwidth();
-      setBandwidthList(list);
+      if (mountedRef.current) setBandwidthList(list);
     } catch (e) {
-      onToast("error", String(e));
+      if (mountedRef.current) onToast("error", String(e));
     } finally {
-      setLoadingBw(false);
+      bwInFlightRef.current = false;
+      if (mountedRef.current) setLoadingBw(false);
     }
   };
 
@@ -209,13 +259,17 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
   }, [ports, search, devPortsOnly]);
 
   const handleKillPort = async (conn: NetworkConnection) => {
+    if (killing) return;
+    setKilling(true);
     try {
       const msg = await api.killProcess(conn.pid, true);
       onToast("success", en ? `Freed port :${conn.localPort} (${conn.processName})` : `Port :${conn.localPort} dibebaskan (${msg})`);
       setConfirmPort(null);
-      setTimeout(loadPorts, 350);
+      scheduleDelayed(loadPorts, 350);
     } catch (e) {
       onToast("error", String(e));
+    } finally {
+      setKilling(false);
     }
   };
 
@@ -285,25 +339,33 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
   };
 
   const handleKillSingle = async (proc: ProcessEntry, killTree = false) => {
+    if (killing) return;
+    setKilling(true);
     try {
       const msg = await api.killProcess(proc.pid, killTree);
       onToast("success", msg);
       setConfirmPid(null);
-      loadProcesses();
+      scheduleDelayed(loadProcesses, 300);
     } catch (e) {
       onToast("error", String(e));
+    } finally {
+      setKilling(false);
     }
   };
 
   const handleKillWholeApp = async (name: string) => {
+    if (killing) return;
+    setKilling(true);
     try {
       const msg = await api.killAppByName(name);
       onToast("success", msg);
       setConfirmAppGroup(null);
       setConfirmPid(null);
-      setTimeout(loadProcesses, 400);
+      scheduleDelayed(loadProcesses, 400);
     } catch (e) {
       onToast("error", String(e));
+    } finally {
+      setKilling(false);
     }
   };
 
@@ -750,18 +812,33 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
                                 <FolderOpen className="w-3.5 h-3.5" />
                               </button>
                             )}
-                            <button
-                              onClick={() => setConfirmAppGroup(grp)}
-                              title={
-                                isMulti
-                                  ? `Tutup semua ${grp.items.length} proses ${grp.name}`
-                                  : `Hentikan ${grp.name}`
-                              }
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/30 text-rose-300 border border-rose-500/30 text-[11px] font-semibold transition cursor-pointer"
-                            >
-                              <Power className="w-3 h-3" />
-                              {isMulti ? "Tutup App" : "Kill"}
-                            </button>
+                            {(() => {
+                              const grpProtected = isProtectedProc(
+                                grp.name,
+                                !isMulti ? grp.items[0]?.pid : undefined
+                              );
+                              return (
+                                <button
+                                  disabled={grpProtected}
+                                  onClick={() =>
+                                    isMulti
+                                      ? setConfirmAppGroup(grp)
+                                      : setConfirmPid(grp.items[0])
+                                  }
+                                  title={
+                                    grpProtected
+                                      ? "Proses sistem Windows dilindungi"
+                                      : isMulti
+                                      ? `Tutup semua ${matchingSiblingCount(grp.name)} proses ${grp.name}`
+                                      : `Hentikan ${grp.name} (PID ${grp.items[0]?.pid})`
+                                  }
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/30 disabled:opacity-35 disabled:cursor-not-allowed text-rose-300 border border-rose-500/30 text-[11px] font-semibold transition cursor-pointer"
+                                >
+                                  <Power className="w-3 h-3" />
+                                  {isMulti ? "Tutup App" : "Kill"}
+                                </button>
+                              );
+                            })()}
                           </div>
                         </td>
                       </tr>
@@ -791,9 +868,14 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
                             </td>
                             <td className="py-1.5 px-4 text-right">
                               <button
+                                disabled={isProtectedProc(proc.name, proc.pid)}
                                 onClick={() => setConfirmPid(proc)}
-                                title="Hentikan PID ini saja"
-                                className="p-1 rounded bg-rose-500/10 hover:bg-rose-500/25 text-rose-400 cursor-pointer"
+                                title={
+                                  isProtectedProc(proc.name, proc.pid)
+                                    ? "Proses sistem Windows dilindungi"
+                                    : "Hentikan PID ini saja"
+                                }
+                                className="p-1 rounded bg-rose-500/10 hover:bg-rose-500/25 disabled:opacity-35 disabled:cursor-not-allowed text-rose-400 cursor-pointer"
                               >
                                 <XCircle className="w-3.5 h-3.5" />
                               </button>
@@ -850,9 +932,14 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
                           </button>
                         )}
                         <button
+                          disabled={isProtectedProc(proc.name, proc.pid)}
                           onClick={() => setConfirmPid(proc)}
-                          title="Hentikan proses"
-                          className="p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/25 text-rose-400 border border-rose-500/20 transition cursor-pointer"
+                          title={
+                            isProtectedProc(proc.name, proc.pid)
+                              ? "Proses sistem Windows dilindungi"
+                              : "Hentikan proses"
+                          }
+                          className="p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/25 disabled:opacity-35 disabled:cursor-not-allowed text-rose-400 border border-rose-500/20 transition cursor-pointer"
                         >
                           <XCircle className="w-3.5 h-3.5" />
                         </button>
@@ -869,8 +956,14 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
 
       {/* Confirm Kill Port Modal */}
       {confirmPort && (
-        <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-md rounded-2xl bg-slate-900 border border-slate-700 p-5 shadow-2xl">
+        <div
+          onClick={() => !killing && setConfirmPort(null)}
+          className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-2xl bg-slate-900 border border-slate-700 p-5 shadow-2xl"
+          >
             <h3 className="text-base font-bold text-slate-50">
               {en
                 ? `Free Port :${confirmPort.localPort}?`
@@ -900,14 +993,16 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
             </p>
             <div className="mt-5 flex justify-end gap-2">
               <button
+                disabled={killing}
                 onClick={() => setConfirmPort(null)}
-                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 cursor-pointer"
+                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-xs font-medium text-slate-200 cursor-pointer"
               >
                 {en ? "Cancel" : "Batal"}
               </button>
               <button
+                disabled={killing}
                 onClick={() => handleKillPort(confirmPort)}
-                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-xs font-semibold text-white cursor-pointer"
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-xs font-semibold text-white cursor-pointer"
               >
                 {en ? `Kill PID ${confirmPort.pid}` : `Hentikan PID ${confirmPort.pid}`}
               </button>
@@ -918,29 +1013,39 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
 
       {/* Confirm Close Whole App Group Modal */}
       {confirmAppGroup && (
-        <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-md rounded-2xl bg-slate-900 border border-slate-700 p-5 shadow-2xl">
+        <div
+          onClick={() => !killing && setConfirmAppGroup(null)}
+          className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-2xl bg-slate-900 border border-slate-700 p-5 shadow-2xl"
+          >
             <h3 className="text-base font-bold text-slate-50">
               Tutup Total {confirmAppGroup.name}?
             </h3>
             <p className="text-xs text-slate-400 mt-2 leading-relaxed">
               Aplikasi <strong className="text-slate-100">{confirmAppGroup.name}</strong> memiliki{" "}
-              <strong className="text-cyan-300">{confirmAppGroup.items.length} proses aktif</strong>{" "}
+              <strong className="text-cyan-300">
+                {matchingSiblingCount(confirmAppGroup.name)} proses aktif
+              </strong>{" "}
               (total RAM {formatBytes(confirmAppGroup.totalMemory)}). Menutup aplikasi ini akan
               menghentikan seluruh jendela dan tab-nya sekaligus.
             </p>
             <div className="mt-5 flex justify-end gap-2">
               <button
+                disabled={killing}
                 onClick={() => setConfirmAppGroup(null)}
-                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 cursor-pointer"
+                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-xs font-medium text-slate-200 cursor-pointer"
               >
                 Batal
               </button>
               <button
+                disabled={killing}
                 onClick={() => handleKillWholeApp(confirmAppGroup.name)}
-                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-xs font-semibold text-white cursor-pointer"
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-xs font-semibold text-white cursor-pointer"
               >
-                Tutup Semua ({confirmAppGroup.items.length} Proses)
+                Tutup Semua ({matchingSiblingCount(confirmAppGroup.name)} Proses)
               </button>
             </div>
           </div>
@@ -949,8 +1054,14 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
 
       {/* Confirm Single PID Modal (with smart Multi-Process option) */}
       {confirmPid && (
-        <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-md rounded-2xl bg-slate-900 border border-slate-700 p-5 shadow-2xl space-y-3">
+        <div
+          onClick={() => !killing && setConfirmPid(null)}
+          className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-2xl bg-slate-900 border border-slate-700 p-5 shadow-2xl space-y-3"
+          >
             <h3 className="text-base font-bold text-slate-50">
               Hentikan {confirmPid.name} (PID {confirmPid.pid})?
             </h3>
@@ -970,21 +1081,24 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
             </p>
             <div className="pt-2 flex flex-wrap justify-end gap-2">
               <button
+                disabled={killing}
                 onClick={() => setConfirmPid(null)}
-                className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 cursor-pointer"
+                className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-xs font-medium text-slate-200 cursor-pointer"
               >
                 Batal
               </button>
               <button
-                onClick={() => handleKillSingle(confirmPid, true)}
-                className="px-3.5 py-2 rounded-xl bg-amber-600/80 hover:bg-amber-500 text-xs font-semibold text-white cursor-pointer"
+                disabled={killing}
+                onClick={() => handleKillSingle(confirmPid, false)}
+                className="px-3.5 py-2 rounded-xl bg-amber-600/80 hover:bg-amber-500 disabled:opacity-50 text-xs font-semibold text-white cursor-pointer"
               >
                 Kill PID {confirmPid.pid} Saja
               </button>
               {matchingSiblingCount(confirmPid.name) > 1 && (
                 <button
+                  disabled={killing}
                   onClick={() => handleKillWholeApp(confirmPid.name)}
-                  className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-xs font-semibold text-white cursor-pointer"
+                  className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-xs font-semibold text-white cursor-pointer"
                 >
                   Tutup Semua {confirmPid.name}
                 </button>

@@ -2,14 +2,15 @@ use crate::models::{
     CleanResult, CleanerCategory, DevJunkItem, DevJunkScanResult, DuplicateGroup,
     DuplicateScanResult, InstalledApp, StorageAnalysis, StorageEntry,
 };
-use crate::monitor::run_hidden_powershell;
+use crate::win_telemetry::{
+    empty_recycle_bin_native, query_recycle_bin_native, shell_execute_open_with_args,
+};
 use jwalk::WalkDir as JWalkDir;
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::{Instant, SystemTime};
 use walkdir::WalkDir;
 
@@ -223,7 +224,14 @@ fn dir_stats(paths: &[PathBuf]) -> (u64, usize) {
         if !root.exists() {
             continue;
         }
-        for entry in JWalkDir::new(root).skip_hidden(false).into_iter().flatten() {
+        // Serial traversal inside dir_stats avoids Rayon global thread-pool deadlock
+        // when called from outer Rayon `into_par_iter()` (scan_cleaner_targets / scan_dev_project_junk).
+        for entry in JWalkDir::new(root)
+            .parallelism(jwalk::Parallelism::Serial)
+            .skip_hidden(false)
+            .into_iter()
+            .flatten()
+        {
             if entry.file_type().is_file() {
                 if let Ok(meta) = entry.metadata() {
                     total_bytes = total_bytes.saturating_add(meta.len());
@@ -236,28 +244,8 @@ fn dir_stats(paths: &[PathBuf]) -> (u64, usize) {
 }
 
 fn query_recycle_bin_stats() -> (u64, usize) {
-    let script = r#"
-$shell = New-Object -ComObject Shell.Application
-$rb = $shell.NameSpace(0xA)
-$size = [int64]0
-$count = 0
-foreach ($item in $rb.Items()) {
-    $count++
-    if ($item.Size -gt 0) { $size += [int64]$item.Size }
-}
-Write-Output "$size|$count"
-"#;
-    if let Ok(out) = run_hidden_powershell(script) {
-        if let Some(line) = out.lines().last() {
-            let parts: Vec<&str> = line.trim().split('|').collect();
-            if parts.len() == 2 {
-                let sz = parts[0].parse::<u64>().unwrap_or(0);
-                let cnt = parts[1].parse::<usize>().unwrap_or(0);
-                return (sz, cnt);
-            }
-        }
-    }
-    (0, 0)
+    let (sz, cnt) = query_recycle_bin_native();
+    (sz, cnt as usize)
 }
 
 pub fn scan_cleaner_targets() -> Vec<CleanerCategory> {
@@ -321,24 +309,54 @@ fn is_reparse_point(path: &Path) -> bool {
 
 /// Blocks accidental deletion of drive roots or critical Windows OS directories.
 fn is_protected_system_path(path: &Path) -> bool {
-    let raw = path.to_string_lossy().trim().replace('/', "\\");
-    let normalized = raw.trim_end_matches('\\').to_lowercase();
+    let resolved = if path.exists() {
+        fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    } else {
+        path.to_path_buf()
+    };
+    let raw = resolved.to_string_lossy().trim().replace('/', "\\");
+    let stripped = raw
+        .strip_prefix(r"\\?\UNC\")
+        .map(|s| format!(r"\\{}", s))
+        .or_else(|| raw.strip_prefix(r"\\?\").map(|s| s.to_string()))
+        .unwrap_or(raw);
+    let normalized = stripped.trim_end_matches('\\').to_lowercase();
     if normalized.is_empty() || normalized.len() <= 2 {
         return true; // e.g. "c:" or drive root
     }
+
+    let sys_root = std::env::var("SystemRoot")
+        .or_else(|_| std::env::var("WINDIR"))
+        .unwrap_or_else(|_| r"C:\Windows".to_string())
+        .trim_end_matches('\\')
+        .to_lowercase();
+    let sys_drive = sys_root
+        .get(..2)
+        .filter(|s| s.ends_with(':'))
+        .unwrap_or("c:");
+
     let blocked_exact = [
-        "c:\\windows",
-        "c:\\windows\\system32",
-        "c:\\windows\\syswow64",
-        "c:\\program files",
-        "c:\\program files (x86)",
-        "c:\\programdata",
-        "c:\\users",
+        sys_root.clone(),
+        format!(r"{}\system32", sys_root),
+        format!(r"{}\syswow64", sys_root),
+        format!(r"{}\program files", sys_drive),
+        format!(r"{}\program files (x86)", sys_drive),
+        format!(r"{}\programdata", sys_drive),
+        format!(r"{}\users", sys_drive),
+        "c:\\windows".to_string(),
+        "c:\\windows\\system32".to_string(),
+        "c:\\windows\\syswow64".to_string(),
+        "c:\\program files".to_string(),
+        "c:\\program files (x86)".to_string(),
+        "c:\\programdata".to_string(),
+        "c:\\users".to_string(),
     ];
-    if blocked_exact.contains(&normalized.as_str()) {
+    if blocked_exact.iter().any(|b| b == &normalized) {
         return true;
     }
-    if normalized.starts_with("c:\\windows\\system32\\")
+    if normalized.starts_with(&format!(r"{}\system32\", sys_root))
+        || normalized.starts_with(&format!(r"{}\syswow64\", sys_root))
+        || normalized.starts_with("c:\\windows\\system32\\")
         || normalized.starts_with("c:\\windows\\syswow64\\")
     {
         return true;
@@ -409,15 +427,26 @@ pub fn execute_clean(category_ids: Vec<String>) -> CleanResult {
         }
         if def.is_recycle_bin {
             let (before_size, before_count) = query_recycle_bin_stats();
-            let res = run_hidden_powershell("Clear-RecycleBin -Force -ErrorAction SilentlyContinue");
-            match res {
-                Ok(_) => {
-                    freed_bytes = freed_bytes.saturating_add(before_size);
-                    deleted_files += before_count;
-                    details.push(format!("{}: dikosongkan ({} item)", def.name, before_count));
-                }
-                Err(e) => {
-                    details.push(format!("{}: gagal ({})", def.name, e));
+            if before_count == 0 && before_size == 0 {
+                details.push(format!("{}: sudah kosong", def.name));
+            } else {
+                match empty_recycle_bin_native() {
+                    Ok(_) => {
+                        let (after_size, after_count) = query_recycle_bin_stats();
+                        let delta_size = before_size.saturating_sub(after_size);
+                        let delta_count = before_count.saturating_sub(after_count);
+                        freed_bytes = freed_bytes.saturating_add(delta_size);
+                        deleted_files += delta_count;
+                        skipped_files += after_count;
+                        details.push(format!(
+                            "{}: dikosongkan ({} item)",
+                            def.name, delta_count
+                        ));
+                    }
+                    Err(e) => {
+                        skipped_files += before_count;
+                        details.push(format!("{}: gagal ({})", def.name, e));
+                    }
                 }
             }
         } else {
@@ -905,33 +934,91 @@ pub fn list_installed_apps() -> Vec<InstalledApp> {
     apps
 }
 
-fn split_windows_command_line(input: &str) -> Option<(String, Vec<String>)> {
-    let s = input.trim();
+fn expand_windows_env_vars(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let chars: Vec<char> = input.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '%' {
+            if let Some(rel_end) = chars[i + 1..].iter().position(|&c| c == '%') {
+                let end = i + 1 + rel_end;
+                let var_name: String = chars[i + 1..end].iter().collect();
+                if !var_name.is_empty() {
+                    if let Ok(val) = std::env::var(&var_name) {
+                        out.push_str(&val);
+                        i = end + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+fn split_windows_command_line(input: &str) -> Option<(String, Option<String>)> {
+    let expanded = expand_windows_env_vars(input.trim());
+    let s = expanded.trim();
     if s.is_empty() || s.contains(['&', '|', ';', '\n', '\r', '<', '>']) {
         return None;
     }
-    let mut parts: Vec<String> = Vec::new();
-    let mut current = String::new();
-    let mut in_quotes = false;
-    for ch in s.chars() {
-        match ch {
-            '"' => in_quotes = !in_quotes,
-            ' ' | '\t' if !in_quotes => {
-                if !current.is_empty() {
-                    parts.push(std::mem::take(&mut current));
-                }
+
+    // Quoted executable path: "C:\Program Files\App\unins000.exe" /SILENT
+    if let Some(rest) = s.strip_prefix('"') {
+        let close = rest.find('"')?;
+        let exe = rest[..close].trim().to_string();
+        let params = rest[close + 1..].trim();
+        return Some((
+            exe,
+            if params.is_empty() {
+                None
+            } else {
+                Some(params.to_string())
+            },
+        ));
+    }
+
+    // Unquoted path with spaces: match longest existing `.exe` prefix (e.g. C:\Program Files\App\unins000.exe /S)
+    let lower = s.to_ascii_lowercase();
+    let mut search_from = 0usize;
+    while let Some(rel) = lower[search_from..].find(".exe") {
+        let end = search_from + rel + 4;
+        let next_is_boundary = s.as_bytes().get(end).map_or(true, |b| b.is_ascii_whitespace());
+        if next_is_boundary {
+            let candidate = s[..end].trim();
+            let lc = candidate.to_ascii_lowercase();
+            let is_msiexec = lc == "msiexec" || lc == "msiexec.exe" || lc.ends_with("\\msiexec.exe");
+            if is_msiexec || Path::new(candidate).is_file() {
+                let params = s[end..].trim();
+                return Some((
+                    candidate.to_string(),
+                    if params.is_empty() {
+                        None
+                    } else {
+                        Some(params.to_string())
+                    },
+                ));
             }
-            _ => current.push(ch),
         }
+        search_from = end;
     }
-    if !current.is_empty() {
-        parts.push(current);
+
+    // Fallback: split at first whitespace (e.g., `msiexec /X{GUID}`)
+    if let Some((exe, params)) = s.split_once(char::is_whitespace) {
+        let p = params.trim();
+        Some((
+            exe.trim().to_string(),
+            if p.is_empty() {
+                None
+            } else {
+                Some(p.to_string())
+            },
+        ))
+    } else {
+        Some((s.to_string(), None))
     }
-    if parts.is_empty() {
-        return None;
-    }
-    let exe = parts.remove(0);
-    Some((exe, parts))
 }
 
 pub fn launch_uninstaller(uninstall_string: &str) -> Result<String, String> {
@@ -940,12 +1027,12 @@ pub fn launch_uninstaller(uninstall_string: &str) -> Result<String, String> {
         return Err("Aplikasi ini tidak menyediakan perintah uninstall standar.".into());
     }
 
-    let (exe, args) = split_windows_command_line(trimmed).ok_or_else(|| {
+    let (exe, params) = split_windows_command_line(trimmed).ok_or_else(|| {
         "Perintah uninstall ditolak demi keamanan karena mengandung karakter shell tidak valid."
             .to_string()
     })?;
 
-    let lower_exe = exe.to_lowercase();
+    let lower_exe = exe.to_ascii_lowercase();
     let is_msiexec = lower_exe == "msiexec"
         || lower_exe == "msiexec.exe"
         || lower_exe.ends_with("\\msiexec.exe");
@@ -960,11 +1047,9 @@ pub fn launch_uninstaller(uninstall_string: &str) -> Result<String, String> {
         }
     }
 
-    // Spawn executable directly without cmd.exe shell interpretation (prevents command injection)
-    let mut cmd = Command::new(&exe);
-    cmd.args(&args);
-    cmd.spawn()
-        .map_err(|e| format!("Gagal menjalankan uninstaller '{}': {e}", exe))?;
+    // Launch via native ShellExecuteW on COM STA thread (zero cmd.exe, automatically handles UAC manifests!)
+    shell_execute_open_with_args(&exe, params.as_deref())
+        .map_err(|e| format!("Gagal menjalankan uninstaller '{}': {}", exe, e))?;
     Ok("Uninstaller bawaan aplikasi telah dijalankan secara aman.".into())
 }
 
@@ -1039,6 +1124,13 @@ pub fn move_paths_to_trash(paths: Vec<String>) -> Result<CleanResult, String> {
         } else {
             // Fallback per-file so locked items don't block the remaining valid files
             for (p_str, p, sz) in valid_items {
+                // If delete_all already moved this path before failing on another locked item, credit it cleanly
+                if !p.exists() {
+                    freed = freed.saturating_add(sz);
+                    deleted += 1;
+                    local_details.push(format!("Dipindah ke Recycle Bin: {}", p_str));
+                    continue;
+                }
                 match trash::delete(&p) {
                     Ok(_) => {
                         freed = freed.saturating_add(sz);
@@ -1077,9 +1169,25 @@ mod tests {
     fn protected_paths_cannot_be_trashed() {
         assert!(is_protected_system_path(Path::new("C:\\")));
         assert!(is_protected_system_path(Path::new("C:\\Windows")));
+        assert!(is_protected_system_path(Path::new(r"\\?\C:\Windows")));
         assert!(is_protected_system_path(Path::new("C:\\Windows\\System32\\cmd.exe")));
         assert!(is_protected_system_path(Path::new("C:\\Program Files")));
         assert!(!is_protected_system_path(Path::new("C:\\Projects\\demo\\node_modules")));
+    }
+
+    #[test]
+    fn parses_quoted_and_env_uninstall_strings() {
+        let (exe, args) = split_windows_command_line(r#""C:\Program Files\Demo\unins000.exe" /SILENT"#)
+            .expect("quoted path should parse");
+        assert_eq!(exe, r"C:\Program Files\Demo\unins000.exe");
+        assert_eq!(args.as_deref(), Some("/SILENT"));
+
+        let (msi, msi_args) = split_windows_command_line("MsiExec.exe /X{1234-5678}")
+            .expect("msiexec should parse");
+        assert_eq!(msi, "MsiExec.exe");
+        assert_eq!(msi_args.as_deref(), Some("/X{1234-5678}"));
+
+        assert!(split_windows_command_line("cmd.exe & calc.exe").is_none());
     }
 
     #[test]
