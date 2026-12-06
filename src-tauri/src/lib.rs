@@ -308,8 +308,11 @@ async fn get_scheduled_tasks() -> Result<Vec<ScheduledTaskItem>, String> {
 }
 
 #[tauri::command]
-async fn get_privacy_access() -> Result<Vec<PrivacyAccessEntry>, String> {
-    tauri::async_runtime::spawn_blocking(security::list_privacy_access)
+async fn get_privacy_access(
+    state: State<'_, Arc<Mutex<MonitorState>>>,
+) -> Result<Vec<PrivacyAccessEntry>, String> {
+    let st = Arc::clone(state.inner());
+    tauri::async_runtime::spawn_blocking(move || security::list_privacy_access(&st))
         .await
         .map_err(|e| format!("Gagal membaca log privasi: {e}"))
 }

@@ -869,7 +869,7 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
 
       {/* Confirm Kill Port Modal */}
       {confirmPort && (
-        <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="w-full max-w-md rounded-2xl bg-slate-900 border border-slate-700 p-5 shadow-2xl">
             <h3 className="text-base font-bold text-slate-50">
               {en
@@ -918,7 +918,7 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
 
       {/* Confirm Close Whole App Group Modal */}
       {confirmAppGroup && (
-        <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="w-full max-w-md rounded-2xl bg-slate-900 border border-slate-700 p-5 shadow-2xl">
             <h3 className="text-base font-bold text-slate-50">
               Tutup Total {confirmAppGroup.name}?
@@ -949,7 +949,7 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
 
       {/* Confirm Single PID Modal (with smart Multi-Process option) */}
       {confirmPid && (
-        <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="w-full max-w-md rounded-2xl bg-slate-900 border border-slate-700 p-5 shadow-2xl space-y-3">
             <h3 className="text-base font-bold text-slate-50">
               Hentikan {confirmPid.name} (PID {confirmPid.pid})?
