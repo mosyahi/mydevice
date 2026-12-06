@@ -968,11 +968,27 @@ pub fn launch_uninstaller(uninstall_string: &str) -> Result<String, String> {
     Ok("Uninstaller bawaan aplikasi telah dijalankan secara aman.".into())
 }
 
+/// Moves a single path to Windows Recycle Bin on a dedicated fresh OS thread
+/// so `trash`'s STA `CoInitializeEx(COINIT_APARTMENTTHREADED)` never collides with Tokio/sysinfo MTA worker threads.
+pub fn delete_to_recycle_bin_safe(path: &Path) -> Result<(), String> {
+    if is_protected_system_path(path) || is_reparse_point(path) {
+        return Err(format!(
+            "Ditolak demi keamanan (path sistem/symlink): {}",
+            path.to_string_lossy()
+        ));
+    }
+    let owned = path.to_path_buf();
+    std::thread::spawn(move || {
+        trash::delete(&owned).map_err(|e| format!("Gagal memindahkan ke Recycle Bin: {e}"))
+    })
+    .join()
+    .map_err(|_| "Operasi Recycle Bin terhenti secara tak terduga.".to_string())?
+}
+
 pub fn move_paths_to_trash(paths: Vec<String>) -> Result<CleanResult, String> {
-    let mut freed: u64 = 0;
-    let mut deleted: usize = 0;
     let mut skipped: usize = 0;
     let mut details: Vec<String> = Vec::new();
+    let mut valid_items: Vec<(String, PathBuf, u64)> = Vec::new();
 
     for p_str in paths {
         let p = Path::new(&p_str);
@@ -990,18 +1006,60 @@ pub fn move_paths_to_trash(paths: Vec<String>) -> Result<CleanResult, String> {
         } else {
             fs::metadata(p).map(|m| m.len()).unwrap_or(0)
         };
-        match trash::delete(p) {
-            Ok(_) => {
+        let pb = p.to_path_buf();
+        valid_items.push((p_str, pb, sz));
+    }
+
+    if valid_items.is_empty() {
+        return Ok(CleanResult {
+            freed_bytes: 0,
+            deleted_files: 0,
+            skipped_files: skipped,
+            details,
+        });
+    }
+
+    // IMPORTANT: Run `trash` on a dedicated fresh OS thread (uninitialized COM apartment)
+    // so `CoInitializeEx(COINIT_APARTMENTTHREADED)` inside `trash` NEVER panics with RPC_E_CHANGED_MODE
+    // when invoked from a Tokio spawn_blocking worker previously initialized as MTA by sysinfo/WMI.
+    let (freed, deleted, thread_skipped, thread_details) = std::thread::spawn(move || {
+        let mut freed: u64 = 0;
+        let mut deleted: usize = 0;
+        let mut local_skipped: usize = 0;
+        let mut local_details: Vec<String> = Vec::new();
+
+        // Try fast single-operation batch trash first
+        let all_paths: Vec<&Path> = valid_items.iter().map(|(_, p, _)| p.as_path()).collect();
+        if trash::delete_all(&all_paths).is_ok() {
+            for (p_str, _, sz) in valid_items {
                 freed = freed.saturating_add(sz);
                 deleted += 1;
-                details.push(format!("Dipindah ke Recycle Bin: {}", p_str));
+                local_details.push(format!("Dipindah ke Recycle Bin: {}", p_str));
             }
-            Err(e) => {
-                skipped += 1;
-                details.push(format!("Gagal menghapus {}: {}", p_str, e));
+        } else {
+            // Fallback per-file so locked items don't block the remaining valid files
+            for (p_str, p, sz) in valid_items {
+                match trash::delete(&p) {
+                    Ok(_) => {
+                        freed = freed.saturating_add(sz);
+                        deleted += 1;
+                        local_details.push(format!("Dipindah ke Recycle Bin: {}", p_str));
+                    }
+                    Err(e) => {
+                        local_skipped += 1;
+                        local_details.push(format!("Gagal menghapus {}: {}", p_str, e));
+                    }
+                }
             }
         }
-    }
+
+        (freed, deleted, local_skipped, local_details)
+    })
+    .join()
+    .map_err(|_| "Gagal menjalankan thread Recycle Bin secara aman.".to_string())?;
+
+    skipped += thread_skipped;
+    details.extend(thread_details);
 
     Ok(CleanResult {
         freed_bytes: freed,
@@ -1032,5 +1090,31 @@ mod tests {
         assert!(is_cloud_only_attributes(0x0040_0020)); // ARCHIVE | RECALL_ON_DATA_ACCESS
         assert!(!is_cloud_only_attributes(0x0000_0020)); // Normal FILE_ATTRIBUTE_ARCHIVE
         assert!(!is_cloud_only_attributes(0x0000_0080)); // Normal FILE_ATTRIBUTE_NORMAL
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn move_paths_to_trash_succeeds_from_com_mta_thread() {
+        // Reproduce exact Tokio + sysinfo COM MTA state that previously crashed `trash` with RPC_E_CHANGED_MODE
+        #[link(name = "ole32")]
+        extern "system" {
+            fn CoInitializeEx(pv_reserved: *mut core::ffi::c_void, dw_co_init: u32) -> i32;
+        }
+        const COINIT_MULTITHREADED: u32 = 0x0;
+        unsafe {
+            let _ = CoInitializeEx(std::ptr::null_mut(), COINIT_MULTITHREADED);
+        }
+
+        let tmp = std::env::temp_dir().join(format!(
+            "mydevice_mta_trash_test_{}.tmp",
+            std::process::id()
+        ));
+        fs::write(&tmp, b"duplicate test payload").expect("should create temp test file");
+        assert!(tmp.exists());
+
+        let res = move_paths_to_trash(vec![tmp.to_string_lossy().to_string()])
+            .expect("move_paths_to_trash must not crash on COM MTA thread");
+        assert_eq!(res.deleted_files, 1);
+        assert!(!tmp.exists(), "temp file should have moved to Recycle Bin");
     }
 }

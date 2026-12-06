@@ -569,7 +569,7 @@ pub fn remove_startup_item(id: &str) -> Result<String, String> {
         if !p.exists() {
             return Err("File startup tidak ditemukan.".into());
         }
-        trash::delete(p).map_err(|e| format!("Gagal memindahkan shortcut startup ke Recycle Bin: {e}"))?;
+        crate::storage::delete_to_recycle_bin_safe(p)?;
         return Ok(format!("Startup shortcut '{}' dipindahkan ke Recycle Bin.", file_path));
     }
 

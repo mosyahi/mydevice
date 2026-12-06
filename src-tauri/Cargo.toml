@@ -1,6 +1,6 @@
 [package]
 name = "mydevice"
-version = "2.7.0"
+version = "2.7.1"
 description = "MyDevice — Lightweight Open-Source Windows System Monitor, Cleaner & Security Suite"
 authors = ["Mosyahi"]
 edition = "2021"
@@ -43,4 +43,3 @@ opt-level = "s"
 lto = true
 codegen-units = 1
 strip = true
-panic = "abort"
