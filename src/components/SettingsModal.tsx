@@ -23,6 +23,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onClose,
   onToast,
 }) => {
+  const en = settings.language === "en";
   return (
     <div
       onClick={onClose}
@@ -33,7 +34,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         className="w-full max-w-lg rounded-xl bg-slate-900 border border-slate-800 p-5 shadow-2xl space-y-4 max-h-[88vh] overflow-y-auto"
       >
         <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-          <h3 className="text-sm font-bold text-slate-50">Pengaturan Aplikasi</h3>
+          <h3 className="text-sm font-bold text-slate-50">
+            {en ? "Application Settings" : "Pengaturan Aplikasi"}
+          </h3>
           <button
             onClick={onClose}
             className="p-1.5 rounded-lg hover:bg-slate-800 text-slate-400 cursor-pointer"
@@ -46,7 +49,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         <div className="space-y-2.5">
           <div className="flex items-center justify-between">
             <span className="flex items-center gap-2 text-xs font-semibold text-slate-200">
-              <Palette className="w-4 h-4 text-cyan-400" /> Tampilan &amp; Warna Aksen
+              <Palette className="w-4 h-4 text-cyan-400" />{" "}
+              {en ? "Appearance & Accent Color" : "Tampilan & Warna Aksen"}
             </span>
             <div className="flex items-center gap-1.5">
               <button
@@ -92,13 +96,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         {/* Polling Interval */}
         <div className="space-y-2">
           <div className="flex items-center gap-2 text-xs font-semibold text-slate-200">
-            <Gauge className="w-4 h-4 text-cyan-400" /> Interval Pembaruan Sensor
+            <Gauge className="w-4 h-4 text-cyan-400" />{" "}
+            {en ? "Sensor Refresh Interval" : "Interval Pembaruan Sensor"}
           </div>
           <div className="grid grid-cols-3 gap-2">
             {[
-              { ms: 1000, label: "Cepat (1s)" },
+              { ms: 1000, label: en ? "Fast (1s)" : "Cepat (1s)" },
               { ms: 1500, label: "Normal (1.5s)" },
-              { ms: 3000, label: "Hemat (3s)" },
+              { ms: 3000, label: en ? "Eco (3s)" : "Hemat (3s)" },
             ].map((opt) => (
               <button
                 key={opt.ms}
@@ -124,7 +129,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 Live Security &amp; Privacy Watchdog
               </div>
               <div className="text-[11px] text-slate-400">
-                Beri notifikasi otomatis jika ada aplikasi baru mengakses Kamera/Mikrofon atau menambah item Startup.
+                {en
+                  ? "Send instant notifications when a new app activates Camera/Microphone or adds a Startup entry."
+                  : "Beri notifikasi otomatis jika ada aplikasi baru mengakses Kamera/Mikrofon atau menambah item Startup."}
               </div>
             </div>
           </div>
@@ -140,7 +147,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         <div className="space-y-2.5">
           <div className="flex items-center justify-between">
             <span className="flex items-center gap-2 text-xs font-semibold text-slate-200">
-              <Bell className="w-4 h-4 text-cyan-400" /> Smart Alerts (Notifikasi Windows)
+              <Bell className="w-4 h-4 text-cyan-400" />{" "}
+              {en ? "Smart Alerts (Windows Notifications)" : "Smart Alerts (Notifikasi Windows)"}
             </span>
             <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
               <input
@@ -149,7 +157,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 onChange={(e) => onChange({ ...settings, alertsEnabled: e.target.checked })}
                 className="accent-blue-500"
               />
-              Aktif
+              {en ? "Enabled" : "Aktif"}
             </label>
           </div>
           <div className="grid grid-cols-3 gap-2 text-xs">
@@ -196,13 +204,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           <button
             onClick={() =>
               api
-                .sendNotification("MyDevice", "Notifikasi Smart Alerts berjalan normal.")
-                .then(() => onToast("success", "Tes notifikasi Windows dikirim."))
+                .sendNotification(
+                  "MyDevice",
+                  en
+                    ? "Smart Alerts desktop notifications are working normally."
+                    : "Notifikasi Smart Alerts berjalan normal."
+                )
+                .then(() =>
+                  onToast(
+                    "success",
+                    en ? "Test Windows notification sent." : "Tes notifikasi Windows dikirim."
+                  )
+                )
                 .catch((e) => onToast("error", String(e)))
             }
             className="text-[11px] font-medium text-cyan-400 hover:underline cursor-pointer"
           >
-            Kirim Tes Notifikasi Desktop &rarr;
+            {en ? "Send Test Desktop Notification →" : "Kirim Tes Notifikasi Desktop →"}
           </button>
         </div>
 

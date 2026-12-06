@@ -14,8 +14,9 @@ import {
   Sun,
   Shield,
   CornerDownLeft,
+  MemoryStick,
 } from "lucide-react";
-import type { NavTab } from "../types";
+import type { AppLanguage, NavTab } from "../types";
 
 export interface PaletteCommand {
   id: string;
@@ -27,9 +28,11 @@ export interface PaletteCommand {
 }
 
 interface CommandPaletteProps {
+  language: AppLanguage;
   onClose: () => void;
   onNavigate: (tab: NavTab) => void;
   onQuickAction: (action: string) => void;
+  onTrimRam: () => void;
   onExportReport: () => void;
   onToggleFocus: () => void;
   onToggleWidget: () => void;
@@ -37,34 +40,38 @@ interface CommandPaletteProps {
 }
 
 export const CommandPalette: React.FC<CommandPaletteProps> = ({
+  language,
   onClose,
   onNavigate,
   onQuickAction,
+  onTrimRam,
   onExportReport,
   onToggleFocus,
   onToggleWidget,
   onToggleLightMode,
 }) => {
+  const en = language === "en";
   const [query, setQuery] = useState("");
   const [selectedIdx, setSelectedIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
 
   const commands = useMemo<PaletteCommand[]>(
     () => [
-      { id: "nav_dash", label: "Buka System Overview (Dashboard)", category: "Navigasi", keywords: "home dashboard overview cpu ram", icon: Activity, run: () => onNavigate("dashboard") },
-      { id: "nav_proc", label: "Buka Process Manager", category: "Navigasi", keywords: "task manager kill brave chrome ram", icon: Cpu, run: () => onNavigate("processes") },
-      { id: "nav_stor", label: "Buka Storage, Treemap & Cleaner", category: "Navigasi", keywords: "disk cleaner treemap duplicate node_modules apps", icon: HardDrive, run: () => onNavigate("storage") },
-      { id: "nav_sec", label: "Buka Security Center, Firewall & LAN", category: "Navigasi", keywords: "security defender firewall port wifi lan privacy", icon: ShieldCheck, run: () => onNavigate("security") },
-      { id: "nav_tools", label: "Buka System Tools, SSD & Privacy Tweaker", category: "Navigasi", keywords: "ssd smart battery power plan privacy telemetry", icon: Wrench, run: () => onNavigate("tools") },
-      { id: "nav_help", label: "Buka Bantuan, Panduan & Tutorial", category: "Navigasi", keywords: "help tutorial faq guide shortcut github", icon: HelpCircle, run: () => onNavigate("help") },
-      { id: "act_focus", label: "Toggle Focus / Gaming Mode", category: "Aksi Cepat", keywords: "focus gaming high performance hud", icon: Flame, run: onToggleFocus },
-      { id: "act_widget", label: "Toggle Mini Floating HUD Widget", category: "Aksi Cepat", keywords: "widget hud overlay floating", icon: PictureInPicture2, run: onToggleWidget },
-      { id: "act_dns", label: "Flush DNS Cache Windows", category: "Aksi Cepat", keywords: "dns flush internet jaringan", icon: Globe, run: () => onQuickAction("flush_dns") },
-      { id: "act_def", label: "Jalankan Windows Defender Quick Scan", category: "Aksi Cepat", keywords: "defender antivirus scan virus", icon: Shield, run: () => onQuickAction("defender_quick_scan") },
-      { id: "act_rep", label: "Export Device Health Report (HTML)", category: "Aksi Cepat", keywords: "export report html laporan kesehatan", icon: FileDown, run: onExportReport },
-      { id: "act_theme", label: "Ganti Dark Mode / Light Mode", category: "Tampilan", keywords: "theme dark light mode warna", icon: Sun, run: onToggleLightMode },
+      { id: "nav_dash", label: en ? "Open System Overview (Dashboard)" : "Buka System Overview (Dashboard)", category: en ? "Navigation" : "Navigasi", keywords: "home dashboard overview cpu ram", icon: Activity, run: () => onNavigate("dashboard") },
+      { id: "nav_proc", label: en ? "Open Process Manager & Dev Port Killer" : "Buka Process Manager & Dev Port Killer", category: en ? "Navigation" : "Navigasi", keywords: "task manager kill port 3000 5173 brave chrome ram", icon: Cpu, run: () => onNavigate("processes") },
+      { id: "nav_stor", label: en ? "Open Storage, Treemap & Cleaner" : "Buka Storage, Treemap & Cleaner", category: en ? "Navigation" : "Navigasi", keywords: "disk cleaner treemap duplicate node_modules apps", icon: HardDrive, run: () => onNavigate("storage") },
+      { id: "nav_sec", label: en ? "Open Security Center, Firewall & LAN" : "Buka Security Center, Firewall & LAN", category: en ? "Navigation" : "Navigasi", keywords: "security defender firewall port wifi lan privacy", icon: ShieldCheck, run: () => onNavigate("security") },
+      { id: "nav_tools", label: en ? "Open System Tools, SSD & Privacy Tweaker" : "Buka System Tools, SSD & Privacy Tweaker", category: en ? "Navigation" : "Navigasi", keywords: "ssd smart battery power plan privacy telemetry", icon: Wrench, run: () => onNavigate("tools") },
+      { id: "nav_help", label: en ? "Open Help, Guide & Tutorial" : "Buka Bantuan, Panduan & Tutorial", category: en ? "Navigation" : "Navigasi", keywords: "help tutorial faq guide shortcut github", icon: HelpCircle, run: () => onNavigate("help") },
+      { id: "act_ram", label: en ? "Safe RAM Trim (Free Idle Working Sets)" : "Trim RAM Aman (Bebaskan Memori Mengendap)", category: en ? "Quick Action" : "Aksi Cepat", keywords: "ram trim memory free clean boost working set", icon: MemoryStick, run: onTrimRam },
+      { id: "act_focus", label: en ? "Toggle Focus / Gaming Mode" : "Toggle Focus / Gaming Mode", category: en ? "Quick Action" : "Aksi Cepat", keywords: "focus gaming high performance hud", icon: Flame, run: onToggleFocus },
+      { id: "act_widget", label: en ? "Toggle Mini Floating HUD Widget" : "Toggle Mini Floating HUD Widget", category: en ? "Quick Action" : "Aksi Cepat", keywords: "widget hud overlay floating", icon: PictureInPicture2, run: onToggleWidget },
+      { id: "act_dns", label: en ? "Flush Windows DNS Cache" : "Flush DNS Cache Windows", category: en ? "Quick Action" : "Aksi Cepat", keywords: "dns flush internet jaringan network", icon: Globe, run: () => onQuickAction("flush_dns") },
+      { id: "act_def", label: en ? "Run Windows Defender Quick Scan" : "Jalankan Windows Defender Quick Scan", category: en ? "Quick Action" : "Aksi Cepat", keywords: "defender antivirus scan virus", icon: Shield, run: () => onQuickAction("defender_quick_scan") },
+      { id: "act_rep", label: en ? "Export Device Health Report (HTML)" : "Export Device Health Report (HTML)", category: en ? "Quick Action" : "Aksi Cepat", keywords: "export report html laporan kesehatan", icon: FileDown, run: onExportReport },
+      { id: "act_theme", label: en ? "Switch Dark Mode / Light Mode" : "Ganti Dark Mode / Light Mode", category: en ? "Appearance" : "Tampilan", keywords: "theme dark light mode warna", icon: Sun, run: onToggleLightMode },
     ],
-    [onNavigate, onQuickAction, onExportReport, onToggleFocus, onToggleWidget, onToggleLightMode]
+    [en, onNavigate, onQuickAction, onTrimRam, onExportReport, onToggleFocus, onToggleWidget, onToggleLightMode]
   );
 
   const filtered = useMemo(() => {
@@ -122,7 +129,11 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Ketik perintah, fitur, atau halaman (misal: flush, focus, firewall, help)..."
+            placeholder={
+              en
+                ? "Type a command, feature, or page (e.g. trim, port, flush, focus, help)..."
+                : "Ketik perintah, fitur, atau halaman (misal: trim, port, flush, focus, help)..."
+            }
             className="flex-1 bg-transparent text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none"
           />
           <kbd className="px-1.5 py-0.5 rounded bg-slate-800 text-[10px] font-mono text-slate-400">
@@ -164,7 +175,9 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           })}
           {filtered.length === 0 && (
             <div className="py-8 text-center text-xs text-slate-500">
-              Tidak ada perintah yang cocok dengan "{query}".
+              {en
+                ? `No commands matching "${query}".`
+                : `Tidak ada perintah yang cocok dengan "${query}".`}
             </div>
           )}
         </div>

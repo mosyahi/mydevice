@@ -342,6 +342,13 @@ export interface UpdateCheckResult {
   message: string;
 }
 
+export interface RamTrimResult {
+  freedBytes: number;
+  trimmedProcesses: number;
+  beforePercent: number;
+  afterPercent: number;
+}
+
 export interface WatchdogEvent {
   id: number;
   time: string;

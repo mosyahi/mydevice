@@ -1,7 +1,10 @@
 use crate::models::{
-    BatteryQuickInfo, DiskEntry, GpuMetric, ProcessEntry, SystemSnapshot, TempReading,
+    BatteryQuickInfo, DiskEntry, GpuMetric, ProcessEntry, RamTrimResult, SystemSnapshot,
+    TempReading,
 };
-use crate::win_telemetry::{get_battery_native, get_gpu_adapter_static, PdhTelemetry};
+use crate::win_telemetry::{
+    get_battery_native, get_gpu_adapter_static, trim_working_sets, PdhTelemetry,
+};
 use chrono::Utc;
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -690,4 +693,41 @@ pub fn kill_all_processes_by_name(state: &Mutex<MonitorState>, name: &str) -> Re
             stderr
         })
     }
+}
+
+/// Safely trims working sets of accessible user processes using native Win32 K32EmptyWorkingSet.
+pub fn trim_ram_safe(state: &Mutex<MonitorState>) -> Result<RamTrimResult, String> {
+    let (before_used, total, pids) = {
+        let mut guard = state
+            .lock()
+            .map_err(|_| "Gagal mengunci state monitor".to_string())?;
+        guard.ensure_initialized();
+        guard.sys.refresh_memory();
+        let total = guard.sys.total_memory().max(1);
+        let used = guard.sys.used_memory();
+        let pids: Vec<u32> = guard.sys.processes().keys().map(|p| p.as_u32()).collect();
+        (used, total, pids)
+    };
+
+    let trimmed_processes = trim_working_sets(&pids);
+    std::thread::sleep(std::time::Duration::from_millis(120));
+
+    let after_used = {
+        let mut guard = state
+            .lock()
+            .map_err(|_| "Gagal mengunci state monitor".to_string())?;
+        guard.sys.refresh_memory();
+        guard.sys.used_memory()
+    };
+
+    let before_percent = (before_used as f64 / total as f64 * 100.0) as f32;
+    let after_percent = (after_used as f64 / total as f64 * 100.0) as f32;
+    let freed_bytes = before_used.saturating_sub(after_used);
+
+    Ok(RamTrimResult {
+        freed_bytes,
+        trimmed_processes,
+        before_percent,
+        after_percent,
+    })
 }

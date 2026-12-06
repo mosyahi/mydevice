@@ -215,7 +215,7 @@ export const HelpPage: React.FC<HelpPageProps> = ({ language, onToast }) => {
         <div className="flex items-center gap-3">
           <img src="/logo.png" alt="MyDevice" className="w-8 h-8 object-contain" />
           <div>
-            <div className="font-bold text-slate-100">MyDevice v2.5.0 — Open Source (MIT License)</div>
+            <div className="font-bold text-slate-100">MyDevice v2.5.1 — Open Source (MIT License)</div>
             <div className="text-[11px] text-slate-400">
               Built with Rust &amp; Tauri v2 by Mosyahi &middot; 100% local, zero telemetry
             </div>

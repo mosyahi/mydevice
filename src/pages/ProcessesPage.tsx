@@ -10,17 +10,42 @@ import {
   Layers,
   List,
   Power,
+  Radio,
 } from "lucide-react";
 import { api } from "../api";
-import type { ProcessEntry } from "../types";
+import type { AppLanguage, NetworkConnection, ProcessEntry } from "../types";
 import { formatBytes } from "../utils/format";
 
 interface ProcessesPageProps {
   isVisible?: boolean;
+  language?: AppLanguage;
   onToast: (type: "success" | "error" | "info", text: string) => void;
 }
 
 type SortField = "memoryBytes" | "cpuUsage" | "name" | "pid";
+type ViewMode = "grouped" | "pid" | "ports";
+
+const parsePort = (p: string | number): number => {
+  const n = Number(p);
+  return Number.isFinite(n) ? n : 0;
+};
+
+const DEV_PORTS = new Set([
+  80, 443, 1420, 3000, 3001, 3002, 3306, 4000, 4200, 5000, 5173, 5174, 5432, 5500, 6379, 8000,
+  8001, 8080, 8081, 8888, 9000, 27017,
+]);
+
+const PROTECTED_PROCS = new Set([
+  "system",
+  "system idle",
+  "registry",
+  "smss.exe",
+  "csrss.exe",
+  "wininit.exe",
+  "services.exe",
+  "lsass.exe",
+  "svchost.exe",
+]);
 
 interface ProcessGroup {
   key: string;
@@ -35,19 +60,27 @@ interface ProcessGroup {
 
 export const ProcessesPage: React.FC<ProcessesPageProps> = ({
   isVisible = true,
+  language = "id",
   onToast,
 }) => {
+  const en = language === "en";
   const [processes, setProcesses] = useState<ProcessEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [sortBy, setSortBy] = useState<SortField>("memoryBytes");
   const [sortDesc, setSortDesc] = useState(true);
   const [autoRefresh, setAutoRefresh] = useState(true);
-  const [groupedMode, setGroupedMode] = useState(true);
+  const [viewMode, setViewMode] = useState<ViewMode>("grouped");
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
+  const [ports, setPorts] = useState<NetworkConnection[]>([]);
+  const [loadingPorts, setLoadingPorts] = useState(false);
+  const [devPortsOnly, setDevPortsOnly] = useState(false);
+  const [confirmPort, setConfirmPort] = useState<NetworkConnection | null>(null);
 
   const [confirmPid, setConfirmPid] = useState<ProcessEntry | null>(null);
   const [confirmAppGroup, setConfirmAppGroup] = useState<ProcessGroup | null>(null);
+
+  const groupedMode = viewMode === "grouped";
 
   const loadProcesses = async () => {
     try {
@@ -60,13 +93,76 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
     }
   };
 
+  const loadPorts = async () => {
+    setLoadingPorts(true);
+    try {
+      const conns = await api.getNetworkConnections();
+      const listening = conns.filter(
+        (c) =>
+          (c.state === "LISTENING" || c.state === "LISTEN/OPEN") &&
+          parsePort(c.localPort) > 0
+      );
+      const dedup = new Map<string, NetworkConnection>();
+      for (const c of listening) {
+        const key = `${c.protocol}:${c.localPort}:${c.pid}`;
+        if (!dedup.has(key)) dedup.set(key, c);
+      }
+      setPorts(Array.from(dedup.values()));
+    } catch (e) {
+      onToast("error", String(e));
+    } finally {
+      setLoadingPorts(false);
+    }
+  };
+
   useEffect(() => {
     if (!isVisible) return;
+    if (viewMode === "ports") {
+      loadPorts();
+      if (!autoRefresh) return;
+      const timer = setInterval(loadPorts, 4000);
+      return () => clearInterval(timer);
+    }
     loadProcesses();
     if (!autoRefresh) return;
     const timer = setInterval(loadProcesses, 3000);
     return () => clearInterval(timer);
-  }, [autoRefresh, isVisible]);
+  }, [autoRefresh, isVisible, viewMode]);
+
+  const filteredPorts = useMemo(() => {
+    const q = search.trim().toLowerCase().replace(/^:/, "");
+    const list = ports.filter((p) => {
+      const pNum = parsePort(p.localPort);
+      if (devPortsOnly && !DEV_PORTS.has(pNum)) return false;
+      if (!q) return true;
+      return (
+        String(p.localPort).includes(q) ||
+        p.processName.toLowerCase().includes(q) ||
+        String(p.pid).includes(q) ||
+        p.localAddress.toLowerCase().includes(q) ||
+        p.protocol.toLowerCase().includes(q)
+      );
+    });
+    return [...list].sort((a, b) => {
+      const aPort = parsePort(a.localPort);
+      const bPort = parsePort(b.localPort);
+      const aDev = DEV_PORTS.has(aPort) ? 0 : 1;
+      const bDev = DEV_PORTS.has(bPort) ? 0 : 1;
+      if (aDev !== bDev) return aDev - bDev;
+      return aPort - bPort;
+    });
+  }, [ports, search, devPortsOnly]);
+
+  const handleKillPort = async (conn: NetworkConnection) => {
+    try {
+      const msg = await api.killProcess(conn.pid, true);
+      onToast("success", en ? `Freed port :${conn.localPort} (${conn.processName})` : `Port :${conn.localPort} dibebaskan (${msg})`);
+      setConfirmPort(null);
+      setTimeout(loadPorts, 350);
+    } catch (e) {
+      onToast("error", String(e));
+    }
+  };
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -163,36 +259,69 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
     <div className="space-y-4 h-full flex flex-col">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-xl font-bold text-slate-50 tracking-tight">Process Manager</h2>
+          <h2 className="text-xl font-bold text-slate-50 tracking-tight">
+            {viewMode === "ports"
+              ? en
+                ? "Listening Ports & Dev Port Killer"
+                : "Port Aktif & Dev Port Killer"
+              : "Process Manager"}
+          </h2>
           <p className="text-xs text-slate-400 mt-0.5">
-            {groups.length} grup aplikasi ({processes.length} total proses) &middot; Mode grup
-            menutup aplikasi multi-proses seperti Brave/Chrome secara tuntas
+            {viewMode === "ports"
+              ? en
+                ? `${filteredPorts.length} active listening ports · Find stuck dev servers (3000, 5173, 8080) and free them in 1 click`
+                : `${filteredPorts.length} port aktif · Temukan server lokal yang nyangkut (3000, 5173, 8080) dan hentikan dalam 1 klik`
+              : en
+              ? `${groups.length} app groups (${processes.length} total processes) · Grouped mode closes multi-process browsers cleanly`
+              : `${groups.length} grup aplikasi (${processes.length} total proses) · Mode grup menutup aplikasi multi-proses seperti Brave/Chrome secara tuntas`}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <div className="inline-flex rounded-xl bg-slate-900 border border-slate-800 p-0.5">
             <button
-              onClick={() => setGroupedMode(true)}
+              onClick={() => setViewMode("grouped")}
               className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
-                groupedMode
+                viewMode === "grouped"
                   ? "bg-cyan-500/20 text-cyan-300"
                   : "text-slate-400 hover:text-slate-200"
               }`}
             >
-              <Layers className="w-3.5 h-3.5" /> Grup Aplikasi
+              <Layers className="w-3.5 h-3.5" /> {en ? "Grouped Apps" : "Grup Aplikasi"}
             </button>
             <button
-              onClick={() => setGroupedMode(false)}
+              onClick={() => setViewMode("pid")}
               className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
-                !groupedMode
+                viewMode === "pid"
                   ? "bg-cyan-500/20 text-cyan-300"
                   : "text-slate-400 hover:text-slate-200"
               }`}
             >
-              <List className="w-3.5 h-3.5" /> Semua PID
+              <List className="w-3.5 h-3.5" /> {en ? "All PIDs" : "Semua PID"}
+            </button>
+            <button
+              onClick={() => setViewMode("ports")}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                viewMode === "ports"
+                  ? "bg-cyan-500/20 text-cyan-300"
+                  : "text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              <Radio className="w-3.5 h-3.5" /> {en ? "Ports (Dev)" : "Port (Dev)"}
             </button>
           </div>
+
+          {viewMode === "ports" && (
+            <label className="flex items-center gap-2 text-xs text-slate-300 bg-slate-900 border border-slate-800 px-3 py-2 rounded-xl cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={devPortsOnly}
+                onChange={(e) => setDevPortsOnly(e.target.checked)}
+                className="accent-cyan-500"
+              />
+              {en ? "Dev Ports Only" : "Khusus Port Dev"}
+            </label>
+          )}
 
           <label className="flex items-center gap-2 text-xs text-slate-300 bg-slate-900 border border-slate-800 px-3 py-2 rounded-xl cursor-pointer select-none">
             <input
@@ -201,10 +330,10 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
               onChange={(e) => setAutoRefresh(e.target.checked)}
               className="accent-cyan-500"
             />
-            Auto (3s)
+            {viewMode === "ports" ? "Auto (4s)" : "Auto (3s)"}
           </label>
           <button
-            onClick={loadProcesses}
+            onClick={viewMode === "ports" ? loadPorts : loadProcesses}
             className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-medium text-slate-200 transition cursor-pointer"
           >
             <RefreshCw className="w-3.5 h-3.5" />
@@ -220,7 +349,15 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
           type="text"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          placeholder="Cari nama aplikasi (misal brave, chrome, code), PID, atau path..."
+          placeholder={
+            viewMode === "ports"
+              ? en
+                ? "Search port (e.g. 3000, 5173, 8080), process name (node, python), or PID..."
+                : "Cari nomor port (misal 3000, 5173, 8080), nama proses (node, python), atau PID..."
+              : en
+              ? "Search app name (e.g. brave, chrome, code), PID, or executable path..."
+              : "Cari nama aplikasi (misal brave, chrome, code), PID, atau path..."
+          }
           className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-slate-900 border border-slate-800 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-500/60"
         />
       </div>
@@ -228,6 +365,87 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
       {/* Table */}
       <div className="flex-1 min-h-0 rounded-2xl bg-slate-900/75 border border-slate-800/80 overflow-hidden flex flex-col">
         <div className="overflow-auto flex-1">
+          {viewMode === "ports" ? (
+            <table className="w-full text-left border-collapse text-xs">
+              <thead className="sticky top-0 bg-slate-950/95 backdrop-blur border-b border-slate-800 text-slate-400 uppercase tracking-wider text-[11px]">
+                <tr>
+                  <th className="py-3 px-4">Port</th>
+                  <th className="py-3 px-3">{en ? "Protocol" : "Protokol"}</th>
+                  <th className="py-3 px-3">{en ? "Process" : "Proses"}</th>
+                  <th className="py-3 px-3">PID</th>
+                  <th className="py-3 px-3">{en ? "Bind Address" : "Alamat Lokal"}</th>
+                  <th className="py-3 px-4 text-right">{en ? "Action" : "Aksi"}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800/60">
+                {loadingPorts && ports.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="py-10 text-center text-slate-500">
+                      {en ? "Scanning active ports..." : "Memindai port aktif..."}
+                    </td>
+                  </tr>
+                ) : filteredPorts.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="py-10 text-center text-slate-500">
+                      {en ? "No matching listening ports found." : "Tidak ada port aktif yang cocok."}
+                    </td>
+                  </tr>
+                ) : (
+                  filteredPorts.map((conn) => {
+                    const isDev = DEV_PORTS.has(parsePort(conn.localPort));
+                    const isProtected =
+                      conn.pid <= 4 || PROTECTED_PROCS.has(conn.processName.toLowerCase());
+                    return (
+                      <tr
+                        key={`${conn.protocol}-${conn.localPort}-${conn.pid}`}
+                        className="hover:bg-slate-800/40 transition"
+                      >
+                        <td className="py-2.5 px-4 font-mono font-bold text-slate-100">
+                          :{conn.localPort}
+                          {isDev && (
+                            <span className="ml-2 px-1.5 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/30 text-[10px] font-sans font-semibold text-cyan-400">
+                              DEV
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-3 font-mono text-slate-400">{conn.protocol}</td>
+                        <td className="py-2.5 px-3 font-semibold text-slate-200">
+                          {conn.processName}
+                        </td>
+                        <td className="py-2.5 px-3 font-mono text-slate-400">{conn.pid}</td>
+                        <td className="py-2.5 px-3 font-mono text-slate-400">
+                          {conn.localAddress}:{conn.localPort}
+                        </td>
+                        <td className="py-2.5 px-4 text-right">
+                          <button
+                            disabled={isProtected}
+                            onClick={() => setConfirmPort(conn)}
+                            title={
+                              isProtected
+                                ? en
+                                  ? "Protected Windows system process"
+                                  : "Proses sistem Windows yang dilindungi"
+                                : en
+                                ? `Kill PID ${conn.pid} to free port :${conn.localPort}`
+                                : `Hentikan PID ${conn.pid} untuk membebaskan port :${conn.localPort}`
+                            }
+                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold transition ${
+                              isProtected
+                                ? "bg-slate-800/60 text-slate-600 cursor-not-allowed"
+                                : "bg-rose-500/15 hover:bg-rose-600 text-rose-400 hover:text-white border border-rose-500/30 cursor-pointer"
+                            }`}
+                          >
+                            <XCircle className="w-3.5 h-3.5" />
+                            {en ? "Kill Port" : "Bebaskan Port"}
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          ) : (
           <table className="w-full text-left border-collapse text-xs">
             <thead className="sticky top-0 bg-slate-950/95 backdrop-blur border-b border-slate-800 text-slate-400 uppercase tracking-wider text-[11px]">
               <tr>
@@ -236,7 +454,14 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
                     onClick={() => toggleSort("name")}
                     className="flex items-center gap-1 hover:text-slate-100 cursor-pointer"
                   >
-                    {groupedMode ? "Aplikasi" : "Nama Proses"} <ArrowUpDown className="w-3 h-3" />
+                    {groupedMode
+                      ? en
+                        ? "Application"
+                        : "Aplikasi"
+                      : en
+                      ? "Process Name"
+                      : "Nama Proses"}{" "}
+                    <ArrowUpDown className="w-3 h-3" />
                   </button>
                 </th>
                 <th className="py-3 px-3">
@@ -244,7 +469,8 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
                     onClick={() => toggleSort("pid")}
                     className="flex items-center gap-1 hover:text-slate-100 cursor-pointer"
                   >
-                    {groupedMode ? "Jumlah" : "PID"} <ArrowUpDown className="w-3 h-3" />
+                    {groupedMode ? (en ? "Count" : "Jumlah") : "PID"}{" "}
+                    <ArrowUpDown className="w-3 h-3" />
                   </button>
                 </th>
                 <th className="py-3 px-3 text-right">
@@ -264,14 +490,14 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
                   </button>
                 </th>
                 <th className="py-3 px-3 text-right">Total Disk R/W</th>
-                <th className="py-3 px-4 text-right">Aksi</th>
+                <th className="py-3 px-4 text-right">{en ? "Action" : "Aksi"}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/60">
               {loading ? (
                 <tr>
                   <td colSpan={6} className="py-10 text-center text-slate-500">
-                    Memuat daftar proses...
+                    {en ? "Loading process list..." : "Memuat daftar proses..."}
                   </td>
                 </tr>
               ) : groupedMode ? (
@@ -475,8 +701,58 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
               )}
             </tbody>
           </table>
+          )}
         </div>
       </div>
+
+      {/* Confirm Kill Port Modal */}
+      {confirmPort && (
+        <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-2xl bg-slate-900 border border-slate-700 p-5 shadow-2xl">
+            <h3 className="text-base font-bold text-slate-50">
+              {en
+                ? `Free Port :${confirmPort.localPort}?`
+                : `Bebaskan Port :${confirmPort.localPort}?`}
+            </h3>
+            <p className="text-xs text-slate-400 mt-2 leading-relaxed">
+              {en ? (
+                <>
+                  Process <strong className="text-slate-100">{confirmPort.processName}</strong> (PID{" "}
+                  <strong className="text-cyan-300">{confirmPort.pid}</strong>) is currently
+                  listening on{" "}
+                  <strong className="text-slate-100">
+                    {confirmPort.protocol} :{confirmPort.localPort}
+                  </strong>
+                  . Stopping this process will immediately free the port.
+                </>
+              ) : (
+                <>
+                  Proses <strong className="text-slate-100">{confirmPort.processName}</strong> (PID{" "}
+                  <strong className="text-cyan-300">{confirmPort.pid}</strong>) sedang menggunakan{" "}
+                  <strong className="text-slate-100">
+                    {confirmPort.protocol} :{confirmPort.localPort}
+                  </strong>
+                  . Menghentikan proses ini akan langsung membebaskan port tersebut.
+                </>
+              )}
+            </p>
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                onClick={() => setConfirmPort(null)}
+                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 cursor-pointer"
+              >
+                {en ? "Cancel" : "Batal"}
+              </button>
+              <button
+                onClick={() => handleKillPort(confirmPort)}
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-xs font-semibold text-white cursor-pointer"
+              >
+                {en ? `Kill PID ${confirmPort.pid}` : `Hentikan PID ${confirmPort.pid}`}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Confirm Close Whole App Group Modal */}
       {confirmAppGroup && (

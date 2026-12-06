@@ -54,6 +54,7 @@ interface DashboardPageProps {
   netUpHistory: number[];
   onNavigate: (tab: NavTab) => void;
   onToggleFocusMode: () => void;
+  onTrimRam: () => void;
   onToast: (type: "success" | "error" | "info", text: string) => void;
 }
 
@@ -84,8 +85,10 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   netUpHistory,
   onNavigate,
   onToggleFocusMode,
+  onTrimRam,
   onToast,
 }) => {
+  const en = language === "en";
   const [topMetric, setTopMetric] = useState<"ram" | "cpu">("ram");
   const [powerPlans, setPowerPlans] = useState<PowerPlanInfo[]>(
     () => dashboardSecondaryCache?.powerPlans ?? []
@@ -199,7 +202,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   if (!snapshot) {
     return (
       <div className="h-full flex items-center justify-center text-slate-400 text-sm">
-        Menginisialisasi sensor sistem...
+        {en ? "Initializing hardware sensors..." : "Menginisialisasi sensor sistem..."}
       </div>
     );
   }
@@ -213,19 +216,25 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   if (snapshot.memoryPercent >= 85 && sortedTopApps[0]) {
     insights.push({
       tone: "warn",
-      text: `RAM tinggi (${snapshot.memoryPercent.toFixed(0)}%) — ${sortedTopApps[0].name} memakai ${formatBytes(sortedTopApps[0].memoryBytes)}`,
+      text: en
+        ? `High RAM (${snapshot.memoryPercent.toFixed(0)}%) — ${sortedTopApps[0].name} using ${formatBytes(sortedTopApps[0].memoryBytes)}`
+        : `RAM tinggi (${snapshot.memoryPercent.toFixed(0)}%) — ${sortedTopApps[0].name} memakai ${formatBytes(sortedTopApps[0].memoryBytes)}`,
     });
   }
   if (cDrive && cDrive.usedPercent >= 85) {
     insights.push({
       tone: "warn",
-      text: `Drive C: terisi ${cDrive.usedPercent.toFixed(0)}% (kosong ${formatBytes(cDrive.availableSpace)})`,
+      text: en
+        ? `Drive C: ${cDrive.usedPercent.toFixed(0)}% full (${formatBytes(cDrive.availableSpace)} free)`
+        : `Drive C: terisi ${cDrive.usedPercent.toFixed(0)}% (kosong ${formatBytes(cDrive.availableSpace)})`,
     });
   }
   if (activePrivacy.length > 0) {
     insights.push({
       tone: "warn",
-      text: `${activePrivacy[0].device} sedang dipakai oleh ${activePrivacy[0].appName}`,
+      text: en
+        ? `${activePrivacy[0].device} is currently used by ${activePrivacy[0].appName}`
+        : `${activePrivacy[0].device} sedang dipakai oleh ${activePrivacy[0].appName}`,
     });
   }
   const primaryInsight =
@@ -261,7 +270,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-xs text-slate-300 transition cursor-pointer"
           >
             <Layers className="w-3.5 h-3.5 text-slate-400" />
-            <span className="tabular-nums">{snapshot.processCount} proses</span>
+            <span className="tabular-nums">
+              {snapshot.processCount} {en ? "processes" : "proses"}
+            </span>
           </button>
           {snapshot.battery && (
             <button
@@ -303,6 +314,18 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
         <div className="flex flex-wrap items-center gap-1.5">
           <button
+            onClick={onTrimRam}
+            title={
+              en
+                ? "Safely trim idle RAM working sets via Win32 API"
+                : "Bebaskan memori RAM mengendap secara aman lewat Win32 API"
+            }
+            className="flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-950 hover:bg-slate-800 border border-slate-800 text-[11px] font-medium text-slate-200 cursor-pointer"
+          >
+            <MemoryStick className="w-3 h-3 text-emerald-400" />
+            Trim RAM
+          </button>
+          <button
             onClick={handleQuickCleanTemp}
             className="flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-950 hover:bg-slate-800 border border-slate-800 text-[11px] font-medium text-slate-200 cursor-pointer"
           >
@@ -330,7 +353,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             }`}
           >
             <Flame className="w-3 h-3 text-amber-400" />
-            {focusMode ? "Matikan Focus" : "Focus Mode"}
+            {focusMode ? (en ? "Exit Focus" : "Matikan Focus") : "Focus Mode"}
           </button>
           <button
             onClick={() =>
@@ -566,7 +589,11 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             onClick={() => onNavigate("processes")}
             className="mt-3 pt-2.5 border-t border-slate-800 flex items-center justify-between text-[11px] font-medium text-slate-400 hover:text-slate-100 cursor-pointer"
           >
-            <span>Kelola semua {snapshot.processCount} proses</span>
+            <span>
+              {en
+                ? `Manage all ${snapshot.processCount} processes`
+                : `Kelola semua ${snapshot.processCount} proses`}
+            </span>
             <ArrowRight className="w-3.5 h-3.5" />
           </button>
         </div>
@@ -580,7 +607,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 {t(language, "storageHealth")}
               </div>
               <span className="text-[11px] text-slate-500">
-                {snapshot.disks.length} partisi
+                {snapshot.disks.length} {en ? "partitions" : "partisi"}
               </span>
             </div>
 
@@ -617,8 +644,12 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                       />
                     </div>
                     <div className="flex justify-between text-[10px] text-slate-400 mt-1 font-mono">
-                      <span>Terpakai {formatBytes(d.usedSpace)}</span>
-                      <span>Kosong {formatBytes(d.availableSpace)}</span>
+                      <span>
+                        {en ? "Used" : "Terpakai"} {formatBytes(d.usedSpace)}
+                      </span>
+                      <span>
+                        {en ? "Free" : "Kosong"} {formatBytes(d.availableSpace)}
+                      </span>
                     </div>
                   </div>
                 );
@@ -628,16 +659,22 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             {/* Cleanable Junk Estimate */}
             <div className="rounded-lg bg-slate-950 border border-slate-800 p-2.5 flex items-center justify-between gap-2 text-xs">
               <div className="min-w-0">
-                <div className="text-[10px] text-slate-500 uppercase">Estimasi Cache / Temp</div>
+                <div className="text-[10px] text-slate-500 uppercase">
+                  {en ? "Temp / Cache Estimate" : "Estimasi Cache / Temp"}
+                </div>
                 <div className="font-mono font-bold text-cyan-300 mt-0.5">
-                  {cleanableBytes != null ? formatBytes(cleanableBytes) : "Memindai..."}
+                  {cleanableBytes != null
+                    ? formatBytes(cleanableBytes)
+                    : en
+                    ? "Scanning..."
+                    : "Memindai..."}
                 </div>
               </div>
               <button
                 onClick={handleQuickCleanTemp}
                 className="px-2.5 py-1 rounded-md bg-blue-600 hover:bg-blue-500 text-[11px] font-semibold text-white cursor-pointer shrink-0"
               >
-                Bersihkan
+                {en ? "Clean" : "Bersihkan"}
               </button>
             </div>
 
@@ -669,7 +706,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             onClick={() => onNavigate("storage")}
             className="mt-3 pt-2.5 border-t border-slate-800 flex items-center justify-between text-[11px] font-medium text-slate-400 hover:text-slate-100 cursor-pointer"
           >
-            <span>Buka Treemap &amp; Safe Cleaner</span>
+            <span>
+              {en ? "Open Treemap & Safe Cleaner" : "Buka Treemap & Safe Cleaner"}
+            </span>
             <ArrowRight className="w-3.5 h-3.5" />
           </button>
         </div>
@@ -692,7 +731,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                       : "bg-rose-500/10 text-rose-400 border-rose-500/30"
                   }`}
                 >
-                  Skor {securityAudit.score}/100
+                  {en ? "Score" : "Skor"} {securityAudit.score}/100
                 </span>
               )}
             </div>
@@ -709,19 +748,19 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                       {chk.status === "ok" && (
                         <>
                           <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-                          <span className="text-emerald-400">Aman</span>
+                          <span className="text-emerald-400">{en ? "Secure" : "Aman"}</span>
                         </>
                       )}
                       {chk.status === "warning" && (
                         <>
                           <AlertTriangle className="w-3.5 h-3.5 text-amber-400" />
-                          <span className="text-amber-400">Cek</span>
+                          <span className="text-amber-400">{en ? "Check" : "Cek"}</span>
                         </>
                       )}
                       {chk.status === "critical" && (
                         <>
                           <ShieldAlert className="w-3.5 h-3.5 text-rose-400" />
-                          <span className="text-rose-400">Kritis</span>
+                          <span className="text-rose-400">{en ? "Critical" : "Kritis"}</span>
                         </>
                       )}
                       {chk.status === "unknown" && (
@@ -732,7 +771,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 ))
               ) : (
                 <div className="text-xs text-slate-500 py-4 text-center">
-                  Menjalankan audit keamanan...
+                  {en ? "Running security audit..." : "Menjalankan audit keamanan..."}
                 </div>
               )}
 
@@ -740,15 +779,15 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               <div className="flex items-center justify-between gap-2 text-xs px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-800">
                 <span className="flex items-center gap-1.5 text-slate-300">
                   <Camera className="w-3.5 h-3.5 text-slate-400" />
-                  Kamera &amp; Mikrofon
+                  {en ? "Camera & Microphone" : "Kamera & Mikrofon"}
                 </span>
                 {activePrivacy.length > 0 ? (
                   <span className="text-[10px] font-bold text-rose-400">
-                    {activePrivacy.length} Aktif ({activePrivacy[0].appName})
+                    {activePrivacy.length} {en ? "Active" : "Aktif"} ({activePrivacy[0].appName})
                   </span>
                 ) : (
                   <span className="text-[10px] font-semibold text-emerald-400">
-                    Tidak dipakai
+                    {en ? "Idle" : "Tidak dipakai"}
                   </span>
                 )}
               </div>
@@ -759,7 +798,11 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             onClick={() => onNavigate("security")}
             className="mt-3 pt-2.5 border-t border-slate-800 flex items-center justify-between text-[11px] font-medium text-slate-400 hover:text-slate-100 cursor-pointer"
           >
-            <span>Buka Security, Firewall &amp; Watchdog</span>
+            <span>
+              {en
+                ? "Open Security, Firewall & Watchdog"
+                : "Buka Security, Firewall & Watchdog"}
+            </span>
             <ArrowRight className="w-3.5 h-3.5" />
           </button>
         </div>
@@ -855,7 +898,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 </span>
               </div>
               <div className="py-2 flex justify-between gap-2">
-                <span className="text-slate-400">Baterai / Startup</span>
+                <span className="text-slate-400">
+                  {en ? "Battery / Startup" : "Baterai / Startup"}
+                </span>
                 <span className="font-mono text-slate-200">
                   {batteryHealth?.hasBattery
                     ? `${batteryHealth.cycleCount != null ? `${batteryHealth.cycleCount} cyc` : "Active"}`

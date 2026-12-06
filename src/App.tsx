@@ -19,6 +19,7 @@ import { StoragePage } from "./pages/StoragePage";
 import { SecurityPage } from "./pages/SecurityPage";
 import { ToolsPage } from "./pages/ToolsPage";
 import { HelpPage } from "./pages/HelpPage";
+import { formatBytes } from "./utils/format";
 
 const HISTORY_LIMIT = 45;
 const SETTINGS_KEY = "mydevice_settings_v25";
@@ -355,6 +356,20 @@ export default function App() {
     }
   };
 
+  const handleTrimRam = async () => {
+    try {
+      const res = await api.trimRam();
+      const freed = formatBytes(res.freedBytes);
+      const msg =
+        settings.language === "en"
+          ? `RAM Trim complete: ${freed} freed across ${res.trimmedProcesses} processes (${res.beforePercent.toFixed(1)}% → ${res.afterPercent.toFixed(1)}%)`
+          : `RAM Trim selesai: ${freed} dibebaskan dari ${res.trimmedProcesses} proses (${res.beforePercent.toFixed(1)}% → ${res.afterPercent.toFixed(1)}%)`;
+      pushToast("success", msg);
+    } catch (e) {
+      pushToast("error", String(e));
+    }
+  };
+
   return (
     <div className="h-screen w-screen flex flex-col bg-slate-950 text-slate-100 overflow-hidden border border-slate-800/80">
       <Titlebar
@@ -401,11 +416,16 @@ export default function App() {
                 netUpHistory={netUpHistory}
                 onNavigate={setActiveTab}
                 onToggleFocusMode={handleToggleFocusMode}
+                onTrimRam={handleTrimRam}
                 onToast={pushToast}
               />
             )}
             {activeTab === "processes" && (
-              <ProcessesPage isVisible={windowVisible} onToast={pushToast} />
+              <ProcessesPage
+                isVisible={windowVisible}
+                language={settings.language}
+                onToast={pushToast}
+              />
             )}
             {activeTab === "storage" && <StoragePage onToast={pushToast} />}
             {activeTab === "security" && (
@@ -434,13 +454,22 @@ export default function App() {
 
       {showPalette && (
         <CommandPalette
+          language={settings.language}
           onClose={() => setShowPalette(false)}
           onNavigate={setActiveTab}
           onQuickAction={handleQuickAction}
+          onTrimRam={handleTrimRam}
           onExportReport={() =>
             api
               .exportHealthReport()
-              .then((p) => pushToast("success", `Laporan HTML dibuat: ${p}`))
+              .then((p) =>
+                pushToast(
+                  "success",
+                  settings.language === "en"
+                    ? `HTML report saved: ${p}`
+                    : `Laporan HTML dibuat: ${p}`
+                )
+              )
               .catch((e) => pushToast("error", String(e)))
           }
           onToggleFocus={handleToggleFocusMode}

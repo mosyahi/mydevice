@@ -24,9 +24,37 @@ mod imp {
         battery_full_life_time: u32,
     }
 
+    const PROCESS_SET_QUOTA: u32 = 0x0100;
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+
     #[link(name = "kernel32")]
     extern "system" {
         fn GetSystemPowerStatus(lp_system_power_status: *mut SystemPowerStatus) -> i32;
+        fn OpenProcess(dw_desired_access: u32, b_inherit_handle: i32, dw_process_id: u32) -> *mut c_void;
+        fn K32EmptyWorkingSet(h_process: *mut c_void) -> i32;
+        fn CloseHandle(h_object: *mut c_void) -> i32;
+    }
+
+    /// Safely trims idle working-set pages of accessible user processes via kernel32!K32EmptyWorkingSet.
+    /// Does not terminate or disrupt running applications.
+    pub fn trim_working_sets(pids: &[u32]) -> usize {
+        let self_pid = std::process::id();
+        let mut trimmed = 0usize;
+        for &pid in pids {
+            if pid <= 4 || pid == self_pid {
+                continue;
+            }
+            unsafe {
+                let handle = OpenProcess(PROCESS_SET_QUOTA | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+                if !handle.is_null() {
+                    if K32EmptyWorkingSet(handle) != 0 {
+                        trimmed += 1;
+                    }
+                    let _ = CloseHandle(handle);
+                }
+            }
+        }
+        trimmed
     }
 
     pub fn get_battery_native() -> Option<BatteryQuickInfo> {
@@ -447,9 +475,13 @@ mod imp {
     pub fn get_gpu_adapter_static() -> Option<(String, Option<u64>)> {
         None
     }
+
+    pub fn trim_working_sets(_pids: &[u32]) -> usize {
+        0
+    }
 }
 
-pub use imp::{get_battery_native, get_gpu_adapter_static, PdhTelemetry};
+pub use imp::{get_battery_native, get_gpu_adapter_static, trim_working_sets, PdhTelemetry};
 
 #[cfg(all(test, windows))]
 mod tests {
