@@ -289,6 +289,16 @@ pub fn scan_cleaner_targets() -> Vec<CleanerCategory> {
         .collect()
 }
 
+/// Fast single-pass estimator for Dashboard: scans only safe non-admin user temp & browser caches
+/// (skips 100k+ developer toolchain & Windows Update files and skips PowerShell Recycle Bin query).
+pub fn scan_quick_cleaner_bytes() -> u64 {
+    build_cleaner_targets()
+        .into_iter()
+        .filter(|d| !d.requires_admin && d.group == "system" && !d.is_recycle_bin)
+        .map(|d| dir_stats(&d.paths).0)
+        .sum()
+}
+
 fn clean_directory_contents(root: &Path) -> (u64, usize, usize) {
     let mut freed: u64 = 0;
     let mut deleted: usize = 0;

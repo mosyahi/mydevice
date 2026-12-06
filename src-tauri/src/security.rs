@@ -33,125 +33,178 @@ pub fn run_security_audit() -> SecurityAuditReport {
     let mut checks: Vec<SecurityCheckItem> = Vec::new();
     let mut score: i32 = 100;
 
-    // 1. Windows Defender
-    let defender_script = r#"
-try {
+    // Batch all 5 PowerShell-based checks into ONE single PowerShell invocation
+    // (cuts 5 separate .NET cold starts down to 1 — ~80% faster and dramatically lower CPU!)
+    let batch_script = format!(
+        r#"
+try {{
     $mp = Get-MpComputerStatus -ErrorAction Stop
-    Write-Output ("OK|" + $mp.AntivirusEnabled + "|" + $mp.RealTimeProtectionEnabled + "|" + $mp.AntivirusSignatureAge + "|" + $mp.AMProductVersion)
-} catch {
-    Write-Output ("ERR|" + $_.Exception.Message)
-}
-"#;
-    match run_hidden_powershell(defender_script) {
-        Ok(out) if out.starts_with("OK|") => {
-            let parts: Vec<&str> = out.split('|').collect();
-            let av_on = parts.get(1).copied().unwrap_or("False").eq_ignore_ascii_case("True");
-            let rtp_on = parts.get(2).copied().unwrap_or("False").eq_ignore_ascii_case("True");
-            let sig_age = parts.get(3).and_then(|s| s.parse::<u32>().ok()).unwrap_or(99);
-            let ver = parts.get(4).copied().unwrap_or("-");
+    Write-Output ("DEFENDER|OK|" + $mp.AntivirusEnabled + "|" + $mp.RealTimeProtectionEnabled + "|" + $mp.AntivirusSignatureAge + "|" + $mp.AMProductVersion)
+}} catch {{
+    Write-Output "DEFENDER|ERR"
+}}
+try {{
+    $profiles = Get-NetFirewallProfile -ErrorAction Stop | ForEach-Object {{ $_.Name + "=" + $_.Enabled }}
+    Write-Output ("FIREWALL|OK|" + ($profiles -join ";"))
+}} catch {{
+    Write-Output "FIREWALL|ERR"
+}}
+if ({check_bl}) {{
+    try {{
+        $v = Get-BitLockerVolume -MountPoint "C:" -ErrorAction Stop
+        Write-Output ("BITLOCKER|OK|" + $v.ProtectionStatus + "|" + $v.VolumeStatus + "|" + $v.EncryptionPercentage)
+    }} catch {{
+        $res = manage-bde -status C: 2>&1 | Out-String
+        if ($res -match "Protection On|Fully Encrypted") {{
+            Write-Output "BITLOCKER|OK|On|FullyEncrypted|100"
+        }} elseif ($res -match "Protection Off|Fully Decrypted") {{
+            Write-Output "BITLOCKER|OK|Off|FullyDecrypted|0"
+        }} else {{
+            Write-Output "BITLOCKER|NEED_ADMIN"
+        }}
+    }}
+}} else {{
+    Write-Output "BITLOCKER|NEED_ADMIN"
+}}
+try {{
+    $hf = Get-HotFix -ErrorAction Stop | Where-Object {{ $_.InstalledOn }} | Sort-Object InstalledOn -Descending | Select-Object -First 1
+    if ($hf) {{
+        $days = [int]((Get-Date) - $hf.InstalledOn).TotalDays
+        Write-Output ("WU|OK|" + $hf.HotFixID + "|" + $hf.InstalledOn.ToString("yyyy-MM-dd") + "|" + $days)
+    }} else {{
+        Write-Output "WU|NONE"
+    }}
+}} catch {{
+    Write-Output "WU|ERR"
+}}
+try {{
+    $p = Get-MpPreference -ErrorAction Stop
+    Write-Output ("CFA|OK|" + $p.EnableControlledFolderAccess)
+}} catch {{
+    Write-Output "CFA|ERR"
+}}
+"#,
+        check_bl = if is_admin { "$true" } else { "$false" }
+    );
 
-            if av_on && rtp_on && sig_age <= 7 {
-                checks.push(SecurityCheckItem {
-                    id: "defender".into(),
-                    title: "Windows Defender Antivirus".into(),
-                    status: "ok".into(),
-                    summary: "Proteksi real-time aktif & definisi terbaru".into(),
-                    detail: format!("Engine v{}, usia definisi virus: {} hari.", ver, sig_age),
-                });
-            } else if av_on && rtp_on {
-                score -= 10;
-                checks.push(SecurityCheckItem {
-                    id: "defender".into(),
-                    title: "Windows Defender Antivirus".into(),
-                    status: "warning".into(),
-                    summary: format!("Aktif, tetapi definisi sudah {} hari lalu", sig_age),
-                    detail: format!("Engine v{}. Disarankan update definisi Windows Defender.", ver),
-                });
-            } else {
-                score -= 30;
-                checks.push(SecurityCheckItem {
-                    id: "defender".into(),
-                    title: "Windows Defender Antivirus".into(),
-                    status: "critical".into(),
-                    summary: "Real-Time Protection tidak aktif!".into(),
-                    detail: "Pastikan antivirus aktif atau gunakan antivirus pihak ketiga yang terpercaya.".into(),
-                });
-            }
+    let batch_out = run_hidden_powershell(&batch_script).unwrap_or_default();
+    let mut defender_line = String::new();
+    let mut firewall_line = String::new();
+    let mut bitlocker_line = String::new();
+    let mut wu_line = String::new();
+    let mut cfa_line = String::new();
+
+    for line in batch_out.lines().map(|l| l.trim()) {
+        if let Some(rest) = line.strip_prefix("DEFENDER|") {
+            defender_line = rest.to_string();
+        } else if let Some(rest) = line.strip_prefix("FIREWALL|") {
+            firewall_line = rest.to_string();
+        } else if let Some(rest) = line.strip_prefix("BITLOCKER|") {
+            bitlocker_line = rest.to_string();
+        } else if let Some(rest) = line.strip_prefix("WU|") {
+            wu_line = rest.to_string();
+        } else if let Some(rest) = line.strip_prefix("CFA|") {
+            cfa_line = rest.to_string();
         }
-        _ => {
+    }
+
+    // 1. Windows Defender
+    if defender_line.starts_with("OK|") {
+        let parts: Vec<&str> = defender_line.split('|').collect();
+        let av_on = parts.get(1).copied().unwrap_or("False").eq_ignore_ascii_case("True");
+        let rtp_on = parts.get(2).copied().unwrap_or("False").eq_ignore_ascii_case("True");
+        let sig_age = parts.get(3).and_then(|s| s.parse::<u32>().ok()).unwrap_or(99);
+        let ver = parts.get(4).copied().unwrap_or("-");
+
+        if av_on && rtp_on && sig_age <= 7 {
             checks.push(SecurityCheckItem {
                 id: "defender".into(),
                 title: "Windows Defender Antivirus".into(),
-                status: "unknown".into(),
-                summary: "Tidak dapat membaca status Defender".into(),
-                detail: "Mungkin antivirus pihak ketiga aktif atau layanan Defender dibatasi.".into(),
+                status: "ok".into(),
+                summary: "Proteksi real-time aktif & definisi terbaru".into(),
+                detail: format!("Engine v{}, usia definisi virus: {} hari.", ver, sig_age),
+            });
+        } else if av_on && rtp_on {
+            score -= 10;
+            checks.push(SecurityCheckItem {
+                id: "defender".into(),
+                title: "Windows Defender Antivirus".into(),
+                status: "warning".into(),
+                summary: format!("Aktif, tetapi definisi sudah {} hari lalu", sig_age),
+                detail: format!("Engine v{}. Disarankan update definisi Windows Defender.", ver),
+            });
+        } else {
+            score -= 30;
+            checks.push(SecurityCheckItem {
+                id: "defender".into(),
+                title: "Windows Defender Antivirus".into(),
+                status: "critical".into(),
+                summary: "Real-Time Protection tidak aktif!".into(),
+                detail: "Pastikan antivirus aktif atau gunakan antivirus pihak ketiga yang terpercaya.".into(),
             });
         }
+    } else {
+        checks.push(SecurityCheckItem {
+            id: "defender".into(),
+            title: "Windows Defender Antivirus".into(),
+            status: "unknown".into(),
+            summary: "Tidak dapat membaca status Defender".into(),
+            detail: "Mungkin antivirus pihak ketiga aktif atau layanan Defender dibatasi.".into(),
+        });
     }
 
     // 2. Windows Firewall
-    let fw_script = r#"
-try {
-    $profiles = Get-NetFirewallProfile -ErrorAction Stop | ForEach-Object { $_.Name + "=" + $_.Enabled }
-    Write-Output ("OK|" + ($profiles -join ";"))
-} catch {
-    Write-Output "ERR"
-}
-"#;
-    match run_hidden_powershell(fw_script) {
-        Ok(out) if out.starts_with("OK|") => {
-            let body = out.trim_start_matches("OK|");
-            let mut disabled = Vec::new();
-            let mut enabled = Vec::new();
-            for item in body.split(';') {
-                if let Some((k, v)) = item.split_once('=') {
-                    if v.eq_ignore_ascii_case("True") {
-                        enabled.push(k.to_string());
-                    } else {
-                        disabled.push(k.to_string());
-                    }
+    if firewall_line.starts_with("OK|") {
+        let body = firewall_line.trim_start_matches("OK|");
+        let mut disabled = Vec::new();
+        let mut enabled = Vec::new();
+        for item in body.split(';') {
+            if let Some((k, v)) = item.split_once('=') {
+                if v.eq_ignore_ascii_case("True") {
+                    enabled.push(k.to_string());
+                } else {
+                    disabled.push(k.to_string());
                 }
             }
-            if disabled.is_empty() && !enabled.is_empty() {
-                checks.push(SecurityCheckItem {
-                    id: "firewall".into(),
-                    title: "Windows Defender Firewall".into(),
-                    status: "ok".into(),
-                    summary: "Semua profil firewall aktif".into(),
-                    detail: format!("Profil aktif: {}", enabled.join(", ")),
-                });
-            } else if !enabled.is_empty() {
-                score -= 15;
-                checks.push(SecurityCheckItem {
-                    id: "firewall".into(),
-                    title: "Windows Defender Firewall".into(),
-                    status: "warning".into(),
-                    summary: format!("Profil nonaktif: {}", disabled.join(", ")),
-                    detail: format!("Aktif: {} | Nonaktif: {}", enabled.join(", "), disabled.join(", ")),
-                });
-            } else {
-                score -= 25;
-                checks.push(SecurityCheckItem {
-                    id: "firewall".into(),
-                    title: "Windows Defender Firewall".into(),
-                    status: "critical".into(),
-                    summary: "Firewall nonaktif di semua profil!".into(),
-                    detail: "Aktifkan Windows Firewall untuk melindungi port jaringan laptop.".into(),
-                });
-            }
         }
-        _ => {
+        if disabled.is_empty() && !enabled.is_empty() {
             checks.push(SecurityCheckItem {
                 id: "firewall".into(),
                 title: "Windows Defender Firewall".into(),
-                status: "unknown".into(),
-                summary: "Status firewall tidak dapat dibaca".into(),
-                detail: "Coba jalankan aplikasi sebagai Administrator.".into(),
+                status: "ok".into(),
+                summary: "Semua profil firewall aktif".into(),
+                detail: format!("Profil aktif: {}", enabled.join(", ")),
+            });
+        } else if !enabled.is_empty() {
+            score -= 15;
+            checks.push(SecurityCheckItem {
+                id: "firewall".into(),
+                title: "Windows Defender Firewall".into(),
+                status: "warning".into(),
+                summary: format!("Profil nonaktif: {}", disabled.join(", ")),
+                detail: format!("Aktif: {} | Nonaktif: {}", enabled.join(", "), disabled.join(", ")),
+            });
+        } else {
+            score -= 25;
+            checks.push(SecurityCheckItem {
+                id: "firewall".into(),
+                title: "Windows Defender Firewall".into(),
+                status: "critical".into(),
+                summary: "Firewall nonaktif di semua profil!".into(),
+                detail: "Aktifkan Windows Firewall untuk melindungi port jaringan laptop.".into(),
             });
         }
+    } else {
+        checks.push(SecurityCheckItem {
+            id: "firewall".into(),
+            title: "Windows Defender Firewall".into(),
+            status: "unknown".into(),
+            summary: "Status firewall tidak dapat dibaca".into(),
+            detail: "Coba jalankan aplikasi sebagai Administrator.".into(),
+        });
     }
 
-    // 3. UAC
+    // 3. UAC (Pure Registry)
     #[cfg(windows)]
     {
         let uac_status = RegKey::predef(HKEY_LOCAL_MACHINE)
@@ -186,108 +239,74 @@ try {
     }
 
     // 4. BitLocker
-    let bl_script = r#"
-try {
-    $v = Get-BitLockerVolume -MountPoint "C:" -ErrorAction Stop
-    Write-Output ("OK|" + $v.ProtectionStatus + "|" + $v.VolumeStatus + "|" + $v.EncryptionPercentage)
-} catch {
-    $res = manage-bde -status C: 2>&1 | Out-String
-    if ($res -match "Protection On|Fully Encrypted") {
-        Write-Output "OK|On|FullyEncrypted|100"
-    } elseif ($res -match "Protection Off|Fully Decrypted") {
-        Write-Output "OK|Off|FullyDecrypted|0"
-    } else {
-        Write-Output "NEED_ADMIN"
-    }
-}
-"#;
-    match run_hidden_powershell(bl_script) {
-        Ok(out) if out.starts_with("OK|") => {
-            let parts: Vec<&str> = out.split('|').collect();
-            let prot = parts.get(1).copied().unwrap_or("Off");
-            let vol = parts.get(2).copied().unwrap_or("-");
-            let pct = parts.get(3).copied().unwrap_or("0");
-            if prot.eq_ignore_ascii_case("On") || prot == "1" {
-                checks.push(SecurityCheckItem {
-                    id: "bitlocker".into(),
-                    title: "Enkripsi Drive C: (BitLocker)".into(),
-                    status: "ok".into(),
-                    summary: format!("Drive C: terenkripsi ({}%)", pct),
-                    detail: format!("Status: {} ({}). Data aman jika laptop hilang.", prot, vol),
-                });
-            } else {
-                score -= 10;
-                checks.push(SecurityCheckItem {
-                    id: "bitlocker".into(),
-                    title: "Enkripsi Drive C: (BitLocker)".into(),
-                    status: "warning".into(),
-                    summary: "Drive C: belum terenkripsi".into(),
-                    detail: format!("Status: {}. Pertimbangkan mengaktifkan Device Encryption / BitLocker.", vol),
-                });
-            }
-        }
-        _ => {
+    if bitlocker_line.starts_with("OK|") {
+        let parts: Vec<&str> = bitlocker_line.split('|').collect();
+        let prot = parts.get(1).copied().unwrap_or("Off");
+        let vol = parts.get(2).copied().unwrap_or("-");
+        let pct = parts.get(3).copied().unwrap_or("0");
+        if prot.eq_ignore_ascii_case("On") || prot == "1" {
             checks.push(SecurityCheckItem {
                 id: "bitlocker".into(),
                 title: "Enkripsi Drive C: (BitLocker)".into(),
-                status: "unknown".into(),
-                summary: "Perlu hak Administrator untuk cek BitLocker".into(),
-                detail: "Klik 'Restart sebagai Admin' di sidebar untuk memeriksa status enkripsi disk.".into(),
+                status: "ok".into(),
+                summary: format!("Drive C: terenkripsi ({}%)", pct),
+                detail: format!("Status: {} ({}). Data aman jika laptop hilang.", prot, vol),
+            });
+        } else {
+            score -= 10;
+            checks.push(SecurityCheckItem {
+                id: "bitlocker".into(),
+                title: "Enkripsi Drive C: (BitLocker)".into(),
+                status: "warning".into(),
+                summary: "Drive C: belum terenkripsi".into(),
+                detail: format!("Status: {}. Pertimbangkan mengaktifkan Device Encryption / BitLocker.", vol),
             });
         }
+    } else {
+        checks.push(SecurityCheckItem {
+            id: "bitlocker".into(),
+            title: "Enkripsi Drive C: (BitLocker)".into(),
+            status: "unknown".into(),
+            summary: "Perlu hak Administrator untuk cek BitLocker".into(),
+            detail: "Klik 'Restart sebagai Admin' di sidebar untuk memeriksa status enkripsi disk.".into(),
+        });
     }
 
     // 5. Windows Update Recency
-    let wu_script = r#"
-try {
-    $hf = Get-HotFix -ErrorAction Stop | Where-Object { $_.InstalledOn } | Sort-Object InstalledOn -Descending | Select-Object -First 1
-    if ($hf) {
-        $days = [int]((Get-Date) - $hf.InstalledOn).TotalDays
-        Write-Output ("OK|" + $hf.HotFixID + "|" + $hf.InstalledOn.ToString("yyyy-MM-dd") + "|" + $days)
-    } else {
-        Write-Output "NONE"
-    }
-} catch {
-    Write-Output "ERR"
-}
-"#;
-    match run_hidden_powershell(wu_script) {
-        Ok(out) if out.starts_with("OK|") => {
-            let parts: Vec<&str> = out.split('|').collect();
-            let kb = parts.get(1).copied().unwrap_or("-");
-            let date = parts.get(2).copied().unwrap_or("-");
-            let days = parts.get(3).and_then(|d| d.parse::<i64>().ok()).unwrap_or(0);
-            if days <= 45 {
-                checks.push(SecurityCheckItem {
-                    id: "windows_update".into(),
-                    title: "Windows Security Update".into(),
-                    status: "ok".into(),
-                    summary: format!("Update terakhir {} ({} hari lalu)", kb, days),
-                    detail: format!("Patch {} terpasang pada {}.", kb, date),
-                });
-            } else {
-                score -= 10;
-                checks.push(SecurityCheckItem {
-                    id: "windows_update".into(),
-                    title: "Windows Security Update".into(),
-                    status: "warning".into(),
-                    summary: format!("Update terakhir sudah {} hari lalu ({})", days, date),
-                    detail: format!("Patch terakhir: {}. Buka Windows Update untuk mengecek patch terbaru.", kb),
-                });
-            }
-        }
-        _ => {
+    if wu_line.starts_with("OK|") {
+        let parts: Vec<&str> = wu_line.split('|').collect();
+        let kb = parts.get(1).copied().unwrap_or("-");
+        let date = parts.get(2).copied().unwrap_or("-");
+        let days = parts.get(3).and_then(|d| d.parse::<i64>().ok()).unwrap_or(0);
+        if days <= 45 {
             checks.push(SecurityCheckItem {
                 id: "windows_update".into(),
                 title: "Windows Security Update".into(),
-                status: "unknown".into(),
-                summary: "Riwayat patch tidak terbaca".into(),
-                detail: "Periksa langsung di menu Settings > Windows Update.".into(),
+                status: "ok".into(),
+                summary: format!("Update terakhir {} ({} hari lalu)", kb, days),
+                detail: format!("Patch {} terpasang pada {}.", kb, date),
+            });
+        } else {
+            score -= 10;
+            checks.push(SecurityCheckItem {
+                id: "windows_update".into(),
+                title: "Windows Security Update".into(),
+                status: "warning".into(),
+                summary: format!("Update terakhir sudah {} hari lalu ({})", days, date),
+                detail: format!("Patch terakhir: {}. Buka Windows Update untuk mengecek patch terbaru.", kb),
             });
         }
+    } else {
+        checks.push(SecurityCheckItem {
+            id: "windows_update".into(),
+            title: "Windows Security Update".into(),
+            status: "unknown".into(),
+            summary: "Riwayat patch tidak terbaca".into(),
+            detail: "Periksa langsung di menu Settings > Windows Update.".into(),
+        });
     }
 
-    // 6. Windows SmartScreen Filter (Registry)
+    // 6. Windows SmartScreen Filter (Pure Registry)
     #[cfg(windows)]
     {
         let ss = RegKey::predef(HKEY_LOCAL_MACHINE)
@@ -321,7 +340,7 @@ try {
         }
     }
 
-    // 7. Remote Desktop (RDP) Exposure Check
+    // 7. Remote Desktop (RDP) Exposure Check (Pure Registry)
     #[cfg(windows)]
     {
         let rdp = RegKey::predef(HKEY_LOCAL_MACHINE)
@@ -350,34 +369,24 @@ try {
     }
 
     // 8. Ransomware Protection (Controlled Folder Access)
-    let cfa_script = r#"
-try {
-    $p = Get-MpPreference -ErrorAction Stop
-    Write-Output ("OK|" + $p.EnableControlledFolderAccess)
-} catch {
-    Write-Output "ERR"
-}
-"#;
-    if let Ok(out) = run_hidden_powershell(cfa_script) {
-        if let Some(val) = out.strip_prefix("OK|") {
-            let v = val.trim();
-            if v == "1" {
-                checks.push(SecurityCheckItem {
-                    id: "ransomware_cfa".into(),
-                    title: "Ransomware Protection (Controlled Folder)".into(),
-                    status: "ok".into(),
-                    summary: "Controlled Folder Access aktif".into(),
-                    detail: "Folder penting (Documents, Pictures, Desktop) terlindungi dari enkripsi aplikasi asing.".into(),
-                });
-            } else {
-                checks.push(SecurityCheckItem {
-                    id: "ransomware_cfa".into(),
-                    title: "Ransomware Protection (Controlled Folder)".into(),
-                    status: "unknown".into(),
-                    summary: "Controlled Folder Access belum diaktifkan (opsional)".into(),
-                    detail: "Dapat diaktifkan di Windows Security > Virus & threat protection > Ransomware protection.".into(),
-                });
-            }
+    if let Some(val) = cfa_line.strip_prefix("OK|") {
+        let v = val.trim();
+        if v == "1" {
+            checks.push(SecurityCheckItem {
+                id: "ransomware_cfa".into(),
+                title: "Ransomware Protection (Controlled Folder)".into(),
+                status: "ok".into(),
+                summary: "Controlled Folder Access aktif".into(),
+                detail: "Folder penting (Documents, Pictures, Desktop) terlindungi dari enkripsi aplikasi asing.".into(),
+            });
+        } else {
+            checks.push(SecurityCheckItem {
+                id: "ransomware_cfa".into(),
+                title: "Ransomware Protection (Controlled Folder)".into(),
+                status: "unknown".into(),
+                summary: "Controlled Folder Access belum diaktifkan (opsional)".into(),
+                detail: "Dapat diaktifkan di Windows Security > Virus & threat protection > Ransomware protection.".into(),
+            });
         }
     }
 

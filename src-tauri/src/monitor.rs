@@ -1,12 +1,15 @@
 use crate::models::{
     BatteryQuickInfo, DiskEntry, GpuMetric, ProcessEntry, SystemSnapshot, TempReading,
 };
+use crate::win_telemetry::{get_battery_native, get_gpu_adapter_static, PdhTelemetry};
 use chrono::Utc;
 use std::io::Write;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::time::Instant;
-use sysinfo::{Components, Disks, Networks, Pid, ProcessesToUpdate, System};
+use sysinfo::{
+    Components, Disks, Networks, Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind,
+};
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -19,13 +22,20 @@ pub struct MonitorState {
     pub disks: Disks,
     pub networks: Networks,
     pub components: Components,
+    pub pdh: Option<PdhTelemetry>,
     pub last_net_refresh: Instant,
+    pub last_disk_list_refresh: Instant,
     pub last_battery_check: Instant,
     pub last_gpu_check: Instant,
-    pub last_disk_io_check: Instant,
+    pub last_pdh_sample: Instant,
     pub cached_battery: Option<BatteryQuickInfo>,
     pub cached_gpu: Option<GpuMetric>,
+    pub cached_gpu_static: Option<(String, Option<u64>)>,
     pub cached_disk_io: (u64, u64),
+    pub cached_hostname: String,
+    pub cached_os_version: String,
+    pub cached_kernel_version: String,
+    pub cached_username: String,
     pub has_nvidia_smi: Option<bool>,
     pub is_admin: bool,
     pub initialized: bool,
@@ -34,18 +44,26 @@ pub struct MonitorState {
 impl MonitorState {
     /// Lightweight constructor safe to run on the main thread without touching Windows COM/WMI.
     pub fn new() -> Self {
+        let now = Instant::now();
         Self {
             sys: System::new(),
             disks: Disks::new(),
             networks: Networks::new(),
             components: Components::new(),
-            last_net_refresh: Instant::now(),
-            last_battery_check: Instant::now(),
-            last_gpu_check: Instant::now(),
-            last_disk_io_check: Instant::now(),
+            pdh: None,
+            last_net_refresh: now,
+            last_disk_list_refresh: now,
+            last_battery_check: now,
+            last_gpu_check: now,
+            last_pdh_sample: now,
             cached_battery: None,
             cached_gpu: None,
+            cached_gpu_static: None,
             cached_disk_io: (0, 0),
+            cached_hostname: String::new(),
+            cached_os_version: String::new(),
+            cached_kernel_version: String::new(),
+            cached_username: String::new(),
             has_nvidia_smi: None,
             is_admin: false,
             initialized: false,
@@ -54,18 +72,52 @@ impl MonitorState {
 
     pub fn ensure_initialized(&mut self) {
         if !self.initialized {
-            self.sys.refresh_all();
+            self.sys.refresh_cpu_usage();
+            self.sys.refresh_memory();
+            self.sys.refresh_processes_specifics(
+                ProcessesToUpdate::All,
+                false,
+                ProcessRefreshKind::nothing()
+                    .with_cpu()
+                    .with_memory()
+                    .with_disk_usage()
+                    .with_exe(UpdateKind::OnlyIfNotSet),
+            );
             self.disks.refresh(true);
             self.networks.refresh(true);
             self.components.refresh(true);
+
+            self.cached_hostname = System::host_name().unwrap_or_else(|| "Windows-PC".to_string());
+            self.cached_os_version =
+                System::long_os_version().unwrap_or_else(|| "Windows".to_string());
+            self.cached_kernel_version =
+                System::kernel_version().unwrap_or_else(|| "-".to_string());
+            self.cached_username = std::env::var("USERNAME")
+                .or_else(|_| std::env::var("USER"))
+                .unwrap_or_else(|_| "User".to_string());
+
             self.is_admin = check_is_admin();
-            self.cached_battery = fetch_battery_quick();
-            self.cached_gpu = fetch_gpu_metric(&mut self.has_nvidia_smi);
-            self.cached_disk_io = fetch_physical_disk_io().unwrap_or((0, 0));
-            self.last_net_refresh = Instant::now();
-            self.last_battery_check = Instant::now();
-            self.last_gpu_check = Instant::now();
-            self.last_disk_io_check = Instant::now();
+            self.pdh = PdhTelemetry::new();
+            self.cached_gpu_static = get_gpu_adapter_static();
+            self.cached_battery = get_battery_native();
+            self.cached_gpu = fetch_nvidia_gpu_metric(&mut self.has_nvidia_smi).or_else(|| {
+                self.cached_gpu_static.as_ref().map(|(name, total_mb)| GpuMetric {
+                    name: name.clone(),
+                    utilization_percent: Some(0.0),
+                    memory_used_mb: None,
+                    memory_total_mb: *total_mb,
+                    temperature_c: None,
+                    source: "DirectX / WDDM".into(),
+                })
+            });
+            self.cached_disk_io = (0, 0);
+
+            let now = Instant::now();
+            self.last_net_refresh = now;
+            self.last_disk_list_refresh = now;
+            self.last_battery_check = now;
+            self.last_gpu_check = now;
+            self.last_pdh_sample = now;
             self.initialized = true;
         }
     }
@@ -193,177 +245,44 @@ pub fn run_hidden_powershell_with_stdin(script: &str, stdin_data: &str) -> Resul
     }
 }
 
-fn fetch_physical_disk_io() -> Option<(u64, u64)> {
-    let script = r#"
-$d = Get-CimInstance -ClassName Win32_PerfFormattedData_PerfDisk_PhysicalDisk -Filter "Name='_Total'" -ErrorAction SilentlyContinue
-if ($d) { Write-Output ($d.DiskReadBytesPersec.ToString() + '|' + $d.DiskWriteBytesPersec.ToString()) }
-"#;
-    let out = run_hidden_powershell(script).ok()?;
-    let (r, w) = out.trim().split_once('|')?;
-    Some((r.parse::<u64>().ok()?, w.parse::<u64>().ok()?))
-}
+/// Queries NVIDIA discrete GPU via nvidia-smi when available (checked once, cached as false on non-NVIDIA PCs).
+fn fetch_nvidia_gpu_metric(has_nvidia_cache: &mut Option<bool>) -> Option<GpuMetric> {
+    if !has_nvidia_cache.unwrap_or(true) {
+        return None;
+    }
 
-fn fetch_gpu_metric(has_nvidia_cache: &mut Option<bool>) -> Option<GpuMetric> {
-    // 1. Try nvidia-smi first (exact utilization, VRAM, and temperature for NVIDIA discrete GPUs)
-    if has_nvidia_cache.unwrap_or(true) {
-        let mut cmd = Command::new("nvidia-smi");
-        cmd.args([
-            "--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu",
-            "--format=csv,noheader,nounits",
-        ]);
-        #[cfg(windows)]
-        cmd.creation_flags(CREATE_NO_WINDOW);
+    let mut cmd = Command::new("nvidia-smi");
+    cmd.args([
+        "--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu",
+        "--format=csv,noheader,nounits",
+    ]);
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
 
-        match cmd.output() {
-            Ok(out) if out.status.success() => {
-                *has_nvidia_cache = Some(true);
-                let text = String::from_utf8_lossy(&out.stdout);
-                if let Some(line) = text.lines().next() {
-                    let parts: Vec<&str> = line.split(',').map(|s| s.trim()).collect();
-                    if parts.len() >= 5 {
-                        return Some(GpuMetric {
-                            name: parts[0].to_string(),
-                            utilization_percent: parts[1].parse::<f32>().ok(),
-                            memory_used_mb: parts[2].parse::<u64>().ok(),
-                            memory_total_mb: parts[3].parse::<u64>().ok(),
-                            temperature_c: parts[4].parse::<f32>().ok(),
-                            source: "NVIDIA-SMI".into(),
-                        });
-                    }
+    match cmd.output() {
+        Ok(out) if out.status.success() => {
+            *has_nvidia_cache = Some(true);
+            let text = String::from_utf8_lossy(&out.stdout);
+            if let Some(line) = text.lines().next() {
+                let parts: Vec<&str> = line.split(',').map(|s| s.trim()).collect();
+                if parts.len() >= 5 {
+                    return Some(GpuMetric {
+                        name: parts[0].to_string(),
+                        utilization_percent: parts[1].parse::<f32>().ok(),
+                        memory_used_mb: parts[2].parse::<u64>().ok(),
+                        memory_total_mb: parts[3].parse::<u64>().ok(),
+                        temperature_c: parts[4].parse::<f32>().ok(),
+                        source: "NVIDIA-SMI".into(),
+                    });
                 }
             }
-            _ => {
-                *has_nvidia_cache = Some(false);
-            }
-        }
-    }
-
-    // 2. Accurate 64-bit VRAM from Windows Display Class Registry + live GPU Engine / Adapter Memory counters
-    // Avoids the 32-bit uint32 overflow/cap bug in Win32_VideoController.AdapterRAM (which misreports >2GB/4GB GPUs like Intel Arc A530M).
-    let script = r#"
-$regPath = 'HKLM:\SYSTEM\ControlSet001\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\00*'
-$bestName = ""
-$bestMemBytes = [uint64]0
-Get-ItemProperty -Path $regPath -ErrorAction SilentlyContinue | ForEach-Object {
-    $desc = [string]$_.DriverDesc
-    if (-not [string]::IsNullOrWhiteSpace($desc)) {
-        $mem = [uint64]0
-        if ($null -ne $_.'HardwareInformation.qwMemorySize') {
-            $mem = [uint64]$_.'HardwareInformation.qwMemorySize'
-        } elseif ($null -ne $_.'HardwareInformation.MemorySize') {
-            $raw = $_.'HardwareInformation.MemorySize'
-            if ($raw -is [byte[]]) {
-                if ($raw.Length -ge 8) { $mem = [BitConverter]::ToUInt64($raw, 0) }
-                elseif ($raw.Length -ge 4) { $mem = [uint64][BitConverter]::ToUInt32($raw, 0) }
-            } else {
-                $mem = [uint64]$raw
-            }
-        }
-        if ($mem -gt $bestMemBytes -or [string]::IsNullOrEmpty($bestName)) {
-            $bestMemBytes = $mem
-            $bestName = $desc
-        }
-    }
-}
-if ([string]::IsNullOrEmpty($bestName)) {
-    $vc = Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Sort-Object AdapterRAM -Descending | Select-Object -First 1
-    if ($vc) {
-        $bestName = [string]$vc.Name
-        if ($vc.AdapterRAM -gt 0) { $bestMemBytes = [uint64]$vc.AdapterRAM }
-    } else {
-        $bestName = "Integrated GPU"
-    }
-}
-$vramTotalMb = if ($bestMemBytes -gt 0) { [int64]([math]::Round($bestMemBytes / 1MB)) } else { 0 }
-
-$util = -1
-try {
-    $samples = (Get-Counter '\GPU Engine(*)\Utilization Percentage' -ErrorAction Stop).CounterSamples
-    if ($samples) {
-        $byEngine = $samples | Group-Object {
-            if ($_.InstanceName -match 'engtype_([^_]+)') { $Matches[1] } else { 'other' }
-        } | ForEach-Object {
-            ($_.Group | Measure-Object -Property CookedValue -Sum).Sum
-        }
-        $maxEng = ($byEngine | Measure-Object -Maximum).Maximum
-        if ($null -ne $maxEng) {
-            $util = [math]::Min(100, [math]::Round($maxEng, 1))
-        }
-    }
-} catch {}
-
-$vramUsedMb = -1
-try {
-    $memSamples = (Get-Counter '\GPU Adapter Memory(*)\Dedicated Usage' -ErrorAction Stop).CounterSamples
-    if ($memSamples) {
-        $usedBytes = ($memSamples | Measure-Object -Property CookedValue -Sum).Sum
-        $vramUsedMb = [int64]([math]::Round($usedBytes / 1MB))
-    }
-} catch {}
-Write-Output "$bestName|$util|$vramUsedMb|$vramTotalMb"
-"#;
-    let out = run_hidden_powershell(script).ok()?;
-    let line = out.lines().last()?.trim();
-    let parts: Vec<&str> = line.split('|').collect();
-    if parts.len() < 4 {
-        return None;
-    }
-    let util = parts[1].parse::<f32>().ok().filter(|v| *v >= 0.0);
-    let used_mb = parts[2].parse::<i64>().ok().filter(|v| *v >= 0).map(|v| v as u64);
-    let total_mb = parts[3].parse::<u64>().ok().filter(|v| *v > 0);
-    Some(GpuMetric {
-        name: parts[0].to_string(),
-        utilization_percent: util,
-        memory_used_mb: used_mb,
-        memory_total_mb: total_mb,
-        temperature_c: None,
-        source: "DirectX / WDDM".into(),
-    })
-}
-
-fn fetch_battery_quick() -> Option<BatteryQuickInfo> {
-    let script = r#"
-$b = Get-CimInstance -ClassName Win32_Battery -ErrorAction SilentlyContinue | Select-Object -First 1
-if ($null -ne $b) {
-    $pct = [int]$b.EstimatedChargeRemaining
-    $st = [int]$b.BatteryStatus
-    $mins = if ($b.EstimatedRunTime -and $b.EstimatedRunTime -lt 10000) { [int]$b.EstimatedRunTime } else { -1 }
-    Write-Output "$pct|$st|$mins"
-}
-"#;
-    let out = run_hidden_powershell(script).ok()?;
-    let line = out.lines().next()?.trim();
-    if line.is_empty() {
-        return None;
-    }
-    let parts: Vec<&str> = line.split('|').collect();
-    if parts.len() < 3 {
-        return None;
-    }
-    let percent = parts[0].parse::<u8>().unwrap_or(0).min(100);
-    let status_code = parts[1].parse::<u16>().unwrap_or(0);
-    let mins_raw = parts[2].parse::<i32>().unwrap_or(-1);
-
-    let (status, is_charging) = match status_code {
-        1 => ("Battery".to_string(), false),
-        2 => ("AC Power".to_string(), true),
-        3 => ("Full".to_string(), true),
-        4 => ("Low".to_string(), false),
-        5 => ("Critical".to_string(), false),
-        6 | 7 | 8 | 9 => ("Charging".to_string(), true),
-        _ => ("Active".to_string(), false),
-    };
-
-    Some(BatteryQuickInfo {
-        percent,
-        status,
-        is_charging,
-        estimated_minutes: if mins_raw > 0 && !is_charging {
-            Some(mins_raw as u32)
-        } else {
             None
-        },
-    })
+        }
+        _ => {
+            *has_nvidia_cache = Some(false);
+            None
+        }
+    }
 }
 
 pub fn capture_snapshot(state: &Mutex<MonitorState>) -> Result<SystemSnapshot, String> {
@@ -374,11 +293,22 @@ pub fn capture_snapshot(state: &Mutex<MonitorState>) -> Result<SystemSnapshot, S
     guard.ensure_initialized();
     guard.sys.refresh_cpu_usage();
     guard.sys.refresh_memory();
-    guard
-        .sys
-        .refresh_processes(ProcessesToUpdate::All, false);
-    guard.disks.refresh(true);
-    guard.components.refresh(true);
+    // Lightweight per-tick process refresh (skips expensive cmdline/env/cwd/user lookups)
+    guard.sys.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        false,
+        ProcessRefreshKind::nothing()
+            .with_cpu()
+            .with_memory()
+            .with_disk_usage(),
+    );
+
+    // Disk volume free space and thermal sensors change slowly; refresh every 5s instead of every tick
+    if guard.last_disk_list_refresh.elapsed().as_secs() >= 5 {
+        guard.disks.refresh(true);
+        guard.components.refresh(true);
+        guard.last_disk_list_refresh = Instant::now();
+    }
 
     let elapsed = guard.last_net_refresh.elapsed().as_secs_f64().max(0.25);
     guard.networks.refresh(true);
@@ -399,24 +329,49 @@ pub fn capture_snapshot(state: &Mutex<MonitorState>) -> Result<SystemSnapshot, S
     let net_rx_bytes_per_sec = ((rx_delta as f64) / elapsed) as u64;
     let net_tx_bytes_per_sec = ((tx_delta as f64) / elapsed) as u64;
 
-    // Physical Disk I/O (refresh every 3s for Task-Manager accuracy)
-    if guard.last_disk_io_check.elapsed().as_secs() >= 3 {
-        if let Some(io) = fetch_physical_disk_io() {
-            guard.cached_disk_io = io;
+    // Native PDH sample (< 1ms, zero PowerShell spawning) for Physical Disk I/O & DirectX/WDDM GPU
+    if guard.last_pdh_sample.elapsed().as_millis() >= 900 {
+        let pdh_sample = guard.pdh.as_mut().map(|p| p.sample());
+        if let Some(sample) = pdh_sample {
+            if let (Some(r), Some(w)) =
+                (sample.disk_read_bytes_per_sec, sample.disk_write_bytes_per_sec)
+            {
+                guard.cached_disk_io = (r, w);
+            }
+            if guard.has_nvidia_smi == Some(false) {
+                if let Some((name, total_mb)) = guard.cached_gpu_static.as_ref() {
+                    let prev_util = guard
+                        .cached_gpu
+                        .as_ref()
+                        .and_then(|g| g.utilization_percent);
+                    let prev_used = guard.cached_gpu.as_ref().and_then(|g| g.memory_used_mb);
+                    guard.cached_gpu = Some(GpuMetric {
+                        name: name.clone(),
+                        utilization_percent: sample.gpu_utilization_percent.or(prev_util),
+                        memory_used_mb: sample.gpu_vram_used_mb.or(prev_used),
+                        memory_total_mb: *total_mb,
+                        temperature_c: None,
+                        source: "DirectX / WDDM".into(),
+                    });
+                }
+            }
         }
-        guard.last_disk_io_check = Instant::now();
+        guard.last_pdh_sample = Instant::now();
     }
     let (disk_read_bytes_per_sec, disk_write_bytes_per_sec) = guard.cached_disk_io;
 
-    if guard.last_battery_check.elapsed().as_secs() >= 20 {
-        guard.cached_battery = fetch_battery_quick();
+    // Native Win32 GetSystemPowerStatus (< 0.01ms, zero PowerShell)
+    if guard.last_battery_check.elapsed().as_secs() >= 5 {
+        guard.cached_battery = get_battery_native();
         guard.last_battery_check = Instant::now();
     }
 
-    let gpu_interval = if guard.has_nvidia_smi == Some(true) { 3 } else { 5 };
-    if guard.last_gpu_check.elapsed().as_secs() >= gpu_interval {
+    // NVIDIA discrete GPU refresh every 3s (only runs if nvidia-smi is present)
+    if guard.has_nvidia_smi == Some(true) && guard.last_gpu_check.elapsed().as_secs() >= 3 {
         let mut flag = guard.has_nvidia_smi;
-        guard.cached_gpu = fetch_gpu_metric(&mut flag);
+        if let Some(nv) = fetch_nvidia_gpu_metric(&mut flag) {
+            guard.cached_gpu = Some(nv);
+        }
         guard.has_nvidia_smi = flag;
         guard.last_gpu_check = Instant::now();
     }
@@ -517,17 +472,13 @@ pub fn capture_snapshot(state: &Mutex<MonitorState>) -> Result<SystemSnapshot, S
         .filter(|t| t.celsius > 0.0 && t.celsius < 150.0)
         .collect();
 
-    let username = std::env::var("USERNAME")
-        .or_else(|_| std::env::var("USER"))
-        .unwrap_or_else(|_| "User".to_string());
-
     Ok(SystemSnapshot {
         timestamp: Utc::now().timestamp_millis(),
-        hostname: System::host_name().unwrap_or_else(|| "Windows-PC".to_string()),
-        os_version: System::long_os_version().unwrap_or_else(|| "Windows".to_string()),
-        kernel_version: System::kernel_version().unwrap_or_else(|| "-".to_string()),
+        hostname: guard.cached_hostname.clone(),
+        os_version: guard.cached_os_version.clone(),
+        kernel_version: guard.cached_kernel_version.clone(),
         uptime_secs: System::uptime(),
-        username,
+        username: guard.cached_username.clone(),
         is_admin: guard.is_admin,
         cpu_brand,
         cpu_usage,
@@ -561,9 +512,15 @@ pub fn list_processes(state: &Mutex<MonitorState>) -> Result<Vec<ProcessEntry>, 
         .map_err(|_| "Gagal mengunci state monitor".to_string())?;
 
     guard.ensure_initialized();
-    guard
-        .sys
-        .refresh_processes(ProcessesToUpdate::All, true);
+    guard.sys.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::nothing()
+            .with_cpu()
+            .with_memory()
+            .with_disk_usage()
+            .with_exe(UpdateKind::OnlyIfNotSet),
+    );
     let logical_cpus = guard.sys.cpus().len().max(1) as f32;
 
     let mut items: Vec<ProcessEntry> = guard
@@ -625,9 +582,15 @@ pub fn kill_process_by_pid(state: &Mutex<MonitorState>, pid: u32, kill_tree: boo
         .lock()
         .map_err(|_| "Gagal mengunci state monitor".to_string())?;
     guard.ensure_initialized();
-    guard
-        .sys
-        .refresh_processes(ProcessesToUpdate::All, true);
+    guard.sys.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::nothing()
+            .with_cpu()
+            .with_memory()
+            .with_disk_usage()
+            .with_exe(UpdateKind::OnlyIfNotSet),
+    );
 
     let target_pid = Pid::from_u32(pid);
     if let Some(proc_) = guard.sys.process(target_pid) {
@@ -694,9 +657,15 @@ pub fn kill_all_processes_by_name(state: &Mutex<MonitorState>, name: &str) -> Re
         .lock()
         .map_err(|_| "Gagal mengunci state monitor".to_string())?;
     guard.ensure_initialized();
-    guard
-        .sys
-        .refresh_processes(ProcessesToUpdate::All, true);
+    guard.sys.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::nothing()
+            .with_cpu()
+            .with_memory()
+            .with_disk_usage()
+            .with_exe(UpdateKind::OnlyIfNotSet),
+    );
 
     let mut killed = 0usize;
     for proc_ in guard.sys.processes().values() {
