@@ -1,6 +1,6 @@
 [package]
 name = "mydevice"
-version = "2.6.1"
+version = "2.7.0"
 description = "MyDevice — Lightweight Open-Source Windows System Monitor, Cleaner & Security Suite"
 authors = ["Mosyahi"]
 edition = "2021"
@@ -37,3 +37,10 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.52"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

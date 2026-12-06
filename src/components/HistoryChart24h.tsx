@@ -10,7 +10,7 @@ interface HistoryChart24hProps {
   liveRam?: number;
 }
 
-export const HistoryChart24h: React.FC<HistoryChart24hProps> = ({
+export const HistoryChart24h: React.FC<HistoryChart24hProps> = React.memo(({
   language,
   accentHex,
   liveCpu,
@@ -209,4 +209,4 @@ export const HistoryChart24h: React.FC<HistoryChart24hProps> = ({
       </div>
     </div>
   );
-};
+});

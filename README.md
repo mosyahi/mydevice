@@ -63,11 +63,12 @@ Most Windows monitoring and maintenance utilities force you to pick between ad-h
 
 **MyDevice** brings real-time hardware telemetry, multi-threaded Rust disk analysis, safe cleaning, and local security auditing into a single native **Rust + Tauri v2** desktop app with zero telemetry and zero ads.
 
-| Capability | MyDevice v2.6.0 | Commercial Cleaners | Typical Electron Utilities |
+| Capability | MyDevice v2.7.0 | Commercial Cleaners | Typical Electron Utilities |
 | :--- | :---: | :---: | :---: |
-| **Installer Size** | **~4.2 MB (NSIS)** | 40 – 90 MB | 80 – 150 MB |
-| **Steady-State CPU (`mydevice.exe`)** | **~0.13% (Native Win32/PDH)** | 1 – 5% + services | 1 – 4% |
-| **Core Process RAM** | **~17 MB private** | 120 – 400 MB | 200 – 500 MB |
+| **Installer Size** | **2.75 MB (NSIS, LTO)** | 40 – 90 MB | 80 – 150 MB |
+| **Steady-State CPU (`mydevice.exe`)** | **~0.1–0.3% (Native Win32/PDH)** | 1 – 5% + services | 1 – 4% |
+| **Core Process RAM** | **~15.5 MB private** | 120 – 400 MB | 200 – 500 MB |
+| **Background RAM (System Tray)** | **~18 MB total (Auto-Trim)** | 100 – 300 MB | 180 – 450 MB |
 | **Telemetry / Tracking** | **None (100% Local)** | Often bundled | Varies |
 | **Ads / Upsell Popups** | **None** | Frequent | Rare |
 | **Disk & Duplicate Engine** | **Rust (`jwalk` + `BLAKE3` + `rayon`)** | Proprietary | Single-threaded JS |
@@ -122,12 +123,13 @@ Most Windows monitoring and maintenance utilities force you to pick between ad-h
 
 - **100% Local & Zero Telemetry:** No analytics, no tracking, no accounts. Outbound requests happen only on explicit user actions (ICMP ping, optional VirusTotal hash lookup with your own key, or clicking *Check for Updates*).
 - **Strict Security Hardening:**
-  - Enforced **Content Security Policy (CSP)** in `tauri.conf.json`.
-  - Direct executable spawning in uninstaller (zero `cmd.exe` shell interpolation).
-  - Untrusted file paths passed to PowerShell via **stdin** (`Stdio::piped`) to prevent command injection.
+  - Enforced **Content Security Policy (CSP)** in `tauri.conf.json` and **least-privilege Tauri v2 Capabilities** (Mini HUD `widget` window is isolated without dialog, opener, or notification permissions).
+  - **Zero `cmd.exe` shell invocations** across the entire Rust backend — file opening and UAC elevation use native Win32 `ShellExecuteW`, and uninstallers spawn executables directly.
+  - **Symlink & NTFS Reparse-Point Protection:** Cleaner and Trash operations explicitly reject symlinks, directory junctions (`FILE_ATTRIBUTE_REPARSE_POINT`), drive roots, and critical Windows system directories.
+  - Untrusted file paths passed to PowerShell via **stdin** (`Stdio::piped`), strict RFC 4122 UUID validation for Power Plans, and **HTTPS-only + 10s timeout** on all outbound TLS requests.
   - Full HTML escaping on exported diagnostic reports.
 - **Reversible Operations:** Disk Analyzer, Duplicate Finder, Dev Project Junk, and Startup shortcut removal move items safely to the **Windows Recycle Bin** via the Rust `trash` crate. Browser cleaning never touches cookies, sessions, bookmarks, or passwords.
-- **Protected Windows Core Processes:** Critical OS processes (`System`, `csrss.exe`, `lsass.exe`, `dwm.exe`, `svchost.exe`, `explorer.exe`) cannot be bulk-terminated.
+- **Protected Windows Core Processes:** Critical OS processes (`System`, `csrss.exe`, `lsass.exe`, `dwm.exe`, `svchost.exe`, `MsMpEng.exe`, `explorer.exe`, etc.) cannot be bulk-terminated or blocked via Windows Firewall.
 
 ---
 

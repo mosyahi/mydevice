@@ -7,7 +7,7 @@ interface SparklineProps {
   height?: number;
 }
 
-export const Sparkline: React.FC<SparklineProps> = ({
+export const Sparkline: React.FC<SparklineProps> = React.memo(({
   data,
   max = 100,
   color = "#22d3ee",
@@ -55,4 +55,4 @@ export const Sparkline: React.FC<SparklineProps> = ({
       />
     </svg>
   );
-};
+});

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api } from "./api";
 import type {
@@ -11,15 +11,31 @@ import type {
 import { Titlebar } from "./components/Titlebar";
 import { Sidebar } from "./components/Sidebar";
 import { ToastContainer } from "./components/Toast";
-import { SettingsModal } from "./components/SettingsModal";
-import { CommandPalette } from "./components/CommandPalette";
 import { DashboardPage } from "./pages/DashboardPage";
-import { ProcessesPage } from "./pages/ProcessesPage";
-import { StoragePage } from "./pages/StoragePage";
-import { SecurityPage } from "./pages/SecurityPage";
-import { ToolsPage } from "./pages/ToolsPage";
-import { HelpPage } from "./pages/HelpPage";
 import { formatBytes } from "./utils/format";
+
+// Lazy-load secondary pages & modals to keep startup JS heap & WebView2 memory lean
+const ProcessesPage = lazy(() =>
+  import("./pages/ProcessesPage").then((m) => ({ default: m.ProcessesPage }))
+);
+const StoragePage = lazy(() =>
+  import("./pages/StoragePage").then((m) => ({ default: m.StoragePage }))
+);
+const SecurityPage = lazy(() =>
+  import("./pages/SecurityPage").then((m) => ({ default: m.SecurityPage }))
+);
+const ToolsPage = lazy(() =>
+  import("./pages/ToolsPage").then((m) => ({ default: m.ToolsPage }))
+);
+const HelpPage = lazy(() =>
+  import("./pages/HelpPage").then((m) => ({ default: m.HelpPage }))
+);
+const SettingsModal = lazy(() =>
+  import("./components/SettingsModal").then((m) => ({ default: m.SettingsModal }))
+);
+const CommandPalette = lazy(() =>
+  import("./components/CommandPalette").then((m) => ({ default: m.CommandPalette }))
+);
 
 const HISTORY_LIMIT = 45;
 const SETTINGS_KEY = "mydevice_settings_v25";
@@ -481,65 +497,77 @@ export default function App() {
                 onToast={pushToast}
               />
             )}
-            {activeTab === "processes" && (
-              <ProcessesPage
-                isVisible={windowVisible}
-                language={settings.language}
-                onToast={pushToast}
-              />
-            )}
-            {activeTab === "storage" && <StoragePage onToast={pushToast} />}
-            {activeTab === "security" && (
-              <SecurityPage
-                watchdogEvents={watchdogEvents}
-                onClearWatchdog={() => setWatchdogEvents([])}
-                onToast={pushToast}
-              />
-            )}
-            {activeTab === "tools" && <ToolsPage onToast={pushToast} />}
-            {activeTab === "help" && (
-              <HelpPage language={settings.language} onToast={pushToast} />
-            )}
+            <Suspense
+              fallback={
+                <div className="h-full flex items-center justify-center text-xs text-slate-500">
+                  {settings.language === "en" ? "Loading module..." : "Memuat modul..."}
+                </div>
+              }
+            >
+              {activeTab === "processes" && (
+                <ProcessesPage
+                  isVisible={windowVisible}
+                  language={settings.language}
+                  onToast={pushToast}
+                />
+              )}
+              {activeTab === "storage" && <StoragePage onToast={pushToast} />}
+              {activeTab === "security" && (
+                <SecurityPage
+                  watchdogEvents={watchdogEvents}
+                  onClearWatchdog={() => setWatchdogEvents([])}
+                  onToast={pushToast}
+                />
+              )}
+              {activeTab === "tools" && <ToolsPage onToast={pushToast} />}
+              {activeTab === "help" && (
+                <HelpPage language={settings.language} onToast={pushToast} />
+              )}
+            </Suspense>
           </div>
         </main>
       </div>
 
       {showSettings && (
-        <SettingsModal
-          settings={settings}
-          onChange={updateSettings}
-          onRunAutoCleanNow={() => handleRunAutoClean()}
-          onClose={() => setShowSettings(false)}
-          onToast={pushToast}
-        />
+        <Suspense fallback={null}>
+          <SettingsModal
+            settings={settings}
+            onChange={updateSettings}
+            onRunAutoCleanNow={() => handleRunAutoClean()}
+            onClose={() => setShowSettings(false)}
+            onToast={pushToast}
+          />
+        </Suspense>
       )}
 
       {showPalette && (
-        <CommandPalette
-          language={settings.language}
-          onClose={() => setShowPalette(false)}
-          onNavigate={setActiveTab}
-          onQuickAction={handleQuickAction}
-          onTrimRam={handleTrimRam}
-          onExportReport={() =>
-            api
-              .exportHealthReport()
-              .then((p) =>
-                pushToast(
-                  "success",
-                  settings.language === "en"
-                    ? `HTML report saved: ${p}`
-                    : `Laporan HTML dibuat: ${p}`
+        <Suspense fallback={null}>
+          <CommandPalette
+            language={settings.language}
+            onClose={() => setShowPalette(false)}
+            onNavigate={setActiveTab}
+            onQuickAction={handleQuickAction}
+            onTrimRam={handleTrimRam}
+            onExportReport={() =>
+              api
+                .exportHealthReport()
+                .then((p) =>
+                  pushToast(
+                    "success",
+                    settings.language === "en"
+                      ? `HTML report saved: ${p}`
+                      : `Laporan HTML dibuat: ${p}`
+                  )
                 )
-              )
-              .catch((e) => pushToast("error", String(e)))
-          }
-          onToggleFocus={handleToggleFocusMode}
-          onToggleWidget={handleToggleWidget}
-          onToggleLightMode={() =>
-            updateSettings({ ...settings, lightMode: !settings.lightMode })
-          }
-        />
+                .catch((e) => pushToast("error", String(e)))
+            }
+            onToggleFocus={handleToggleFocusMode}
+            onToggleWidget={handleToggleWidget}
+            onToggleLightMode={() =>
+              updateSettings({ ...settings, lightMode: !settings.lightMode })
+            }
+          />
+        </Suspense>
       )}
 
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
