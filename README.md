@@ -63,7 +63,7 @@ Most Windows monitoring and maintenance utilities force you to pick between ad-h
 
 **MyDevice** brings real-time hardware telemetry, multi-threaded Rust disk analysis, safe cleaning, and local security auditing into a single native **Rust + Tauri v2** desktop app with zero telemetry and zero ads.
 
-| Capability | MyDevice v2.7.0 | Commercial Cleaners | Typical Electron Utilities |
+| Capability | MyDevice v2.8.0 | Commercial Cleaners | Typical Electron Utilities |
 | :--- | :---: | :---: | :---: |
 | **Installer Size** | **2.75 MB (NSIS, LTO)** | 40 – 90 MB | 80 – 150 MB |
 | **Steady-State CPU (`mydevice.exe`)** | **~0.1–0.3% (Native Win32/PDH)** | 1 – 5% + services | 1 – 4% |
@@ -81,7 +81,8 @@ Most Windows monitoring and maintenance utilities force you to pick between ad-h
 
 ### 1. Real-Time System Overview Dashboard
 - **System Health Insight Banner & Quick Actions:** Live 1-line status diagnosis (RAM pressure, low disk C:, active camera/mic) alongside 1-click *Safe RAM Trim* (`K32EmptyWorkingSet`), *Quick Clean*, *Flush DNS*, *Focus Mode*, *Export HTML*, *Compact / Full View* toggle, and inline *Power Plan* switching.
-- **Persistent 24-Hour Telemetry History:** Lightweight local 1-minute ring buffer (`%LOCALAPPDATA%\MyDevice\telemetry_24h.json`, ~90 KB max) with `1H` / `6H` / `24H` CPU & RAM trend visualization and Peak/Avg stats — plus live System Tray hover tooltip (CPU, RAM GB, GPU, Temp, Battery).
+- **Live Taskbar Temperature Icon (Core Temp Mode):** Continuously renders a high-contrast, color-coded temperature badge (`<55°C` Sky Blue, `55–74°C` Amber, `>=75°C` Coral Red) directly in the Windows System Tray via native PDH ACPI thermal zones (no Admin required, runs in background at <0.05% CPU even while minimized to tray), toggleable from Settings or the Tray right-click menu.
+- **Persistent 24-Hour Telemetry History:** Lightweight local 1-minute ring buffer (`%LOCALAPPDATA%\MyDevice\telemetry_24h.json`, ~90 KB max) with `1H` / `6H` / `24H` CPU & RAM trend visualization and Peak/Avg stats — plus live System Tray hover tooltip (Temp, CPU, RAM GB, GPU, Battery).
 - **Processor & Per-Thread Matrix:** Global CPU load, clock speed, physical/logical core count, sparkline history, and live per-thread distribution grid.
 - **Memory & Swap:** Used, available, and pagefile/swap usage in real time.
 - **GPU & Accurate 64-Bit VRAM:** Live GPU load, temperature, and exact 64-bit VRAM detection (reads `nvidia-smi` for NVIDIA GPUs and 64-bit Windows Display Class Registry `qwMemorySize` for Intel Arc / AMD / iGPUs to avoid the 32-bit WMI 2 GB/4 GB cap).

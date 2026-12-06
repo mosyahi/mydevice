@@ -4,6 +4,7 @@ mod monitor;
 mod security;
 mod storage;
 mod tools;
+mod tray_icon;
 mod win_telemetry;
 
 use models::{
@@ -14,8 +15,11 @@ use models::{
     ScheduledTaskItem, SecurityAuditReport, StartupItem, StorageAnalysis, SuspiciousProcess,
     SystemEventItem, SystemSnapshot, UpdateCheckResult,
 };
-use monitor::MonitorState;
-use std::sync::{Arc, Mutex};
+use monitor::{MonitorState, TrayLiveMetric};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+};
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
@@ -23,6 +27,104 @@ use tauri::{
 };
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 use tauri_plugin_notification::NotificationExt;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TrayIconRenderKey {
+    DefaultLogo,
+    TempC(i32),
+    CpuPct(i32),
+}
+
+struct TrayTempState {
+    enabled: AtomicBool,
+    last_key: Mutex<Option<TrayIconRenderKey>>,
+}
+
+impl TrayTempState {
+    fn new(enabled: bool) -> Self {
+        Self {
+            enabled: AtomicBool::new(enabled),
+            last_key: Mutex::new(None),
+        }
+    }
+}
+
+fn apply_tray_live_metric(
+    app: &AppHandle,
+    tray_state: &TrayTempState,
+    metric: &TrayLiveMetric,
+    force_icon: bool,
+) {
+    let Some(tray) = app.tray_by_id("main_tray") else {
+        return;
+    };
+
+    let temp_part = metric
+        .primary_temp_c
+        .map(|t| {
+            if metric.temp_label.is_empty() {
+                format!("{:.0}°C · ", t)
+            } else {
+                format!("{:.0}°C ({}) · ", t, metric.temp_label)
+            }
+        })
+        .unwrap_or_default();
+    let gpu_part = metric
+        .gpu_percent
+        .map(|u| format!(" · GPU {:.0}%", u))
+        .unwrap_or_default();
+    let bat_part = metric
+        .battery_percent
+        .map(|b| format!(" · Bat {}%", b))
+        .unwrap_or_default();
+    let tip = format!(
+        "MyDevice — {}CPU {:.0}% · RAM {:.0}% ({:.1}/{:.1} GB){}{}",
+        temp_part,
+        metric.cpu_percent,
+        metric.ram_percent,
+        metric.mem_used_gb,
+        metric.mem_total_gb,
+        gpu_part,
+        bat_part
+    );
+    let _ = tray.set_tooltip(Some(tip));
+
+    let enabled = tray_state.enabled.load(Ordering::Relaxed);
+    let desired_key = if !enabled {
+        TrayIconRenderKey::DefaultLogo
+    } else if let Some(temp_c) = metric.primary_temp_c {
+        TrayIconRenderKey::TempC(temp_c.round() as i32)
+    } else {
+        TrayIconRenderKey::CpuPct(metric.cpu_percent.round() as i32)
+    };
+
+    let should_update = if let Ok(mut guard) = tray_state.last_key.lock() {
+        if force_icon || *guard != Some(desired_key) {
+            *guard = Some(desired_key);
+            true
+        } else {
+            false
+        }
+    } else {
+        force_icon
+    };
+
+    if should_update {
+        match desired_key {
+            TrayIconRenderKey::DefaultLogo => {
+                if let Some(icon) = app.default_window_icon() {
+                    let _ = tray.set_icon(Some(icon.clone()));
+                }
+            }
+            TrayIconRenderKey::TempC(v) => {
+                let _ = tray.set_icon(Some(tray_icon::build_temperature_tray_image(v as f32)));
+            }
+            TrayIconRenderKey::CpuPct(v) => {
+                let _ = tray.set_icon(Some(tray_icon::build_cpu_fallback_tray_image(v as f32)));
+            }
+        }
+    }
+}
 
 fn show_main_window_internal(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
@@ -100,40 +202,60 @@ fn toggle_widget_internal(app: &AppHandle) -> Result<bool, String> {
 async fn get_system_snapshot(
     app: AppHandle,
     state: State<'_, Arc<Mutex<MonitorState>>>,
+    tray_state: State<'_, Arc<TrayTempState>>,
 ) -> Result<SystemSnapshot, String> {
     let st = Arc::clone(state.inner());
     let snap = tauri::async_runtime::spawn_blocking(move || monitor::capture_snapshot(&st))
         .await
         .map_err(|e| format!("Gagal mengambil snapshot: {e}"))??;
 
-    // Live System Tray Tooltip update (CPU, RAM GB, GPU, Temp, Battery)
-    if let Some(tray) = app.tray_by_id("main_tray") {
-        let mem_used_gb = snap.memory_used as f64 / 1_073_741_824.0;
-        let mem_tot_gb = snap.memory_total as f64 / 1_073_741_824.0;
-        let gpu_part = snap
-            .gpu
-            .as_ref()
-            .and_then(|g| g.utilization_percent)
-            .map(|u| format!(" · GPU {:.0}%", u))
-            .unwrap_or_default();
-        let temp_part = snap
+    // Keep live System Tray temperature icon & tooltip in sync immediately on dashboard ticks
+    let live_metric = TrayLiveMetric {
+        primary_temp_c: snap.temperatures.first().map(|t| t.celsius),
+        temp_label: snap
             .temperatures
             .first()
-            .map(|t| format!(" · {:.0}°C", t.celsius))
-            .unwrap_or_default();
-        let bat_part = snap
-            .battery
-            .as_ref()
-            .map(|b| format!(" · Bat {}%", b.percent))
-            .unwrap_or_default();
-        let tip = format!(
-            "MyDevice — CPU {:.0}% · RAM {:.0}% ({:.1}/{:.1} GB){}{}{}",
-            snap.cpu_usage, snap.memory_percent, mem_used_gb, mem_tot_gb, gpu_part, temp_part, bat_part
-        );
-        let _ = tray.set_tooltip(Some(tip));
-    }
+            .map(|t| t.label.clone())
+            .unwrap_or_default(),
+        cpu_percent: snap.cpu_usage,
+        ram_percent: snap.memory_percent,
+        mem_used_gb: snap.memory_used as f64 / 1_073_741_824.0,
+        mem_total_gb: snap.memory_total as f64 / 1_073_741_824.0,
+        gpu_percent: snap.gpu.as_ref().and_then(|g| g.utilization_percent),
+        battery_percent: snap.battery.as_ref().map(|b| b.percent),
+    };
+    apply_tray_live_metric(&app, tray_state.inner(), &live_metric, false);
 
     Ok(snap)
+}
+
+#[tauri::command]
+async fn set_tray_temp_mode(
+    app: AppHandle,
+    enabled: bool,
+    state: State<'_, Arc<Mutex<MonitorState>>>,
+    tray_state: State<'_, Arc<TrayTempState>>,
+) -> Result<bool, String> {
+    tray_state.enabled.store(enabled, Ordering::Relaxed);
+    let st = Arc::clone(state.inner());
+    let ts = Arc::clone(tray_state.inner());
+    if let Ok(Ok(metric)) =
+        tauri::async_runtime::spawn_blocking(move || monitor::sample_tray_live_metric(&st)).await
+    {
+        apply_tray_live_metric(&app, &ts, &metric, true);
+    } else if !enabled {
+        if let Some(tray) = app.tray_by_id("main_tray") {
+            if let Some(icon) = app.default_window_icon() {
+                let _ = tray.set_icon(Some(icon.clone()));
+            }
+        }
+    }
+    Ok(enabled)
+}
+
+#[tauri::command]
+fn get_tray_temp_mode(tray_state: State<'_, Arc<TrayTempState>>) -> bool {
+    tray_state.enabled.load(Ordering::Relaxed)
 }
 
 #[tauri::command]
@@ -524,6 +646,7 @@ pub fn run() {
                 .build(),
         )
         .manage(Arc::new(Mutex::new(MonitorState::new())))
+        .manage(Arc::new(TrayTempState::new(true)))
         .setup(move |app| {
             // Register Ctrl+Shift+M globally (ignore if already bound by another app)
             let _ = app.global_shortcut().register(toggle_shortcut);
@@ -554,13 +677,28 @@ pub fn run() {
 
             let show_i = MenuItem::with_id(app, "show", "Buka MyDevice (Ctrl+Shift+M)", true, None::<&str>)?;
             let widget_i = MenuItem::with_id(app, "widget", "Toggle Mini HUD Widget", true, None::<&str>)?;
+            let tray_temp_i = MenuItem::with_id(
+                app,
+                "toggle_tray_temp",
+                "Toggle Suhu di Taskbar (Core Temp)",
+                true,
+                None::<&str>,
+            )?;
             let balanced_i = MenuItem::with_id(app, "plan_balanced", "Power: Balanced", true, None::<&str>)?;
             let saver_i = MenuItem::with_id(app, "plan_saver", "Power: Power Saver", true, None::<&str>)?;
             let high_i = MenuItem::with_id(app, "plan_high", "Power: High Performance", true, None::<&str>)?;
             let quit_i = MenuItem::with_id(app, "quit", "Keluar", true, None::<&str>)?;
             let menu = Menu::with_items(
                 app,
-                &[&show_i, &widget_i, &balanced_i, &saver_i, &high_i, &quit_i],
+                &[
+                    &show_i,
+                    &widget_i,
+                    &tray_temp_i,
+                    &balanced_i,
+                    &saver_i,
+                    &high_i,
+                    &quit_i,
+                ],
             )?;
 
             let mut tray_builder = TrayIconBuilder::with_id("main_tray")
@@ -575,6 +713,19 @@ pub fn run() {
                         let handle = app.clone();
                         tauri::async_runtime::spawn(async move {
                             let _ = toggle_widget_internal(&handle);
+                        });
+                    }
+                    "toggle_tray_temp" => {
+                        let handle = app.clone();
+                        let tray_st = Arc::clone(app.state::<Arc<TrayTempState>>().inner());
+                        let next_enabled = !tray_st.enabled.load(Ordering::Relaxed);
+                        tray_st.enabled.store(next_enabled, Ordering::Relaxed);
+                        let _ = app.emit("mydevice://tray-temp-changed", next_enabled);
+                        let mon = Arc::clone(app.state::<Arc<Mutex<MonitorState>>>().inner());
+                        std::thread::spawn(move || {
+                            if let Ok(metric) = monitor::sample_tray_live_metric(&mon) {
+                                apply_tray_live_metric(&handle, &tray_st, &metric, true);
+                            }
                         });
                     }
                     "plan_balanced" => {
@@ -614,10 +765,30 @@ pub fn run() {
             }
 
             let _tray = tray_builder.build(app)?;
+
+            // Continuous ultra-lightweight native background loop (runs every 3s even when minimized to tray)
+            let bg_handle = app.handle().clone();
+            let bg_mon = Arc::clone(app.state::<Arc<Mutex<MonitorState>>>().inner());
+            let bg_tray = Arc::clone(app.state::<Arc<TrayTempState>>().inner());
+            let _ = std::thread::Builder::new()
+                .name("mydevice-tray-temp".to_string())
+                .spawn(move || {
+                    // Initial quick update right after launch
+                    std::thread::sleep(std::time::Duration::from_millis(650));
+                    loop {
+                        if let Ok(metric) = monitor::sample_tray_live_metric(&bg_mon) {
+                            apply_tray_live_metric(&bg_handle, &bg_tray, &metric, false);
+                        }
+                        std::thread::sleep(std::time::Duration::from_secs(3));
+                    }
+                });
+
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             get_system_snapshot,
+            set_tray_temp_mode,
+            get_tray_temp_mode,
             get_processes,
             kill_process,
             kill_app_by_name,
