@@ -571,7 +571,45 @@ pub fn analyze_storage_path(root_str: &str) -> Result<StorageAnalysis, String> {
     })
 }
 
+/// Detects Windows cloud-only placeholder files (OneDrive Files On-Demand, iCloud Drive, Dropbox Smart Sync)
+/// so reading/hashing never triggers automatic cloud downloads over the internet.
+#[cfg(windows)]
+const FILE_ATTRIBUTE_OFFLINE: u32 = 0x0000_1000;
+#[cfg(windows)]
+const FILE_ATTRIBUTE_RECALL_ON_OPEN: u32 = 0x0004_0000;
+#[cfg(windows)]
+const FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
+
+fn is_cloud_only_attributes(attrs: u32) -> bool {
+    const CLOUD_MASK: u32 = 0x0000_1000 | 0x0004_0000 | 0x0040_0000;
+    (attrs & CLOUD_MASK) != 0
+}
+
+fn is_cloud_only_metadata(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        let _ = (FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_RECALL_ON_OPEN, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS);
+        is_cloud_only_attributes(meta.file_attributes())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = meta;
+        false
+    }
+}
+
+fn is_cloud_only_path(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .map(|m| is_cloud_only_metadata(&m))
+        .unwrap_or(false)
+}
+
 fn partial_blake3_hash(path: &Path) -> Option<[u8; 32]> {
+    // Defense-in-depth: never open cloud-only placeholders or symlinks (prevents OneDrive auto-download)
+    if is_cloud_only_path(path) || is_reparse_point(path) {
+        return None;
+    }
     let mut file = File::open(path).ok()?;
     let mut buf = [0u8; 8192];
     let n = file.read(&mut buf).ok()?;
@@ -579,6 +617,9 @@ fn partial_blake3_hash(path: &Path) -> Option<[u8; 32]> {
 }
 
 fn full_blake3_hash(path: &Path) -> Option<String> {
+    if is_cloud_only_path(path) || is_reparse_point(path) {
+        return None;
+    }
     let mut file = File::open(path).ok()?;
     let mut hasher = blake3::Hasher::new();
     let mut buf = vec![0u8; 65536];
@@ -599,18 +640,52 @@ pub fn find_duplicate_files(root_str: &str, min_size_bytes: u64) -> Result<Dupli
         return Err(format!("Folder tidak ditemukan: {}", root_str));
     }
 
+    // If user scans their entire %USERPROFILE% or drive root, skip internal AppData/system folders
+    // (if user explicitly selects a subfolder inside AppData, allow scanning it).
+    let root_norm = root.to_string_lossy().trim_end_matches('\\').to_lowercase();
+    let skip_appdata = !root_norm.contains("\\appdata");
+
     let mut by_size: HashMap<u64, Vec<PathBuf>> = HashMap::new();
     let mut scanned_files: usize = 0;
 
     for entry in JWalkDir::new(&root)
         .skip_hidden(false)
         .follow_links(false)
+        .process_read_dir(move |_depth, _path, _state, children| {
+            children.iter_mut().for_each(|dir_entry_res| {
+                if let Ok(dir_entry) = dir_entry_res {
+                    let ft = dir_entry.file_type();
+                    if ft.is_dir() {
+                        let name = dir_entry.file_name().to_string_lossy().to_lowercase();
+                        let should_skip_dir = matches!(
+                            name.as_str(),
+                            ".git"
+                                | "$recycle.bin"
+                                | "system volume information"
+                                | "winsxs"
+                                | "node_modules"
+                                | ".cargo"
+                                | ".gradle"
+                                | ".rustup"
+                        ) || (skip_appdata && name == "appdata");
+
+                        if should_skip_dir || is_reparse_point(&dir_entry.path()) {
+                            dir_entry.read_children_path = None;
+                        }
+                    }
+                }
+            });
+        })
         .into_iter()
         .flatten()
     {
         if entry.file_type().is_file() {
-            scanned_files += 1;
             if let Ok(meta) = entry.metadata() {
+                // Skip OneDrive / iCloud cloud-only placeholders & symlinks before counting or hashing
+                if is_cloud_only_metadata(&meta) || is_reparse_point(&entry.path()) {
+                    continue;
+                }
+                scanned_files += 1;
                 let sz = meta.len();
                 if sz >= min_size_bytes.max(1024) {
                     by_size.entry(sz).or_default().push(entry.path());
@@ -947,5 +1022,15 @@ mod tests {
         assert!(is_protected_system_path(Path::new("C:\\Windows\\System32\\cmd.exe")));
         assert!(is_protected_system_path(Path::new("C:\\Program Files")));
         assert!(!is_protected_system_path(Path::new("C:\\Projects\\demo\\node_modules")));
+    }
+
+    #[test]
+    fn cloud_only_placeholder_attributes_are_detected() {
+        assert!(is_cloud_only_attributes(0x0000_1000)); // FILE_ATTRIBUTE_OFFLINE
+        assert!(is_cloud_only_attributes(0x0004_0000)); // FILE_ATTRIBUTE_RECALL_ON_OPEN
+        assert!(is_cloud_only_attributes(0x0040_0000)); // FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
+        assert!(is_cloud_only_attributes(0x0040_0020)); // ARCHIVE | RECALL_ON_DATA_ACCESS
+        assert!(!is_cloud_only_attributes(0x0000_0020)); // Normal FILE_ATTRIBUTE_ARCHIVE
+        assert!(!is_cloud_only_attributes(0x0000_0080)); // Normal FILE_ATTRIBUTE_NORMAL
     }
 }
