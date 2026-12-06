@@ -56,6 +56,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   autoCleanLowDiskGb: 20,
   lastAutoCleanAt: null,
   lastAutoCleanFreed: 0,
+  trayTempIcon: true,
 };
 
 function loadSettings(): AppSettings {
@@ -105,6 +106,36 @@ export default function App() {
     document.documentElement.setAttribute("data-accent", settings.theme);
     document.documentElement.classList.toggle("light-theme", settings.lightMode);
   }, [settings.theme, settings.lightMode]);
+
+  // Sync live taskbar temperature icon mode with Rust System Tray backend
+  useEffect(() => {
+    api.setTrayTempMode(settings.trayTempIcon).catch(() => {});
+  }, [settings.trayTempIcon]);
+
+  // Stay in sync when user toggles Core Temp mode from System Tray right-click menu
+  useEffect(() => {
+    let unlisten: (() => void) | null = null;
+    listen<boolean>("mydevice://tray-temp-changed", (event) => {
+      const enabled = Boolean(event.payload);
+      setSettings((prev) => {
+        if (prev.trayTempIcon === enabled) return prev;
+        const next = { ...prev, trayTempIcon: enabled };
+        try {
+          localStorage.setItem(SETTINGS_KEY, JSON.stringify(next));
+        } catch {
+          // ignore
+        }
+        return next;
+      });
+    })
+      .then((fn) => {
+        unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      if (unlisten) unlisten();
+    };
+  }, []);
 
   // Ctrl+K Global In-App Command Palette Listener
   useEffect(() => {

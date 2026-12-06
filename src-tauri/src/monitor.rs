@@ -40,6 +40,7 @@ pub struct MonitorState {
     pub cached_battery: Option<BatteryQuickInfo>,
     pub cached_gpu: Option<GpuMetric>,
     pub cached_gpu_static: Option<(String, Option<u64>)>,
+    pub cached_pdh_temps: Vec<TempReading>,
     pub cached_disk_io: (u64, u64),
     pub cached_hostname: String,
     pub cached_os_version: String,
@@ -72,6 +73,7 @@ impl MonitorState {
             cached_battery: None,
             cached_gpu: None,
             cached_gpu_static: None,
+            cached_pdh_temps: Vec::new(),
             cached_disk_io: (0, 0),
             cached_hostname: String::new(),
             cached_os_version: String::new(),
@@ -111,6 +113,15 @@ impl MonitorState {
 
             self.is_admin = check_is_admin();
             self.pdh = PdhTelemetry::new();
+            if let Some(sample) = self.pdh.as_mut().map(|p| p.sample()) {
+                if !sample.thermal_zones_c.is_empty() {
+                    self.cached_pdh_temps = sample
+                        .thermal_zones_c
+                        .into_iter()
+                        .map(|(label, celsius)| TempReading { label, celsius })
+                        .collect();
+                }
+            }
             self.cached_gpu_static = get_gpu_adapter_static();
             self.cached_battery = get_battery_native();
             self.cached_gpu = fetch_nvidia_gpu_metric(&mut self.has_nvidia_smi).or_else(|| {
@@ -354,6 +365,13 @@ pub fn capture_snapshot(state: &Mutex<MonitorState>) -> Result<SystemSnapshot, S
             {
                 guard.cached_disk_io = (r, w);
             }
+            if !sample.thermal_zones_c.is_empty() {
+                guard.cached_pdh_temps = sample
+                    .thermal_zones_c
+                    .into_iter()
+                    .map(|(label, celsius)| TempReading { label, celsius })
+                    .collect();
+            }
             if guard.has_nvidia_smi == Some(false) {
                 if let Some((name, total_mb)) = guard.cached_gpu_static.as_ref() {
                     let prev_util = guard
@@ -476,17 +494,7 @@ pub fn capture_snapshot(state: &Mutex<MonitorState>) -> Result<SystemSnapshot, S
         })
         .collect();
 
-    let temperatures: Vec<TempReading> = guard
-        .components
-        .iter()
-        .filter_map(|c| {
-            c.temperature().map(|t| TempReading {
-                label: c.label().to_string(),
-                celsius: t,
-            })
-        })
-        .filter(|t| t.celsius > 0.0 && t.celsius < 150.0)
-        .collect();
+    let temperatures = collect_merged_temperatures(&guard);
 
     // Record persistent 24-hour telemetry history sample (1 sample/minute, ~90KB ring buffer)
     let gpu_pct = guard
@@ -764,4 +772,137 @@ pub fn get_telemetry_history(state: &Mutex<MonitorState>, hours: u32) -> Result<
         .lock()
         .map_err(|_| "Gagal mengunci state monitor".to_string())?;
     Ok(guard.history.query_hours(hours))
+}
+
+fn collect_merged_temperatures(guard: &MonitorState) -> Vec<TempReading> {
+    let mut temps: Vec<TempReading> = guard
+        .components
+        .iter()
+        .filter_map(|c| {
+            c.temperature().map(|t| TempReading {
+                label: c.label().to_string(),
+                celsius: (t * 10.0).round() / 10.0,
+            })
+        })
+        .filter(|t| t.celsius > 5.0 && t.celsius < 125.0)
+        .collect();
+
+    for pt in &guard.cached_pdh_temps {
+        if pt.celsius > 5.0
+            && pt.celsius < 125.0
+            && !temps.iter().any(|e| e.label.eq_ignore_ascii_case(&pt.label))
+        {
+            temps.push(pt.clone());
+        }
+    }
+
+    if let Some(gpu_t) = guard.cached_gpu.as_ref().and_then(|g| g.temperature_c) {
+        if gpu_t > 5.0
+            && gpu_t < 125.0
+            && !temps.iter().any(|e| e.label.to_lowercase().contains("gpu"))
+        {
+            temps.push(TempReading {
+                label: "GPU".to_string(),
+                celsius: (gpu_t * 10.0).round() / 10.0,
+            });
+        }
+    }
+
+    temps.sort_by(|a, b| {
+        b.celsius
+            .partial_cmp(&a.celsius)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    temps
+}
+
+#[derive(Debug, Clone)]
+pub struct TrayLiveMetric {
+    pub primary_temp_c: Option<f32>,
+    pub temp_label: String,
+    pub cpu_percent: f32,
+    pub ram_percent: f32,
+    pub mem_used_gb: f64,
+    pub mem_total_gb: f64,
+    pub gpu_percent: Option<f32>,
+    pub battery_percent: Option<u8>,
+}
+
+/// Ultra-lightweight (< 1ms) background telemetry tick for continuous System Tray temperature icon & tooltip.
+/// Never enumerates processes and never spawns PowerShell; safe to call every 3s even while hidden in tray.
+pub fn sample_tray_live_metric(state: &Mutex<MonitorState>) -> Result<TrayLiveMetric, String> {
+    let mut guard = state
+        .lock()
+        .map_err(|_| "Gagal mengunci state monitor".to_string())?;
+    guard.ensure_initialized();
+
+    // Only refresh PDH & CPU/RAM if dashboard isn't already refreshing them faster
+    if guard.last_pdh_sample.elapsed().as_millis() >= 2200 {
+        guard.sys.refresh_cpu_usage();
+        guard.sys.refresh_memory();
+        let pdh_sample = guard.pdh.as_mut().map(|p| p.sample());
+        if let Some(sample) = pdh_sample {
+            if !sample.thermal_zones_c.is_empty() {
+                guard.cached_pdh_temps = sample
+                    .thermal_zones_c
+                    .into_iter()
+                    .map(|(label, celsius)| TempReading { label, celsius })
+                    .collect();
+            }
+            if let (Some(r), Some(w)) =
+                (sample.disk_read_bytes_per_sec, sample.disk_write_bytes_per_sec)
+            {
+                guard.cached_disk_io = (r, w);
+            }
+            if guard.has_nvidia_smi == Some(false) {
+                if let Some((name, total_mb)) = guard.cached_gpu_static.as_ref() {
+                    let prev_util = guard.cached_gpu.as_ref().and_then(|g| g.utilization_percent);
+                    let prev_used = guard.cached_gpu.as_ref().and_then(|g| g.memory_used_mb);
+                    guard.cached_gpu = Some(GpuMetric {
+                        name: name.clone(),
+                        utilization_percent: sample.gpu_utilization_percent.or(prev_util),
+                        memory_used_mb: sample.gpu_vram_used_mb.or(prev_used),
+                        memory_total_mb: *total_mb,
+                        temperature_c: None,
+                        source: "DirectX / WDDM".into(),
+                    });
+                }
+            }
+        }
+        guard.last_pdh_sample = Instant::now();
+    }
+
+    if guard.last_disk_list_refresh.elapsed().as_secs() >= 6 {
+        guard.components.refresh(true);
+    }
+
+    if guard.last_battery_check.elapsed().as_secs() >= 10 {
+        guard.cached_battery = get_battery_native();
+        guard.last_battery_check = Instant::now();
+    }
+
+    let temps = collect_merged_temperatures(&guard);
+    let (primary_temp_c, temp_label) = temps
+        .first()
+        .map(|t| (Some(t.celsius), t.label.clone()))
+        .unwrap_or((None, String::new()));
+
+    let memory_total = guard.sys.total_memory();
+    let memory_used = guard.sys.used_memory();
+    let ram_percent = if memory_total > 0 {
+        (memory_used as f64 / memory_total as f64 * 100.0) as f32
+    } else {
+        0.0
+    };
+
+    Ok(TrayLiveMetric {
+        primary_temp_c,
+        temp_label,
+        cpu_percent: guard.sys.global_cpu_usage(),
+        ram_percent,
+        mem_used_gb: memory_used as f64 / 1_073_741_824.0,
+        mem_total_gb: memory_total as f64 / 1_073_741_824.0,
+        gpu_percent: guard.cached_gpu.as_ref().and_then(|g| g.utilization_percent),
+        battery_percent: guard.cached_battery.as_ref().map(|b| b.percent),
+    })
 }

@@ -35,6 +35,8 @@ import type {
 
 export const api = {
   getSystemSnapshot: () => invoke<SystemSnapshot>("get_system_snapshot"),
+  setTrayTempMode: (enabled: boolean) => invoke<boolean>("set_tray_temp_mode", { enabled }),
+  getTrayTempMode: () => invoke<boolean>("get_tray_temp_mode"),
   getProcesses: () => invoke<ProcessEntry[]>("get_processes"),
   killProcess: (pid: number, killTree = false) =>
     invoke<string>("kill_process", { pid, killTree }),

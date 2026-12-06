@@ -400,6 +400,7 @@ export interface AppSettings {
   autoCleanLowDiskGb: number;
   lastAutoCleanAt: number | null;
   lastAutoCleanFreed: number;
+  trayTempIcon: boolean;
 }
 
 export interface ToastMessage {

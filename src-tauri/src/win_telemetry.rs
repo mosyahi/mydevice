@@ -504,12 +504,27 @@ mod imp {
         results
     }
 
-    #[derive(Debug, Clone, Copy, Default)]
+    fn format_thermal_label(raw: &str, idx: usize) -> String {
+        let trimmed = raw.trim().trim_start_matches('\\');
+        let short = trimmed
+            .rsplit('.')
+            .next()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(trimmed);
+        if short.is_empty() {
+            format!("ACPI Thermal #{}", idx + 1)
+        } else {
+            format!("ACPI Thermal ({})", short)
+        }
+    }
+
+    #[derive(Debug, Clone, Default)]
     pub struct PdhSample {
         pub disk_read_bytes_per_sec: Option<u64>,
         pub disk_write_bytes_per_sec: Option<u64>,
         pub gpu_utilization_percent: Option<f32>,
         pub gpu_vram_used_mb: Option<u64>,
+        pub thermal_zones_c: Vec<(String, f32)>,
     }
 
     pub struct PdhTelemetry {
@@ -518,6 +533,8 @@ mod imp {
         disk_write: *mut c_void,
         gpu_util: *mut c_void,
         gpu_vram: *mut c_void,
+        thermal_hi: *mut c_void,
+        thermal_std: *mut c_void,
     }
 
     // SAFETY: PdhTelemetry is exclusively accessed through &mut self behind a Mutex<MonitorState>.
@@ -535,6 +552,11 @@ mod imp {
             let disk_write = add_counter(query, r"\PhysicalDisk(_Total)\Disk Write Bytes/sec");
             let gpu_util = add_counter(query, r"\GPU Engine(*)\Utilization Percentage");
             let gpu_vram = add_counter(query, r"\GPU Adapter Memory(*)\Dedicated Usage");
+            let thermal_hi = add_counter(
+                query,
+                r"\Thermal Zone Information(*)\High Precision Temperature",
+            );
+            let thermal_std = add_counter(query, r"\Thermal Zone Information(*)\Temperature");
 
             // Prime baseline sample for rate-based counters
             unsafe {
@@ -547,6 +569,8 @@ mod imp {
                 disk_write,
                 gpu_util,
                 gpu_vram,
+                thermal_hi,
+                thermal_std,
             })
         }
 
@@ -591,11 +615,41 @@ mod imp {
                 None
             };
 
+            // Native Windows ACPI Thermal Zones via PDH (works without Administrator privileges!)
+            let mut thermal_zones_c: Vec<(String, f32)> = Vec::new();
+            let hi_entries = read_array_doubles(self.thermal_hi, PDH_FMT_DOUBLE);
+            for (idx, (inst, raw)) in hi_entries.into_iter().enumerate() {
+                let c = if raw > 1000.0 {
+                    (raw / 10.0) - 273.15
+                } else {
+                    raw - 273.15
+                };
+                if (5.0..=125.0).contains(&c) {
+                    let rounded = ((c * 10.0).round() / 10.0) as f32;
+                    thermal_zones_c.push((format_thermal_label(&inst, idx), rounded));
+                }
+            }
+            if thermal_zones_c.is_empty() {
+                let std_entries = read_array_doubles(self.thermal_std, PDH_FMT_DOUBLE);
+                for (idx, (inst, raw)) in std_entries.into_iter().enumerate() {
+                    let c = if raw > 1000.0 {
+                        (raw / 10.0) - 273.15
+                    } else {
+                        raw - 273.15
+                    };
+                    if (5.0..=125.0).contains(&c) {
+                        let rounded = ((c * 10.0).round() / 10.0) as f32;
+                        thermal_zones_c.push((format_thermal_label(&inst, idx), rounded));
+                    }
+                }
+            }
+
             PdhSample {
                 disk_read_bytes_per_sec,
                 disk_write_bytes_per_sec,
                 gpu_utilization_percent,
                 gpu_vram_used_mb,
+                thermal_zones_c,
             }
         }
     }
@@ -616,12 +670,13 @@ mod imp {
 mod imp {
     use crate::models::BatteryQuickInfo;
 
-    #[derive(Debug, Clone, Copy, Default)]
+    #[derive(Debug, Clone, Default)]
     pub struct PdhSample {
         pub disk_read_bytes_per_sec: Option<u64>,
         pub disk_write_bytes_per_sec: Option<u64>,
         pub gpu_utilization_percent: Option<f32>,
         pub gpu_vram_used_mb: Option<u64>,
+        pub thermal_zones_c: Vec<(String, f32)>,
     }
 
     pub struct PdhTelemetry;

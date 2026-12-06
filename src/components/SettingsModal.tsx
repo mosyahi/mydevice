@@ -1,5 +1,5 @@
 import React from "react";
-import { X, Palette, Bell, Gauge, Keyboard, Sun, Moon, ShieldCheck, Globe, Sparkles } from "lucide-react";
+import { X, Palette, Bell, Gauge, Keyboard, Sun, Moon, ShieldCheck, Globe, Sparkles, Thermometer } from "lucide-react";
 import { api } from "../api";
 import type { AccentTheme, AppSettings } from "../types";
 import { formatBytes } from "../utils/format";
@@ -121,6 +121,31 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </button>
             ))}
           </div>
+        </div>
+
+        {/* Live Taskbar Temperature Icon (Core Temp Mode) */}
+        <div className="rounded-lg bg-slate-950 border border-slate-800 p-3 flex items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <Thermometer className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
+            <div>
+              <div className="text-xs font-semibold text-slate-100">
+                {en
+                  ? "Live Taskbar Temperature Icon (Core Temp Mode)"
+                  : "Live Temperature di Taskbar (Mode Core Temp)"}
+              </div>
+              <div className="text-[11px] text-slate-400">
+                {en
+                  ? 'Show real-time temperature directly in the Windows System Tray, even when minimized. Tip: drag the icon out of the "^" tray chevron to pin it permanently.'
+                  : 'Tampilkan angka suhu real-time langsung di ikon System Tray Windows, tetap aktif saat minimize ke tray. Tip: seret ikon dari panah "^" ke taskbar agar selalu terlihat.'}
+              </div>
+            </div>
+          </div>
+          <input
+            type="checkbox"
+            checked={settings.trayTempIcon}
+            onChange={(e) => onChange({ ...settings, trayTempIcon: e.target.checked })}
+            className="accent-blue-500 w-4 h-4 cursor-pointer shrink-0"
+          />
         </div>
 
         {/* Security Watchdog Toggle */}
