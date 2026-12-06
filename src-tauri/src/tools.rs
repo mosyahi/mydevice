@@ -3,6 +3,7 @@ use crate::models::{
     PrivacyTweakItem, UpdateCheckResult,
 };
 use crate::monitor::{capture_snapshot, run_hidden_powershell, MonitorState};
+use crate::win_telemetry::{shell_execute_open, shell_execute_runas};
 use crate::security::run_security_audit;
 use chrono::Local;
 use std::fs;
@@ -118,9 +119,28 @@ pub fn get_power_plans() -> Result<Vec<PowerPlanInfo>, String> {
     Ok(plans)
 }
 
+/// Strictly validates standard 36-char Windows Power Plan UUID/GUID (8-4-4-4-12 hex digits).
+fn is_valid_windows_guid(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    if bytes.len() != 36 {
+        return false;
+    }
+    for (i, &b) in bytes.iter().enumerate() {
+        let is_dash = i == 8 || i == 13 || i == 18 || i == 23;
+        if is_dash {
+            if b != b'-' {
+                return false;
+            }
+        } else if !b.is_ascii_hexdigit() {
+            return false;
+        }
+    }
+    true
+}
+
 pub fn set_power_plan(guid: &str) -> Result<String, String> {
     let clean = guid.trim();
-    if clean.len() < 10 || !clean.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
+    if !is_valid_windows_guid(clean) {
         return Err("GUID Power Plan tidak valid.".into());
     }
     let mut cmd = Command::new("powercfg");
@@ -377,10 +397,8 @@ th{{color:#94a3b8;font-size:11px;text-transform:uppercase}}
     fs::write(&report_path, html)
         .map_err(|e| format!("Gagal menyimpan laporan HTML: {e}"))?;
 
-    let _ = Command::new("cmd")
-        .args(["/C", "start", "", &report_path])
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn();
+    // Open report cleanly via native Win32 ShellExecuteW (no cmd.exe)
+    let _ = shell_execute_open(&report_path);
 
     Ok(report_path)
 }
@@ -481,10 +499,7 @@ pub fn run_quick_action(action: &str) -> Result<ActionResponse, String> {
                 .output()
                 .map_err(|e| format!("Gagal membuat battery report: {e}"))?;
             if out.status.success() {
-                let _ = Command::new("cmd")
-                    .args(["/C", "start", "", &report_path])
-                    .creation_flags(CREATE_NO_WINDOW)
-                    .spawn();
+                let _ = shell_execute_open(&report_path);
                 Ok(ActionResponse {
                     ok: true,
                     message: format!("Battery Report dibuat dan dibuka: {}", report_path),
@@ -524,10 +539,7 @@ pub fn run_quick_action(action: &str) -> Result<ActionResponse, String> {
             })
         }
         "open_task_manager" => {
-            let _ = Command::new("cmd")
-                .args(["/C", "start", "taskmgr"])
-                .creation_flags(CREATE_NO_WINDOW)
-                .spawn();
+            let _ = shell_execute_open("taskmgr.exe");
             Ok(ActionResponse {
                 ok: true,
                 message: "Task Manager dibuka.".into(),
@@ -545,9 +557,8 @@ pub fn run_quick_action(action: &str) -> Result<ActionResponse, String> {
         "restart_as_admin" => {
             let exe = std::env::current_exe()
                 .map_err(|e| format!("Gagal mendapatkan path aplikasi: {e}"))?;
-            let exe_str = exe.to_string_lossy().replace('\'', "''");
-            let script = format!("Start-Process -FilePath '{}' -Verb RunAs", exe_str);
-            match run_hidden_powershell(&script) {
+            let exe_str = exe.to_string_lossy().to_string();
+            match shell_execute_runas(&exe_str) {
                 Ok(_) => {
                     std::thread::spawn(|| {
                         std::thread::sleep(std::time::Duration::from_millis(350));
@@ -719,6 +730,8 @@ pub async fn check_github_updates() -> Result<UpdateCheckResult, String> {
     let api_url = "https://api.github.com/repos/mosyahi/mydevice/releases/latest";
 
     let client = reqwest::Client::builder()
+        .https_only(true)
+        .timeout(std::time::Duration::from_secs(10))
         .user_agent(format!("MyDevice/{}", current))
         .build()
         .map_err(|e| format!("Gagal membuat HTTP client: {e}"))?;
@@ -765,5 +778,18 @@ pub async fn check_github_updates() -> Result<UpdateCheckResult, String> {
             })
         }
         Err(e) => Err(format!("Gagal memeriksa pembaruan GitHub: {}", e)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_windows_power_plan_guids_strictly() {
+        assert!(is_valid_windows_guid("381b4222-f694-41f0-9685-ff5bb260df2e"));
+        assert!(!is_valid_windows_guid("381b4222-f694-41f0-9685-ff5bb260df2e;calc"));
+        assert!(!is_valid_windows_guid("short-guid"));
+        assert!(!is_valid_windows_guid("zzzzzzzz-zzzz-zzzz-zzzz-zzzzzzzzzzzz"));
     }
 }

@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default capability for MyDevice main and widget windows",
-  "windows": ["main", "widget"],
+  "description": "Least-privilege capability for MyDevice main window",
+  "windows": ["main"],
   "permissions": [
     "core:default",
     "core:window:allow-start-dragging",

@@ -299,24 +299,84 @@ pub fn scan_quick_cleaner_bytes() -> u64 {
         .sum()
 }
 
+/// Returns true if the path is a symlink or Windows NTFS reparse point / directory junction.
+/// Prevents symlink/junction traversal attacks inside %TEMP% or cleaner targets.
+fn is_reparse_point(path: &Path) -> bool {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            return true;
+        }
+    }
+    false
+}
+
+/// Blocks accidental deletion of drive roots or critical Windows OS directories.
+fn is_protected_system_path(path: &Path) -> bool {
+    let raw = path.to_string_lossy().trim().replace('/', "\\");
+    let normalized = raw.trim_end_matches('\\').to_lowercase();
+    if normalized.is_empty() || normalized.len() <= 2 {
+        return true; // e.g. "c:" or drive root
+    }
+    let blocked_exact = [
+        "c:\\windows",
+        "c:\\windows\\system32",
+        "c:\\windows\\syswow64",
+        "c:\\program files",
+        "c:\\program files (x86)",
+        "c:\\programdata",
+        "c:\\users",
+    ];
+    if blocked_exact.contains(&normalized.as_str()) {
+        return true;
+    }
+    if normalized.starts_with("c:\\windows\\system32\\")
+        || normalized.starts_with("c:\\windows\\syswow64\\")
+    {
+        return true;
+    }
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        let p_norm = profile.trim_end_matches('\\').to_lowercase();
+        if !p_norm.is_empty() && normalized == p_norm {
+            return true;
+        }
+    }
+    false
+}
+
 fn clean_directory_contents(root: &Path) -> (u64, usize, usize) {
     let mut freed: u64 = 0;
     let mut deleted: usize = 0;
     let mut skipped: usize = 0;
 
-    if !root.exists() {
+    if !root.exists() || is_reparse_point(root) {
         return (0, 0, 0);
     }
 
+    // Never follow symlinks or NTFS directory junctions during recursive cleanup
     let entries: Vec<_> = WalkDir::new(root)
+        .follow_links(false)
         .min_depth(1)
         .contents_first(true)
         .into_iter()
+        .filter_entry(|e| !is_reparse_point(e.path()))
         .flatten()
         .collect();
 
     for entry in entries {
         let p = entry.path();
+        if is_reparse_point(p) {
+            skipped += 1;
+            continue;
+        }
         if entry.file_type().is_file() {
             let len = entry.metadata().map(|m| m.len()).unwrap_or(0);
             match fs::remove_file(p) {
@@ -841,6 +901,11 @@ pub fn move_paths_to_trash(paths: Vec<String>) -> Result<CleanResult, String> {
 
     for p_str in paths {
         let p = Path::new(&p_str);
+        if is_protected_system_path(p) || is_reparse_point(p) {
+            skipped += 1;
+            details.push(format!("Ditolak demi keamanan (path sistem/symlink): {}", p_str));
+            continue;
+        }
         if !p.exists() {
             skipped += 1;
             continue;
@@ -869,4 +934,18 @@ pub fn move_paths_to_trash(paths: Vec<String>) -> Result<CleanResult, String> {
         skipped_files: skipped,
         details,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn protected_paths_cannot_be_trashed() {
+        assert!(is_protected_system_path(Path::new("C:\\")));
+        assert!(is_protected_system_path(Path::new("C:\\Windows")));
+        assert!(is_protected_system_path(Path::new("C:\\Windows\\System32\\cmd.exe")));
+        assert!(is_protected_system_path(Path::new("C:\\Program Files")));
+        assert!(!is_protected_system_path(Path::new("C:\\Projects\\demo\\node_modules")));
+    }
 }

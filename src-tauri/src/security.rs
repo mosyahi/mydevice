@@ -1042,12 +1042,16 @@ pub fn list_privacy_access(state: &Mutex<MonitorState>) -> Vec<PrivacyAccessEntr
         let mut paths = HashSet::new();
         if let Ok(mut guard) = state.lock() {
             guard.ensure_initialized();
-            guard.sys.refresh_processes_specifics(
-                ProcessesToUpdate::All,
-                false,
-                sysinfo::ProcessRefreshKind::nothing()
-                    .with_exe(sysinfo::UpdateKind::OnlyIfNotSet),
-            );
+            // Reuse fresh process snapshot from capture_snapshot (< 3s old) to avoid redundant Watchdog rescans
+            if guard.last_process_refresh.elapsed().as_secs() >= 3 {
+                guard.sys.refresh_processes_specifics(
+                    ProcessesToUpdate::All,
+                    false,
+                    sysinfo::ProcessRefreshKind::nothing()
+                        .with_exe(sysinfo::UpdateKind::OnlyIfNotSet),
+                );
+                guard.last_process_refresh = std::time::Instant::now();
+            }
             for proc_ in guard.sys.processes().values() {
                 names.insert(proc_.name().to_string_lossy().to_lowercase());
                 if let Some(exe) = proc_.exe() {
@@ -1362,7 +1366,11 @@ if ($p) {
 
     if let Some(key) = vt_api_key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty()) {
         let url = format!("https://www.virustotal.com/api/v3/files/{}", report.sha256);
-        let client = reqwest::Client::new();
+        let client = reqwest::Client::builder()
+            .https_only(true)
+            .timeout(std::time::Duration::from_secs(10))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
         match client.get(&url).header("x-apikey", key).send().await {
             Ok(resp) => {
                 let status = resp.status().as_u16();
@@ -1445,6 +1453,33 @@ if ($null -eq $rules) { Write-Output "[]" } else { @($rules) | ConvertTo-Json -C
         .map_err(|e| format!("Gagal membaca daftar rule Firewall: {e}"))
 }
 
+/// Prevents users from accidentally breaking Windows networking, Defender, or Windows Update via Firewall rules.
+fn is_protected_firewall_target(exe_path: &Path) -> bool {
+    let fname = exe_path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    let protected_bins = [
+        "svchost.exe",
+        "lsass.exe",
+        "csrss.exe",
+        "wininit.exe",
+        "services.exe",
+        "smss.exe",
+        "msmpeng.exe",
+        "nissrv.exe",
+        "securityhealthservice.exe",
+        "explorer.exe",
+        "dwm.exe",
+        "tiworker.exe",
+        "trustedinstaller.exe",
+        "wuauclt.exe",
+        "spoolsv.exe",
+        "system",
+    ];
+    protected_bins.contains(&fname.as_str())
+}
+
 pub fn block_app_firewall(exe_path: &str) -> Result<String, String> {
     if !check_is_admin() {
         return Err("Memblokir aplikasi lewat Windows Firewall memerlukan hak Administrator. Klik 'Jalankan sebagai Admin' di sidebar terlebih dahulu.".into());
@@ -1453,6 +1488,12 @@ pub fn block_app_firewall(exe_path: &str) -> Result<String, String> {
     let p = Path::new(trimmed);
     if !p.exists() || !p.is_file() {
         return Err(format!("File executable tidak ditemukan: {}", trimmed));
+    }
+    if is_protected_firewall_target(p) {
+        return Err(
+            "Proses sistem kritis Windows dilindungi dan tidak dapat diblokir demi stabilitas jaringan & Defender."
+                .into(),
+        );
     }
     let app_name = p
         .file_name()
@@ -1610,5 +1651,12 @@ mod tests {
             &running_names,
             &running_paths
         ));
+    }
+
+    #[test]
+    fn firewall_guard_protects_critical_windows_binaries() {
+        assert!(is_protected_firewall_target(Path::new("C:\\Windows\\System32\\svchost.exe")));
+        assert!(is_protected_firewall_target(Path::new("C:\\ProgramData\\Microsoft\\Windows Defender\\Platform\\MsMpEng.exe")));
+        assert!(!is_protected_firewall_target(Path::new("C:\\Program Files\\BraveSoftware\\Brave-Browser\\Application\\brave.exe")));
     }
 }

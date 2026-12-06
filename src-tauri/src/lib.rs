@@ -33,10 +33,18 @@ fn show_main_window_internal(app: &AppHandle) {
     }
 }
 
+fn schedule_background_memory_trim() {
+    std::thread::spawn(|| {
+        std::thread::sleep(std::time::Duration::from_millis(180));
+        let _ = win_telemetry::trim_self_and_webview_memory();
+    });
+}
+
 fn hide_main_window_internal(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.hide();
         let _ = win.emit("mydevice://visibility", false);
+        schedule_background_memory_trim();
     }
 }
 
@@ -468,7 +476,11 @@ fn get_user_home() -> String {
 #[tauri::command]
 fn hide_to_tray(window: tauri::Window) -> Result<(), String> {
     let _ = window.emit("mydevice://visibility", false);
-    window.hide().map_err(|e| e.to_string())
+    let res = window.hide().map_err(|e| e.to_string());
+    if res.is_ok() {
+        schedule_background_memory_trim();
+    }
+    res
 }
 
 #[tauri::command]
@@ -526,11 +538,16 @@ pub fn run() {
                     let _ = win.emit("mydevice://visibility", false);
                 }
                 let win_clone = win.clone();
+                let was_minimized = std::sync::atomic::AtomicBool::new(false);
                 win.on_window_event(move |event| {
                     if let WindowEvent::Resized(_) | WindowEvent::Focused(_) = event {
-                        let visible = win_clone.is_visible().unwrap_or(true)
-                            && !win_clone.is_minimized().unwrap_or(false);
+                        let is_min = win_clone.is_minimized().unwrap_or(false);
+                        let visible = win_clone.is_visible().unwrap_or(true) && !is_min;
                         let _ = win_clone.emit("mydevice://visibility", visible);
+                        let prev_min = was_minimized.swap(is_min, std::sync::atomic::Ordering::Relaxed);
+                        if is_min && !prev_min {
+                            schedule_background_memory_trim();
+                        }
                     }
                 });
             }

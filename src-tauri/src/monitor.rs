@@ -32,6 +32,7 @@ pub struct MonitorState {
     pub prev_pid_other_io: HashMap<u32, u64>,
     pub last_bandwidth_sample: Instant,
     pub last_net_refresh: Instant,
+    pub last_process_refresh: Instant,
     pub last_disk_list_refresh: Instant,
     pub last_battery_check: Instant,
     pub last_gpu_check: Instant,
@@ -63,6 +64,7 @@ impl MonitorState {
             prev_pid_other_io: HashMap::new(),
             last_bandwidth_sample: now,
             last_net_refresh: now,
+            last_process_refresh: now,
             last_disk_list_refresh: now,
             last_battery_check: now,
             last_gpu_check: now,
@@ -125,6 +127,7 @@ impl MonitorState {
 
             let now = Instant::now();
             self.last_net_refresh = now;
+            self.last_process_refresh = now;
             self.last_disk_list_refresh = now;
             self.last_battery_check = now;
             self.last_gpu_check = now;
@@ -313,6 +316,7 @@ pub fn capture_snapshot(state: &Mutex<MonitorState>) -> Result<SystemSnapshot, S
             .with_memory()
             .with_disk_usage(),
     );
+    guard.last_process_refresh = Instant::now();
 
     // Disk volume free space, CPU clock frequency, and thermal sensors change slowly; refresh every 5s
     if guard.last_disk_list_refresh.elapsed().as_secs() >= 5 {

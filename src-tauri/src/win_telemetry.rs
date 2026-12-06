@@ -35,6 +35,23 @@ mod imp {
         other_transfer_count: u64,
     }
 
+    #[repr(C)]
+    struct ProcessEntry32W {
+        dw_size: u32,
+        cnt_usage: u32,
+        th32_process_id: u32,
+        th32_default_heap_id: usize,
+        th32_module_id: u32,
+        cnt_threads: u32,
+        th32_parent_process_id: u32,
+        pc_pri_class_base: i32,
+        dw_flags: u32,
+        sz_exe_file: [u16; 260],
+    }
+
+    const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
+    const INVALID_HANDLE_VALUE: *mut c_void = -1isize as *mut c_void;
+    const SW_SHOWNORMAL: i32 = 1;
     const PROCESS_SET_QUOTA: u32 = 0x0100;
     const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
 
@@ -44,7 +61,124 @@ mod imp {
         fn OpenProcess(dw_desired_access: u32, b_inherit_handle: i32, dw_process_id: u32) -> *mut c_void;
         fn K32EmptyWorkingSet(h_process: *mut c_void) -> i32;
         fn GetProcessIoCounters(h_process: *mut c_void, lp_io_counters: *mut IoCounters) -> i32;
+        fn CreateToolhelp32Snapshot(dw_flags: u32, th32_process_id: u32) -> *mut c_void;
+        fn Process32FirstW(h_snapshot: *mut c_void, lppe: *mut ProcessEntry32W) -> i32;
+        fn Process32NextW(h_snapshot: *mut c_void, lppe: *mut ProcessEntry32W) -> i32;
+        fn GetLastError() -> u32;
         fn CloseHandle(h_object: *mut c_void) -> i32;
+    }
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ShellExecuteW(
+            hwnd: *mut c_void,
+            lp_operation: *const u16,
+            lp_file: *const u16,
+            lp_parameters: *const u16,
+            lp_directory: *const u16,
+            n_show_cmd: i32,
+        ) -> isize;
+    }
+
+    /// Opens a file or executable cleanly via native ShellExecuteW (zero cmd.exe shell invocation).
+    pub fn shell_execute_open(target: &str) -> Result<(), String> {
+        let op = to_wide_null("open");
+        let file = to_wide_null(target);
+        let res = unsafe {
+            ShellExecuteW(
+                ptr::null_mut(),
+                op.as_ptr(),
+                file.as_ptr(),
+                ptr::null(),
+                ptr::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if res > 32 {
+            Ok(())
+        } else {
+            Err(format!("Gagal membuka '{}' (kode ShellExecute {}).", target, res))
+        }
+    }
+
+    /// Launches an executable elevated via native Windows UAC (zero PowerShell / zero string interpolation).
+    pub fn shell_execute_runas(exe_path: &str) -> Result<(), String> {
+        let op = to_wide_null("runas");
+        let file = to_wide_null(exe_path);
+        let res = unsafe {
+            ShellExecuteW(
+                ptr::null_mut(),
+                op.as_ptr(),
+                file.as_ptr(),
+                ptr::null(),
+                ptr::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if res > 32 {
+            Ok(())
+        } else {
+            let err = unsafe { GetLastError() };
+            if err == 1223 || res == 5 {
+                Err("Permintaan Administrator dibatalkan oleh pengguna.".into())
+            } else {
+                Err(format!(
+                    "Gagal membuka ulang sebagai Administrator (kode {}).",
+                    if err != 0 { err as isize } else { res }
+                ))
+            }
+        }
+    }
+
+    /// Safely trims working-set memory of MyDevice itself AND all descendant WebView2 processes
+    /// (called automatically when hiding to System Tray to slash background RAM footprint).
+    pub fn trim_self_and_webview_memory() -> usize {
+        let self_pid = std::process::id();
+        let mut parent_map: Vec<(u32, u32)> = Vec::new();
+
+        unsafe {
+            let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if !snap.is_null() && snap != INVALID_HANDLE_VALUE {
+                let mut entry: ProcessEntry32W = std::mem::zeroed();
+                entry.dw_size = std::mem::size_of::<ProcessEntry32W>() as u32;
+                if Process32FirstW(snap, &mut entry) != 0 {
+                    loop {
+                        parent_map.push((entry.th32_process_id, entry.th32_parent_process_id));
+                        if Process32NextW(snap, &mut entry) == 0 {
+                            break;
+                        }
+                    }
+                }
+                let _ = CloseHandle(snap);
+            }
+        }
+
+        // BFS to collect self_pid + direct children + grandchildren (WebView2 renderer/GPU/network)
+        let mut targets = vec![self_pid];
+        let mut idx = 0;
+        while idx < targets.len() {
+            let cur = targets[idx];
+            idx += 1;
+            for &(pid, ppid) in &parent_map {
+                if ppid == cur && !targets.contains(&pid) {
+                    targets.push(pid);
+                }
+            }
+        }
+
+        let mut trimmed = 0usize;
+        for pid in targets {
+            unsafe {
+                let handle = OpenProcess(PROCESS_SET_QUOTA | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+                if !handle.is_null() {
+                    if K32EmptyWorkingSet(handle) != 0 {
+                        trimmed += 1;
+                    }
+                    let _ = CloseHandle(handle);
+                }
+            }
+        }
+        trimmed
     }
 
     /// Reads non-disk I/O transfer bytes (sockets/network/IPC) for a PID without requiring Admin rights.
@@ -516,11 +650,23 @@ mod imp {
     pub fn get_process_other_io_bytes(_pid: u32) -> Option<u64> {
         None
     }
+
+    pub fn shell_execute_open(_target: &str) -> Result<(), String> {
+        Err("Hanya didukung di Windows.".into())
+    }
+
+    pub fn shell_execute_runas(_exe_path: &str) -> Result<(), String> {
+        Err("Hanya didukung di Windows.".into())
+    }
+
+    pub fn trim_self_and_webview_memory() -> usize {
+        0
+    }
 }
 
 pub use imp::{
-    get_battery_native, get_gpu_adapter_static, get_process_other_io_bytes, trim_working_sets,
-    PdhTelemetry,
+    get_battery_native, get_gpu_adapter_static, get_process_other_io_bytes, shell_execute_open,
+    shell_execute_runas, trim_self_and_webview_memory, trim_working_sets, PdhTelemetry,
 };
 
 #[cfg(all(test, windows))]
@@ -541,5 +687,8 @@ mod tests {
         let sample = pdh.sample();
         println!("PDH Sample: {:?}", sample);
         assert!(sample.disk_read_bytes_per_sec.is_some(), "Should read physical disk I/O");
+
+        let trimmed = trim_self_and_webview_memory();
+        assert!(trimmed >= 1, "Should safely trim at least the current process");
     }
 }
