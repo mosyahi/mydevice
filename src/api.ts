@@ -3,6 +3,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type {
   ActionResponse,
+  AppBandwidthEntry,
   BatteryHealthReport,
   CleanResult,
   CleanerCategory,
@@ -12,6 +13,7 @@ import type {
   FileSecurityReport,
   FirewallRuleItem,
   HardwareSpec,
+  HistoryPoint,
   InstalledApp,
   LanDevice,
   NetworkConnection,
@@ -38,6 +40,8 @@ export const api = {
     invoke<string>("kill_process", { pid, killTree }),
   killAppByName: (name: string) => invoke<string>("kill_app_by_name", { name }),
   trimRam: () => invoke<RamTrimResult>("trim_ram"),
+  getAppBandwidth: () => invoke<AppBandwidthEntry[]>("get_app_bandwidth"),
+  getTelemetryHistory: (hours = 24) => invoke<HistoryPoint[]>("get_telemetry_history", { hours }),
 
   scanCleaner: () => invoke<CleanerCategory[]>("scan_cleaner"),
   scanQuickCleanerBytes: () => invoke<number>("scan_quick_cleaner_bytes"),

@@ -63,7 +63,7 @@ Most Windows monitoring and maintenance utilities force you to pick between ad-h
 
 **MyDevice** brings real-time hardware telemetry, multi-threaded Rust disk analysis, safe cleaning, and local security auditing into a single native **Rust + Tauri v2** desktop app with zero telemetry and zero ads.
 
-| Capability | MyDevice v2.5.1 | Commercial Cleaners | Typical Electron Utilities |
+| Capability | MyDevice v2.6.0 | Commercial Cleaners | Typical Electron Utilities |
 | :--- | :---: | :---: | :---: |
 | **Installer Size** | **~4.2 MB (NSIS)** | 40 – 90 MB | 80 – 150 MB |
 | **Steady-State CPU (`mydevice.exe`)** | **~0.13% (Native Win32/PDH)** | 1 – 5% + services | 1 – 4% |
@@ -79,21 +79,23 @@ Most Windows monitoring and maintenance utilities force you to pick between ad-h
 ## Features
 
 ### 1. Real-Time System Overview Dashboard
-- **System Health Insight Banner & Quick Actions:** Live 1-line status diagnosis (RAM pressure, low disk C:, active camera/mic) alongside 1-click *Safe RAM Trim* (`K32EmptyWorkingSet`), *Quick Clean*, *Flush DNS*, *Focus Mode*, *Export HTML*, and inline *Power Plan* switching.
+- **System Health Insight Banner & Quick Actions:** Live 1-line status diagnosis (RAM pressure, low disk C:, active camera/mic) alongside 1-click *Safe RAM Trim* (`K32EmptyWorkingSet`), *Quick Clean*, *Flush DNS*, *Focus Mode*, *Export HTML*, *Compact / Full View* toggle, and inline *Power Plan* switching.
+- **Persistent 24-Hour Telemetry History:** Lightweight local 1-minute ring buffer (`%LOCALAPPDATA%\MyDevice\telemetry_24h.json`, ~90 KB max) with `1H` / `6H` / `24H` CPU & RAM trend visualization and Peak/Avg stats — plus live System Tray hover tooltip (CPU, RAM GB, GPU, Temp, Battery).
 - **Processor & Per-Thread Matrix:** Global CPU load, clock speed, physical/logical core count, sparkline history, and live per-thread distribution grid.
 - **Memory & Swap:** Used, available, and pagefile/swap usage in real time.
 - **GPU & Accurate 64-Bit VRAM:** Live GPU load, temperature, and exact 64-bit VRAM detection (reads `nvidia-smi` for NVIDIA GPUs and 64-bit Windows Display Class Registry `qwMemorySize` for Intel Arc / AMD / iGPUs to avoid the 32-bit WMI 2 GB/4 GB cap).
 - **Network & Physical Disk I/O:** Live download/upload throughput, cumulative RX/TX, physical disk Read/Write speeds, Wi-Fi SSID/signal/link speed, gateway, and live ping (`1.1.1.1` / `8.8.8.8`).
 - **Top Active Applications & Cleaner Preview:** Live top-6 RAM/CPU consumers right on the dashboard plus instant cleanable cache estimates.
 
-### 2. Smart Process Manager & Dev Port Killer
+### 2. Smart Process Manager, Dev Port Killer & Per-App Bandwidth
 - **Grouped Application View:** Automatically combines multi-process apps (Brave, Chrome, Edge, VS Code, Electron apps) into one expandable row with combined RAM, CPU, and process count badge.
 - **Dev Port Manager & 1-Click Port Killer:** Inspect active listening TCP/UDP ports with instant `DEV` highlights (`3000`, `5173`, `8000`, `8080`, `3306`, `5432`, etc.) and free stuck dev servers in 1 click while protecting critical Windows system processes.
+- **Per-App Bandwidth & Socket Monitor:** Track live network/socket transfer rates, session totals, and remote endpoints per application using native Win32 `GetProcessIoCounters` — with 1-click **Block Internet** in Windows Firewall directly from any row.
 - **Complete App Termination:** End an entire multi-process application cleanly in one click (`taskkill /F /T /IM`), or expand to inspect and terminate individual PIDs.
 - **Search, Sort & Inspect:** Instant search by name, port, PID, or path + 1-click **Open File Location** in Windows Explorer.
 
 ### 3. Storage & Cleaning Suite
-- **Safe System & Developer Cleaner:** Preview exact sizes and file counts before cleaning `%TEMP%`, Recycle Bin, browser caches (Chrome, Edge, Brave, Firefox — *never touches logins or cookies*), crash dumps, shader caches, and developer caches (`npm`, `pnpm`, `Yarn`, `Cargo`, `pip`, `uv`, `Gradle`).
+- **Safe System & Developer Cleaner + Scheduled Auto-Clean:** Preview exact sizes and file counts before cleaning `%TEMP%`, Recycle Bin, browser caches (Chrome, Edge, Brave, Firefox — *never touches logins or cookies*), crash dumps, shader caches, and developer caches (`npm`, `pnpm`, `Yarn`, `Cargo`, `pip`, `uv`, `Gradle`) — plus optional scheduled & low-disk `%TEMP%` auto-clean in Settings.
 - **Visual Interactive Treemap & Disk Analyzer:** Parallel Rust `jwalk` directory traversal with click-to-drill-down treemap tiles and Top 50 largest individual files.
 - **BLAKE3 Duplicate File Finder:** 3-stage parallel deduplication (exact size → 8 KB partial **BLAKE3** → full **BLAKE3**) with auto-select extra copies and safe Recycle Bin removal.
 - **Dev Project Junk & Installed Apps Manager:** Find heavy `node_modules`, Rust `target`, `.venv`, `.next`, and `__pycache__` folders, and browse/uninstall installed Windows apps directly from Registry.
@@ -105,7 +107,7 @@ Most Windows monitoring and maintenance utilities force you to pick between ad-h
 - **LAN / Wi-Fi Device Scanner:** Discovers active devices on your local network (IP, MAC address, interface) from the Windows ARP table.
 - **Threat Radar:** Flags running processes executing from risky paths (`%TEMP%`, `Downloads`, `Users\Public`) or unsigned binaries maintaining external network connections.
 - **Camera & Microphone Privacy Log:** Reads Windows `CapabilityAccessManager` Registry keys with live **Active Now** badges and last-used timestamps.
-- **Startup & Scheduled Tasks Auditor**, **Open Ports & Wi-Fi Monitor**, **Crash/Event Log Viewer**, and **File Hash Scanner** (MD5, SHA-1, SHA-256, BLAKE3 + Authenticode digital signature + optional VirusTotal API v3).
+- **Startup Impact & Scheduled Tasks Auditor** (`High`/`Medium`/`Low` boot impact ratings), **Open Ports & Wi-Fi Monitor**, **Crash/Event Log Viewer**, and **File Hash Scanner** (MD5, SHA-1, SHA-256, BLAKE3 + Authenticode digital signature + optional VirusTotal API v3).
 
 ### 5. System Tools, Productivity & UX
 - **Windows Privacy & Telemetry Tweaker:** 4 safe, reversible HKCU privacy toggles (*Advertising ID*, *Tailored Experiences*, *Start Menu Bing Search*, *Windows Tips*) with a 1-click **Restore Default Windows** button.

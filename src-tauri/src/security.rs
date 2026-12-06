@@ -1,11 +1,12 @@
 use crate::models::{
-    FileSecurityReport, FirewallRuleItem, LanDevice, NetworkConnection, NetworkDiagnostics,
-    PrivacyAccessEntry, ScheduledTaskItem, SecurityAuditReport, SecurityCheckItem, StartupItem,
-    SuspiciousProcess, SystemEventItem, VirusTotalSummary,
+    AppBandwidthEntry, FileSecurityReport, FirewallRuleItem, LanDevice, NetworkConnection,
+    NetworkDiagnostics, PrivacyAccessEntry, ScheduledTaskItem, SecurityAuditReport,
+    SecurityCheckItem, StartupItem, SuspiciousProcess, SystemEventItem, VirusTotalSummary,
 };
 use crate::monitor::{
     check_is_admin, run_hidden_powershell, run_hidden_powershell_with_stdin, MonitorState,
 };
+use crate::win_telemetry::get_process_other_io_bytes;
 use chrono::{DateTime, Local, TimeZone, Utc};
 use md5::Md5;
 use sha1::Sha1;
@@ -398,6 +399,66 @@ try {{
     }
 }
 
+fn extract_exe_from_command(cmd: &str) -> Option<String> {
+    let trimmed = cmd.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(rest) = trimmed.strip_prefix('"') {
+        rest.split('"').next().map(|s| s.to_string())
+    } else {
+        let lower = trimmed.to_lowercase();
+        if let Some(idx) = lower.find(".exe") {
+            Some(trimmed[..idx + 4].to_string())
+        } else {
+            trimmed.split_whitespace().next().map(|s| s.to_string())
+        }
+    }
+}
+
+fn estimate_startup_impact(name: &str, command: &str) -> (String, String) {
+    let combined = format!("{} {}", name, command).to_lowercase();
+    let heavy_keywords = [
+        "discord", "steam", "epicgames", "teams", "onedrive", "spotify", "docker", "adobe",
+        "creative cloud", "brave", "chrome", "msedge", "slack", "whatsapp", "telegram", "bluestacks",
+        "mumu", "vanguard", "riot", "origin", "ea app", "dropbox", "google drive",
+    ];
+    if heavy_keywords.iter().any(|k| combined.contains(k)) {
+        return (
+            "High".into(),
+            "Aplikasi berat / Electron / sync background".into(),
+        );
+    }
+
+    let medium_keywords = [
+        "update", "updater", "helper", "launcher", "tray", "cloud", "antivirus", "security",
+        "realtek", "intel", "nvidia", "amd", "synaptics", "logitech", "razer", "corsair",
+    ];
+    if let Some(exe) = extract_exe_from_command(command) {
+        if let Ok(meta) = fs::metadata(&exe) {
+            let size_mb = meta.len() as f64 / 1_048_576.0;
+            if size_mb >= 40.0 {
+                return (
+                    "High".into(),
+                    format!("Binary besar ({:.0} MB)", size_mb),
+                );
+            }
+            if size_mb >= 8.0 {
+                return (
+                    "Medium".into(),
+                    format!("Binary menengah ({:.1} MB)", size_mb),
+                );
+            }
+        }
+    }
+
+    if medium_keywords.iter().any(|k| combined.contains(k)) {
+        return ("Medium".into(), "Service / updater sistem".into());
+    }
+
+    ("Low".into(), "Utilitas ringan".into())
+}
+
 pub fn list_startup_items() -> Vec<StartupItem> {
     let mut items: Vec<StartupItem> = Vec::new();
     let is_admin = check_is_admin();
@@ -432,6 +493,7 @@ pub fn list_startup_items() -> Vec<StartupItem> {
             if let Ok(key) = RegKey::predef(hive).open_subkey(subkey) {
                 for (name, val) in key.enum_values().flatten() {
                     let cmd = val.to_string();
+                    let (impact, impact_reason) = estimate_startup_impact(&name, &cmd);
                     let id = format!("REG|{}|{}|{}", scope, subkey, name);
                     items.push(StartupItem {
                         id,
@@ -440,6 +502,8 @@ pub fn list_startup_items() -> Vec<StartupItem> {
                         location: loc_label.to_string(),
                         scope: scope.to_string(),
                         can_delete,
+                        impact,
+                        impact_reason,
                     });
                 }
             }
@@ -470,6 +534,7 @@ pub fn list_startup_items() -> Vec<StartupItem> {
                         continue;
                     }
                     let full = path.to_string_lossy().to_string();
+                    let (impact, impact_reason) = estimate_startup_impact(&fname, &full);
                     items.push(StartupItem {
                         id: format!("FILE|{}", full),
                         name: fname,
@@ -477,13 +542,24 @@ pub fn list_startup_items() -> Vec<StartupItem> {
                         location: folder.clone(),
                         scope: scope.to_string(),
                         can_delete,
+                        impact,
+                        impact_reason,
                     });
                 }
             }
         }
     }
 
-    items.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    items.sort_by(|a, b| {
+        let rank = |s: &str| match s {
+            "High" => 0,
+            "Medium" => 1,
+            _ => 2,
+        };
+        rank(&a.impact)
+            .cmp(&rank(&b.impact))
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
     items
 }
 
@@ -625,6 +701,117 @@ pub fn list_network_connections(state: &Mutex<MonitorState>) -> Result<Vec<Netwo
     });
 
     Ok(conns)
+}
+
+/// Measures per-application live network/socket throughput using Win32 GetProcessIoCounters
+/// combined with active TCP/UDP connections, grouped by application name for 1-click Firewall blocking.
+pub fn get_app_bandwidth(state: &Mutex<MonitorState>) -> Result<Vec<AppBandwidthEntry>, String> {
+    let conns = list_network_connections(state)?;
+
+    // Collect PIDs with active connections (ESTABLISHED TCP or open UDP)
+    let mut pid_conns: HashMap<u32, (usize, HashSet<String>)> = HashMap::new();
+    for c in &conns {
+        if c.pid <= 4 {
+            continue;
+        }
+        let is_active = c.state == "ESTABLISHED" || c.protocol == "UDP";
+        if !is_active {
+            continue;
+        }
+        let entry = pid_conns.entry(c.pid).or_insert_with(|| (0, HashSet::new()));
+        entry.0 += 1;
+        if !c.remote_address.is_empty()
+            && c.remote_address != "*"
+            && c.remote_address != "0.0.0.0"
+            && c.remote_address != "[::]"
+            && !c.remote_address.starts_with("127.")
+            && c.remote_address != "::1"
+        {
+            entry.1.insert(c.remote_address.clone());
+        }
+    }
+
+    let mut guard = state
+        .lock()
+        .map_err(|_| "Gagal mengunci state monitor".to_string())?;
+    guard.ensure_initialized();
+
+    let elapsed = guard.last_bandwidth_sample.elapsed().as_secs_f64().max(0.5);
+    guard.last_bandwidth_sample = std::time::Instant::now();
+
+    let mut grouped: HashMap<String, AppBandwidthEntry> = HashMap::new();
+    let mut next_prev_io: HashMap<u32, u64> = HashMap::new();
+
+    // Sample all network-active PIDs + any siblings sharing the same app name (for multi-process browsers)
+    let mut active_app_names: HashSet<String> = HashSet::new();
+    for pid_u32 in pid_conns.keys() {
+        if let Some(p) = guard.sys.process(sysinfo::Pid::from_u32(*pid_u32)) {
+            active_app_names.insert(p.name().to_string_lossy().to_lowercase());
+        }
+    }
+
+    for (pid, proc_) in guard.sys.processes() {
+        let pid_u32 = pid.as_u32();
+        let name = proc_.name().to_string_lossy().to_string();
+        let key = name.to_lowercase();
+        let has_conn = pid_conns.contains_key(&pid_u32);
+        if !has_conn && !active_app_names.contains(&key) {
+            continue;
+        }
+
+        let total_other = get_process_other_io_bytes(pid_u32).unwrap_or(0);
+        let prev = guard.prev_pid_other_io.get(&pid_u32).copied();
+        next_prev_io.insert(pid_u32, total_other);
+
+        let delta_bps = match prev {
+            Some(p) => ((total_other.saturating_sub(p) as f64) / elapsed) as u64,
+            None => 0,
+        };
+
+        let exe_path = proc_
+            .exe()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_default();
+
+        let (conn_count, remotes) = pid_conns
+            .get(&pid_u32)
+            .map(|(cnt, set)| (*cnt, set.clone()))
+            .unwrap_or((0, HashSet::new()));
+
+        let entry = grouped.entry(key).or_insert_with(|| AppBandwidthEntry {
+            name: name.clone(),
+            exe_path: exe_path.clone(),
+            pids: Vec::new(),
+            active_connections: 0,
+            bytes_per_sec: 0,
+            total_bytes: 0,
+            remote_hosts: Vec::new(),
+        });
+
+        entry.pids.push(pid_u32);
+        entry.active_connections += conn_count;
+        entry.bytes_per_sec = entry.bytes_per_sec.saturating_add(delta_bps);
+        entry.total_bytes = entry.total_bytes.saturating_add(total_other);
+        if entry.exe_path.is_empty() && !exe_path.is_empty() {
+            entry.exe_path = exe_path;
+        }
+        for host in remotes {
+            if entry.remote_hosts.len() < 4 && !entry.remote_hosts.contains(&host) {
+                entry.remote_hosts.push(host);
+            }
+        }
+    }
+
+    guard.prev_pid_other_io = next_prev_io;
+
+    let mut list: Vec<AppBandwidthEntry> = grouped.into_values().collect();
+    list.sort_by(|a, b| {
+        b.bytes_per_sec
+            .cmp(&a.bytes_per_sec)
+            .then_with(|| b.active_connections.cmp(&a.active_connections))
+            .then_with(|| b.total_bytes.cmp(&a.total_bytes))
+    });
+    Ok(list)
 }
 
 /// Scans running processes for risky execution paths (%TEMP%, Downloads, Public) or unsigned executables with external connections.

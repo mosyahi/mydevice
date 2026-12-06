@@ -1,11 +1,13 @@
 import React from "react";
-import { X, Palette, Bell, Gauge, Keyboard, Sun, Moon, ShieldCheck, Globe } from "lucide-react";
+import { X, Palette, Bell, Gauge, Keyboard, Sun, Moon, ShieldCheck, Globe, Sparkles } from "lucide-react";
 import { api } from "../api";
 import type { AccentTheme, AppSettings } from "../types";
+import { formatBytes } from "../utils/format";
 
 interface SettingsModalProps {
   settings: AppSettings;
   onChange: (next: AppSettings) => void;
+  onRunAutoCleanNow: () => void;
   onClose: () => void;
   onToast: (type: "success" | "error" | "info", text: string) => void;
 }
@@ -20,6 +22,7 @@ const ACCENTS: { id: AccentTheme; label: string; dot: string }[] = [
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   settings,
   onChange,
+  onRunAutoCleanNow,
   onClose,
   onToast,
 }) => {
@@ -222,6 +225,81 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           >
             {en ? "Send Test Desktop Notification →" : "Kirim Tes Notifikasi Desktop →"}
           </button>
+        </div>
+
+        {/* Scheduled Auto-Clean */}
+        <div className="rounded-lg bg-slate-950 border border-slate-800 p-3 space-y-2.5">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <Sparkles className="w-4 h-4 text-cyan-400 shrink-0 mt-0.5" />
+              <div>
+                <div className="text-xs font-semibold text-slate-100">
+                  {en ? "Scheduled Safe Auto-Clean (%TEMP%)" : "Auto-Clean Terjadwal (%TEMP%)"}
+                </div>
+                <div className="text-[11px] text-slate-400">
+                  {en
+                    ? "Automatically clean safe user temp & browser cache on schedule or when Drive C: gets low."
+                    : "Bersihkan file sementara (%TEMP%) & cache browser secara otomatis sesuai jadwal atau saat Drive C: menipis."}
+                </div>
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={settings.autoCleanEnabled}
+              onChange={(e) => onChange({ ...settings, autoCleanEnabled: e.target.checked })}
+              className="accent-blue-500 w-4 h-4 cursor-pointer shrink-0"
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-2 text-xs">
+            <label className="rounded-lg bg-slate-900 border border-slate-800 p-2">
+              <span className="text-[10px] text-slate-400 block">
+                {en ? "Interval (days)" : "Interval (hari)"}
+              </span>
+              <select
+                value={settings.autoCleanIntervalDays}
+                onChange={(e) =>
+                  onChange({ ...settings, autoCleanIntervalDays: Number(e.target.value) || 7 })
+                }
+                className="w-full mt-1 bg-slate-900 font-mono font-bold text-slate-100 focus:outline-none"
+              >
+                <option value={3}>{en ? "Every 3 days" : "Tiap 3 hari"}</option>
+                <option value={7}>{en ? "Weekly (7 days)" : "Mingguan (7 hari)"}</option>
+                <option value={14}>{en ? "Bi-weekly (14 days)" : "Tiap 14 hari"}</option>
+              </select>
+            </label>
+            <label className="rounded-lg bg-slate-900 border border-slate-800 p-2">
+              <span className="text-[10px] text-slate-400 block">
+                {en ? "Also clean if C: free < (GB)" : "Bersihkan jika C: kosong < (GB)"}
+              </span>
+              <input
+                type="number"
+                min={5}
+                max={200}
+                value={settings.autoCleanLowDiskGb}
+                onChange={(e) =>
+                  onChange({ ...settings, autoCleanLowDiskGb: Number(e.target.value) || 20 })
+                }
+                className="w-full mt-1 bg-transparent font-mono font-bold text-slate-100 focus:outline-none"
+              />
+            </label>
+          </div>
+
+          <div className="flex items-center justify-between text-[11px] text-slate-400 pt-0.5">
+            <span>
+              {settings.lastAutoCleanAt
+                ? `${en ? "Last run" : "Terakhir"}: ${new Date(settings.lastAutoCleanAt).toLocaleDateString(en ? "en-US" : "id-ID")} (${formatBytes(settings.lastAutoCleanFreed)})`
+                : en
+                ? "Never run automatically yet"
+                : "Belum pernah dijalankan otomatis"}
+            </span>
+            <button
+              onClick={onRunAutoCleanNow}
+              className="font-semibold text-cyan-400 hover:underline cursor-pointer"
+            >
+              {en ? "Run Safe Clean Now →" : "Jalankan Sekarang →"}
+            </button>
+          </div>
         </div>
 
         {/* Shortcuts */}

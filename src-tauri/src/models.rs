@@ -214,6 +214,8 @@ pub struct StartupItem {
     pub location: String,
     pub scope: String,
     pub can_delete: bool,
+    pub impact: String,        // "High" | "Medium" | "Low"
+    pub impact_reason: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -425,4 +427,27 @@ pub struct RamTrimResult {
     pub trimmed_processes: usize,
     pub before_percent: f32,
     pub after_percent: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppBandwidthEntry {
+    pub name: String,
+    pub exe_path: String,
+    pub pids: Vec<u32>,
+    pub active_connections: usize,
+    pub bytes_per_sec: u64,
+    pub total_bytes: u64,
+    pub remote_hosts: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryPoint {
+    pub timestamp: i64,
+    pub cpu_percent: f32,
+    pub ram_percent: f32,
+    pub gpu_percent: f32,
+    pub net_bytes_per_sec: u64,
+    pub disk_bytes_per_sec: u64,
 }

@@ -1,3 +1,4 @@
+mod history;
 mod models;
 mod monitor;
 mod security;
@@ -6,12 +7,12 @@ mod tools;
 mod win_telemetry;
 
 use models::{
-    ActionResponse, BatteryHealthReport, CleanResult, CleanerCategory, DevJunkScanResult,
-    DiskHealthInfo, DuplicateScanResult, FileSecurityReport, FirewallRuleItem, HardwareSpec,
-    InstalledApp, LanDevice, NetworkConnection, NetworkDiagnostics, PowerPlanInfo,
-    PrivacyAccessEntry, PrivacyTweakItem, ProcessEntry, RamTrimResult, ScheduledTaskItem,
-    SecurityAuditReport, StartupItem, StorageAnalysis, SuspiciousProcess, SystemEventItem,
-    SystemSnapshot, UpdateCheckResult,
+    ActionResponse, AppBandwidthEntry, BatteryHealthReport, CleanResult, CleanerCategory,
+    DevJunkScanResult, DiskHealthInfo, DuplicateScanResult, FileSecurityReport, FirewallRuleItem,
+    HardwareSpec, HistoryPoint, InstalledApp, LanDevice, NetworkConnection, NetworkDiagnostics,
+    PowerPlanInfo, PrivacyAccessEntry, PrivacyTweakItem, ProcessEntry, RamTrimResult,
+    ScheduledTaskItem, SecurityAuditReport, StartupItem, StorageAnalysis, SuspiciousProcess,
+    SystemEventItem, SystemSnapshot, UpdateCheckResult,
 };
 use monitor::MonitorState;
 use std::sync::{Arc, Mutex};
@@ -97,16 +98,29 @@ async fn get_system_snapshot(
         .await
         .map_err(|e| format!("Gagal mengambil snapshot: {e}"))??;
 
-    // Live System Tray Tooltip update
+    // Live System Tray Tooltip update (CPU, RAM GB, GPU, Temp, Battery)
     if let Some(tray) = app.tray_by_id("main_tray") {
+        let mem_used_gb = snap.memory_used as f64 / 1_073_741_824.0;
+        let mem_tot_gb = snap.memory_total as f64 / 1_073_741_824.0;
+        let gpu_part = snap
+            .gpu
+            .as_ref()
+            .and_then(|g| g.utilization_percent)
+            .map(|u| format!(" · GPU {:.0}%", u))
+            .unwrap_or_default();
+        let temp_part = snap
+            .temperatures
+            .first()
+            .map(|t| format!(" · {:.0}°C", t.celsius))
+            .unwrap_or_default();
         let bat_part = snap
             .battery
             .as_ref()
-            .map(|b| format!(" | Bat {}%", b.percent))
+            .map(|b| format!(" · Bat {}%", b.percent))
             .unwrap_or_default();
         let tip = format!(
-            "MyDevice — CPU {:.0}% | RAM {:.0}%{}",
-            snap.cpu_usage, snap.memory_percent, bat_part
+            "MyDevice — CPU {:.0}% · RAM {:.0}% ({:.1}/{:.1} GB){}{}{}",
+            snap.cpu_usage, snap.memory_percent, mem_used_gb, mem_tot_gb, gpu_part, temp_part, bat_part
         );
         let _ = tray.set_tooltip(Some(tip));
     }
@@ -156,6 +170,28 @@ async fn trim_ram(
     tauri::async_runtime::spawn_blocking(move || monitor::trim_ram_safe(&st))
         .await
         .map_err(|e| format!("Gagal melakukan RAM Trim: {e}"))?
+}
+
+#[tauri::command]
+async fn get_app_bandwidth(
+    state: State<'_, Arc<Mutex<MonitorState>>>,
+) -> Result<Vec<AppBandwidthEntry>, String> {
+    let st = Arc::clone(state.inner());
+    tauri::async_runtime::spawn_blocking(move || security::get_app_bandwidth(&st))
+        .await
+        .map_err(|e| format!("Gagal membaca bandwidth per aplikasi: {e}"))?
+}
+
+#[tauri::command]
+async fn get_telemetry_history(
+    state: State<'_, Arc<Mutex<MonitorState>>>,
+    hours: Option<u32>,
+) -> Result<Vec<HistoryPoint>, String> {
+    let st = Arc::clone(state.inner());
+    let h = hours.unwrap_or(24);
+    tauri::async_runtime::spawn_blocking(move || monitor::get_telemetry_history(&st, h))
+        .await
+        .map_err(|e| format!("Gagal membaca riwayat telemetri: {e}"))?
 }
 
 #[tauri::command]
@@ -566,6 +602,8 @@ pub fn run() {
             kill_process,
             kill_app_by_name,
             trim_ram,
+            get_app_bandwidth,
+            get_telemetry_history,
             scan_cleaner,
             scan_quick_cleaner_bytes,
             run_cleaner,

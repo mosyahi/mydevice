@@ -1,11 +1,13 @@
+use crate::history::TelemetryHistoryStore;
 use crate::models::{
-    BatteryQuickInfo, DiskEntry, GpuMetric, ProcessEntry, RamTrimResult, SystemSnapshot,
-    TempReading,
+    BatteryQuickInfo, DiskEntry, GpuMetric, HistoryPoint, ProcessEntry, RamTrimResult,
+    SystemSnapshot, TempReading,
 };
 use crate::win_telemetry::{
     get_battery_native, get_gpu_adapter_static, trim_working_sets, PdhTelemetry,
 };
 use chrono::Utc;
+use std::collections::HashMap;
 use std::io::Write;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
@@ -26,6 +28,9 @@ pub struct MonitorState {
     pub networks: Networks,
     pub components: Components,
     pub pdh: Option<PdhTelemetry>,
+    pub history: TelemetryHistoryStore,
+    pub prev_pid_other_io: HashMap<u32, u64>,
+    pub last_bandwidth_sample: Instant,
     pub last_net_refresh: Instant,
     pub last_disk_list_refresh: Instant,
     pub last_battery_check: Instant,
@@ -54,6 +59,9 @@ impl MonitorState {
             networks: Networks::new(),
             components: Components::new(),
             pdh: None,
+            history: TelemetryHistoryStore::load(),
+            prev_pid_other_io: HashMap::new(),
+            last_bandwidth_sample: now,
             last_net_refresh: now,
             last_disk_list_refresh: now,
             last_battery_check: now,
@@ -475,6 +483,20 @@ pub fn capture_snapshot(state: &Mutex<MonitorState>) -> Result<SystemSnapshot, S
         .filter(|t| t.celsius > 0.0 && t.celsius < 150.0)
         .collect();
 
+    // Record persistent 24-hour telemetry history sample (1 sample/minute, ~90KB ring buffer)
+    let gpu_pct = guard
+        .cached_gpu
+        .as_ref()
+        .and_then(|g| g.utilization_percent)
+        .unwrap_or(0.0);
+    guard.history.maybe_record(
+        cpu_usage,
+        memory_percent,
+        gpu_pct,
+        net_rx_bytes_per_sec.saturating_add(net_tx_bytes_per_sec),
+        disk_read_bytes_per_sec.saturating_add(disk_write_bytes_per_sec),
+    );
+
     Ok(SystemSnapshot {
         timestamp: Utc::now().timestamp_millis(),
         hostname: guard.cached_hostname.clone(),
@@ -730,4 +752,11 @@ pub fn trim_ram_safe(state: &Mutex<MonitorState>) -> Result<RamTrimResult, Strin
         before_percent,
         after_percent,
     })
+}
+
+pub fn get_telemetry_history(state: &Mutex<MonitorState>, hours: u32) -> Result<Vec<HistoryPoint>, String> {
+    let guard = state
+        .lock()
+        .map_err(|_| "Gagal mengunci state monitor".to_string())?;
+    Ok(guard.history.query_hours(hours))
 }

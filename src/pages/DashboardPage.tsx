@@ -24,8 +24,11 @@ import {
   FileDown,
   Flame,
   CheckCircle2,
+  Minimize2,
+  Maximize2,
 } from "lucide-react";
 import { api } from "../api";
+import { HistoryChart24h } from "../components/HistoryChart24h";
 import type {
   AccentTheme,
   AppLanguage,
@@ -55,6 +58,8 @@ interface DashboardPageProps {
   onNavigate: (tab: NavTab) => void;
   onToggleFocusMode: () => void;
   onTrimRam: () => void;
+  compactMode: boolean;
+  onToggleCompactMode: () => void;
   onToast: (type: "success" | "error" | "info", text: string) => void;
 }
 
@@ -86,6 +91,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   onNavigate,
   onToggleFocusMode,
   onTrimRam,
+  compactMode,
+  onToggleCompactMode,
   onToast,
 }) => {
   const en = language === "en";
@@ -289,6 +296,26 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               </span>
             </button>
           )}
+          <button
+            onClick={onToggleCompactMode}
+            title={
+              en
+                ? "Toggle Compact / Full Dashboard layout"
+                : "Ganti tampilan Dashboard Ringkas / Lengkap"
+            }
+            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs transition cursor-pointer ${
+              compactMode
+                ? "bg-cyan-500/15 border-cyan-500/40 text-cyan-300 font-semibold"
+                : "bg-slate-900 hover:bg-slate-800 border-slate-800 text-slate-300"
+            }`}
+          >
+            {compactMode ? (
+              <Maximize2 className="w-3.5 h-3.5" />
+            ) : (
+              <Minimize2 className="w-3.5 h-3.5" />
+            )}
+            {compactMode ? (en ? "Full View" : "Lengkap") : en ? "Compact" : "Ringkas"}
+          </button>
           <button
             onClick={() => loadSecondaryTelemetry(true)}
             disabled={loadingSecondary}
@@ -808,7 +835,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         </div>
       </div>
 
-      {/* ROW 3: Per-Thread CPU Matrix + Connectivity & Battery Detail */}
+      {/* ROW 3: Per-Thread CPU Matrix + Connectivity & Battery Detail (hidden in Compact Mode) */}
+      {!compactMode && (
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-3.5">
         <div className="xl:col-span-2 rounded-xl bg-slate-900 border border-slate-800 p-4 flex flex-col justify-between gap-3">
           <div>
@@ -915,11 +943,26 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             onClick={() => onNavigate("tools")}
             className="pt-2.5 border-t border-slate-800 flex items-center justify-between text-[11px] font-medium text-slate-400 hover:text-slate-100 cursor-pointer"
           >
-            <span>Lihat Privacy Tweaker &amp; Spek Hardware</span>
+            <span>
+              {en
+                ? "Open Privacy Tweaker & Hardware Specs"
+                : "Lihat Privacy Tweaker & Spek Hardware"}
+            </span>
             <ArrowRight className="w-3.5 h-3.5" />
           </button>
         </div>
       </div>
+      )}
+
+      {/* ROW 4: Persistent 24-Hour Telemetry History Chart */}
+      {!compactMode && (
+        <HistoryChart24h
+          language={language}
+          accentHex={accentHex}
+          liveCpu={snapshot.cpuUsage}
+          liveRam={snapshot.memoryPercent}
+        />
+      )}
     </div>
   );
 };

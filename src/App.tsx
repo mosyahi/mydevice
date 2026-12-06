@@ -34,6 +34,12 @@ const DEFAULT_SETTINGS: AppSettings = {
   ramAlertThreshold: 90,
   diskLowGbThreshold: 15,
   cpuAlertThreshold: 95,
+  compactMode: false,
+  autoCleanEnabled: false,
+  autoCleanIntervalDays: 7,
+  autoCleanLowDiskGb: 20,
+  lastAutoCleanAt: null,
+  lastAutoCleanFreed: 0,
 };
 
 function loadSettings(): AppSettings {
@@ -370,6 +376,57 @@ export default function App() {
     }
   };
 
+  const handleRunAutoClean = useCallback(
+    async (reason?: string) => {
+      try {
+        const res = await api.runCleaner(["user_temp", "browser_cache"]);
+        updateSettings({
+          ...settings,
+          lastAutoCleanAt: Date.now(),
+          lastAutoCleanFreed: res.freedBytes,
+        });
+        const label =
+          settings.language === "en"
+            ? `Auto-Clean${reason ? ` (${reason})` : ""}: freed ${formatBytes(res.freedBytes)} (${res.deletedFiles} files)`
+            : `Auto-Clean${reason ? ` (${reason})` : ""}: ${formatBytes(res.freedBytes)} dibebaskan (${res.deletedFiles} file)`;
+        pushToast("success", label);
+        if (reason) {
+          api.sendNotification("MyDevice Auto-Clean", label).catch(() => {});
+        }
+      } catch (e) {
+        if (!reason) pushToast("error", String(e));
+      }
+    },
+    [settings, updateSettings, pushToast]
+  );
+
+  // Scheduled Auto-Clean background trigger (checks schedule or low Drive C: free space, 24h cooldown)
+  const autoCleanCheckedRef = useRef(false);
+  useEffect(() => {
+    if (!settings.autoCleanEnabled || !snapshot || autoCleanCheckedRef.current) return;
+    const now = Date.now();
+    const last = settings.lastAutoCleanAt ?? 0;
+    const hoursSinceLast = (now - last) / 3_600_000;
+    if (hoursSinceLast < 24) return;
+
+    const intervalDue = hoursSinceLast >= settings.autoCleanIntervalDays * 24;
+    const cDrive = snapshot.disks.find((d) => d.mountPoint.toUpperCase().startsWith("C:"));
+    const freeGb = cDrive ? cDrive.availableSpace / 1_073_741_824 : 999;
+    const lowDiskDue = freeGb < settings.autoCleanLowDiskGb;
+
+    if (intervalDue || lowDiskDue) {
+      autoCleanCheckedRef.current = true;
+      const reason = lowDiskDue
+        ? settings.language === "en"
+          ? `Drive C: < ${settings.autoCleanLowDiskGb} GB`
+          : `Drive C: < ${settings.autoCleanLowDiskGb} GB`
+        : settings.language === "en"
+        ? "scheduled"
+        : "terjadwal";
+      handleRunAutoClean(reason);
+    }
+  }, [settings, snapshot, handleRunAutoClean]);
+
   return (
     <div className="h-screen w-screen flex flex-col bg-slate-950 text-slate-100 overflow-hidden border border-slate-800/80">
       <Titlebar
@@ -417,6 +474,10 @@ export default function App() {
                 onNavigate={setActiveTab}
                 onToggleFocusMode={handleToggleFocusMode}
                 onTrimRam={handleTrimRam}
+                compactMode={settings.compactMode}
+                onToggleCompactMode={() =>
+                  updateSettings({ ...settings, compactMode: !settings.compactMode })
+                }
                 onToast={pushToast}
               />
             )}
@@ -447,6 +508,7 @@ export default function App() {
         <SettingsModal
           settings={settings}
           onChange={updateSettings}
+          onRunAutoCleanNow={() => handleRunAutoClean()}
           onClose={() => setShowSettings(false)}
           onToast={pushToast}
         />
