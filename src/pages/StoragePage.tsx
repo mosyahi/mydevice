@@ -64,6 +64,12 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
   const [devResult, setDevResult] = useState<DevJunkScanResult | null>(null);
   const [selectedDevPaths, setSelectedDevPaths] = useState<Record<string, boolean>>({});
   const [trashing, setTrashing] = useState(false);
+  const [confirmTrashFile, setConfirmTrashFile] = useState<{
+    name: string;
+    path: string;
+    sizeBytes: number;
+  } | null>(null);
+  const [uninstallingApp, setUninstallingApp] = useState<string | null>(null);
   const analyzeReqIdRef = useRef(0);
 
   // Installed Apps state
@@ -92,6 +98,15 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
       loadInstalledApps();
     }
   }, [subTab]);
+
+  useEffect(() => {
+    if (!confirmTrashFile) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !trashing) setConfirmTrashFile(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [confirmTrashFile, trashing]);
 
   const loadInstalledApps = async () => {
     setLoadingApps(true);
@@ -133,10 +148,19 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
     try {
       const res = await api.runCleaner(ids);
       setLastCleanResult(res);
-      onToast(
-        "success",
-        `Berhasil membebaskan ${formatBytes(res.freedBytes)} (${res.deletedFiles} file dihapus).`
-      );
+      if (res.deletedFiles > 0) {
+        onToast(
+          "success",
+          `Berhasil membebaskan ${formatBytes(res.freedBytes)} (${res.deletedFiles} file dihapus).`
+        );
+      } else if (res.skippedFiles > 0) {
+        onToast(
+          "info",
+          `0 file dihapus (${res.skippedFiles} file sedang dipakai atau memerlukan hak Administrator).`
+        );
+      } else {
+        onToast("info", "Target yang dipilih sudah bersih.");
+      }
       await handleScanCleaner();
     } catch (e) {
       onToast("error", String(e));
@@ -178,16 +202,21 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
   };
 
   const handleTrashSingleFile = async (filePath: string) => {
+    if (trashing) return;
+    setTrashing(true);
     try {
       const res = await api.moveToTrash([filePath]);
       if (res.deletedFiles > 0) {
         onToast("success", `Dipindahkan ke Recycle Bin (${formatBytes(res.freedBytes)}).`);
+        setConfirmTrashFile(null);
         handleAnalyze();
       } else {
         onToast("error", res.details[0] || "Gagal memindahkan file.");
       }
     } catch (e) {
       onToast("error", String(e));
+    } finally {
+      setTrashing(false);
     }
   };
 
@@ -340,6 +369,9 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
   const totalSelectedCleanBytes = categories
     .filter((c) => selectedCats[c.id])
     .reduce((acc, c) => acc + c.sizeBytes, 0);
+  const totalSelectedCleanItems = categories
+    .filter((c) => selectedCats[c.id])
+    .reduce((acc, c) => acc + c.fileCount, 0);
 
   return (
     <div className="space-y-5">
@@ -407,7 +439,11 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
               </button>
               <button
                 onClick={handleRunClean}
-                disabled={cleaning || scanningCleaner || totalSelectedCleanBytes === 0}
+                disabled={
+                  cleaning ||
+                  scanningCleaner ||
+                  (totalSelectedCleanBytes === 0 && totalSelectedCleanItems === 0)
+                }
                 className="flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-xs font-semibold text-white transition cursor-pointer"
               >
                 {cleaning ? (
@@ -421,14 +457,27 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
           </div>
 
           {lastCleanResult && (
-            <div className="rounded-xl bg-emerald-950/40 border border-emerald-500/30 p-4 text-xs text-emerald-200 space-y-1">
+            <div
+              className={`rounded-xl border p-4 text-xs space-y-1 ${
+                lastCleanResult.deletedFiles === 0 && lastCleanResult.skippedFiles > 0
+                  ? "bg-amber-950/40 border-amber-500/35 text-amber-200"
+                  : "bg-emerald-950/40 border-emerald-500/30 text-emerald-200"
+              }`}
+            >
               <div className="font-semibold">
                 Hasil Pembersihan: {formatBytes(lastCleanResult.freedBytes)} dibebaskan (
                 {lastCleanResult.deletedFiles} file dihapus, {lastCleanResult.skippedFiles} sedang
-                dipakai)
+                dipakai/dilewati)
               </div>
               {lastCleanResult.details.map((d, i) => (
-                <div key={i} className="text-emerald-300/80">
+                <div
+                  key={i}
+                  className={
+                    lastCleanResult.deletedFiles === 0 && lastCleanResult.skippedFiles > 0
+                      ? "text-amber-300/85"
+                      : "text-emerald-300/80"
+                  }
+                >
                   &bull; {d}
                 </div>
               ))}
@@ -507,6 +556,7 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
               type="text"
               value={analyzePath}
               onChange={(e) => setAnalyzePath(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && !analyzing && handleAnalyze()}
               placeholder="Contoh: C:\Users\Nama atau D:\"
               className="flex-1 min-w-[220px] px-3.5 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100 font-mono focus:outline-none focus:border-cyan-500/60"
             />
@@ -563,7 +613,11 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
               </div>
 
               {/* Interactive Visual Treemap */}
-              <StorageTreemap items={analysis.topChildren} onDrillDown={handleAnalyze} />
+              <StorageTreemap
+                items={analysis.topChildren}
+                disabled={analyzing}
+                onDrillDown={handleAnalyze}
+              />
 
               <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
                 <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-4">
@@ -657,9 +711,16 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
                             <FolderOpen className="w-3.5 h-3.5" />
                           </button>
                           <button
-                            onClick={() => handleTrashSingleFile(f.path)}
+                            disabled={trashing}
+                            onClick={() =>
+                              setConfirmTrashFile({
+                                name: f.name,
+                                path: f.path,
+                                sizeBytes: f.sizeBytes,
+                              })
+                            }
                             title="Pindah ke Recycle Bin"
-                            className="p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/25 text-rose-400 border border-rose-500/20 cursor-pointer"
+                            className="p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/25 disabled:opacity-40 text-rose-400 border border-rose-500/20 cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
@@ -682,6 +743,7 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
               type="text"
               value={dupPath}
               onChange={(e) => setDupPath(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && !scanningDup && handleScanDuplicates()}
               placeholder="Folder yang ingin dicek duplikatnya..."
               className="flex-1 min-w-[220px] px-3.5 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100 font-mono focus:outline-none focus:border-cyan-500/60"
             />
@@ -825,6 +887,7 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
               type="text"
               value={devPath}
               onChange={(e) => setDevPath(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && !scanningDev && handleScanDevJunk()}
               placeholder="Folder workspace coding (misal C:\Projects)..."
               className="flex-1 min-w-[220px] px-3.5 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100 font-mono focus:outline-none focus:border-cyan-500/60"
             />
@@ -997,16 +1060,18 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
                             </button>
                           )}
                           <button
-                            disabled={!app.uninstallString}
-                            onClick={() =>
+                            disabled={!app.uninstallString || uninstallingApp === app.name}
+                            onClick={() => {
+                              setUninstallingApp(app.name);
                               api
                                 .uninstallApp(app.uninstallString)
                                 .then((m) => onToast("info", m))
                                 .catch((e) => onToast("error", String(e)))
-                            }
+                                .finally(() => setUninstallingApp(null));
+                            }}
                             className="px-2.5 py-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/25 disabled:opacity-35 text-rose-400 border border-rose-500/20 text-[11px] font-semibold cursor-pointer"
                           >
-                            Uninstall
+                            {uninstallingApp === app.name ? "Membuka..." : "Uninstall"}
                           </button>
                         </div>
                       </td>
@@ -1014,6 +1079,45 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
                   ))}
                 </tbody>
               </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Confirm Move Single Large File to Recycle Bin Modal */}
+      {confirmTrashFile && (
+        <div
+          onClick={() => !trashing && setConfirmTrashFile(null)}
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-2xl bg-slate-900 border border-slate-700 p-5 shadow-2xl space-y-3"
+          >
+            <h3 className="text-base font-bold text-slate-50">Pindahkan File ke Recycle Bin?</h3>
+            <p className="text-xs text-slate-400 leading-relaxed">
+              File <strong className="text-slate-100">{confirmTrashFile.name}</strong> (
+              <strong className="text-amber-300">{formatBytes(confirmTrashFile.sizeBytes)}</strong>)
+              akan dipindahkan ke Windows Recycle Bin (masih bisa dipulihkan jika perlu).
+            </p>
+            <div className="font-mono text-[11px] text-slate-400 bg-slate-950 border border-slate-800 rounded-lg p-2.5 break-all">
+              {confirmTrashFile.path}
+            </div>
+            <div className="pt-2 flex justify-end gap-2">
+              <button
+                disabled={trashing}
+                onClick={() => setConfirmTrashFile(null)}
+                className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-xs font-medium text-slate-200 cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                disabled={trashing}
+                onClick={() => handleTrashSingleFile(confirmTrashFile.path)}
+                className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-xs font-semibold text-white cursor-pointer"
+              >
+                {trashing ? "Memindahkan..." : "Pindah ke Recycle Bin"}
+              </button>
             </div>
           </div>
         </div>

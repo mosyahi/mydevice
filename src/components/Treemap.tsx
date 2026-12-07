@@ -5,6 +5,7 @@ import { formatBytes } from "../utils/format";
 
 interface TreemapProps {
   items: StorageEntry[];
+  disabled?: boolean;
   onDrillDown: (path: string) => void;
 }
 
@@ -19,7 +20,7 @@ const PALETTE = [
   "bg-rose-700/85 border-rose-500/50",
 ];
 
-export const StorageTreemap: React.FC<TreemapProps> = ({ items, onDrillDown }) => {
+export const StorageTreemap: React.FC<TreemapProps> = ({ items, disabled = false, onDrillDown }) => {
   const visible = items.filter((i) => i.sizeBytes > 0).slice(0, 14);
   if (visible.length === 0) return null;
 
@@ -47,11 +48,12 @@ export const StorageTreemap: React.FC<TreemapProps> = ({ items, onDrillDown }) =
             <button
               key={item.path}
               type="button"
-              onClick={() => item.isDir && onDrillDown(item.path)}
+              disabled={disabled}
+              onClick={() => !disabled && item.isDir && onDrillDown(item.path)}
               title={`${item.name} — ${formatBytes(item.sizeBytes)} (${item.percent.toFixed(1)}%)`}
               style={{ flexGrow: widthPct, flexBasis: `${Math.min(widthPct, 40)}%` }}
-              className={`min-w-[58px] rounded-lg border p-2.5 text-left overflow-hidden flex flex-col justify-between transition hover:brightness-110 ${color} ${
-                item.isDir ? "cursor-pointer" : "cursor-default"
+              className={`min-w-[58px] rounded-lg border p-2.5 text-left overflow-hidden flex flex-col justify-between transition hover:brightness-110 disabled:opacity-60 ${color} ${
+                item.isDir && !disabled ? "cursor-pointer" : "cursor-default"
               }`}
             >
               <div className="flex items-center gap-1.5 text-[11px] font-semibold text-white truncate">
