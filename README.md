@@ -63,7 +63,7 @@ Most Windows monitoring and maintenance utilities force you to pick between ad-h
 
 **MyDevice** brings real-time hardware telemetry, multi-threaded Rust disk analysis, safe cleaning, and local security auditing into a single native **Rust + Tauri v2** desktop app with zero telemetry and zero ads.
 
-| Capability | MyDevice v2.8.1 | Commercial Cleaners | Typical Electron Utilities |
+| Capability | MyDevice v2.8.2 | Commercial Cleaners | Typical Electron Utilities |
 | :--- | :---: | :---: | :---: |
 | **Installer Size** | **2.75 MB (NSIS, LTO)** | 40 – 90 MB | 80 – 150 MB |
 | **Steady-State CPU (`mydevice.exe`)** | **~0.1–0.3% (Native Win32/PDH)** | 1 – 5% + services | 1 – 4% |

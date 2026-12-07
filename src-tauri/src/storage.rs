@@ -3,7 +3,8 @@ use crate::models::{
     DuplicateScanResult, InstalledApp, StorageAnalysis, StorageEntry,
 };
 use crate::win_telemetry::{
-    empty_recycle_bin_native, query_recycle_bin_native, shell_execute_open_with_args,
+    empty_recycle_bin_native, is_process_elevated_native, query_recycle_bin_native,
+    shell_execute_open_with_args,
 };
 use jwalk::WalkDir as JWalkDir;
 use rayon::prelude::*;
@@ -11,13 +12,51 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::{Instant, SystemTime};
 use walkdir::WalkDir;
+
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[cfg(windows)]
 use winreg::enums::*;
 #[cfg(windows)]
 use winreg::RegKey;
+
+fn resolve_system_root() -> PathBuf {
+    let raw = std::env::var("SystemRoot")
+        .or_else(|_| std::env::var("WINDIR"))
+        .unwrap_or_else(|_| r"C:\Windows".to_string());
+    PathBuf::from(raw.trim_end_matches('\\'))
+}
+
+fn collect_chromium_profile_caches(user_data_dir: &Path, out: &mut Vec<PathBuf>) {
+    if !user_data_dir.is_dir() || is_reparse_point(user_data_dir) {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(user_data_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if !p.is_dir() || is_reparse_point(&p) {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.eq_ignore_ascii_case("Default") || name.starts_with("Profile ") {
+            for rel in ["Cache\\Cache_Data", "Code Cache", "GPUCache"] {
+                let c = p.join(rel);
+                if c.is_dir() && !is_reparse_point(&c) {
+                    out.push(c);
+                }
+            }
+        }
+    }
+}
 
 struct CleanerTargetDef {
     id: &'static str,
@@ -62,31 +101,21 @@ fn build_cleaner_targets() -> Vec<CleanerTargetDef> {
         is_recycle_bin: true,
     });
 
-    // Browser Cache (ONLY cache folders - NEVER cookies, sessions, or passwords)
+    // Browser Cache (ONLY cache folders across Default & Profile * — NEVER cookies, sessions, or passwords)
     let mut browser_caches = Vec::new();
     if !local_app_data.is_empty() {
-        let candidates = [
-            "Google\\Chrome\\User Data\\Default\\Cache\\Cache_Data",
-            "Google\\Chrome\\User Data\\Default\\Code Cache",
-            "Google\\Chrome\\User Data\\Default\\GPUCache",
-            "Microsoft\\Edge\\User Data\\Default\\Cache\\Cache_Data",
-            "Microsoft\\Edge\\User Data\\Default\\Code Cache",
-            "Microsoft\\Edge\\User Data\\Default\\GPUCache",
-            "BraveSoftware\\Brave-Browser\\User Data\\Default\\Cache\\Cache_Data",
-            "BraveSoftware\\Brave-Browser\\User Data\\Default\\Code Cache",
-            "BraveSoftware\\Brave-Browser\\User Data\\Default\\GPUCache",
-        ];
-        for rel in candidates {
-            let p = Path::new(&local_app_data).join(rel);
-            if p.exists() {
-                browser_caches.push(p);
-            }
+        for rel in [
+            "Google\\Chrome\\User Data",
+            "Microsoft\\Edge\\User Data",
+            "BraveSoftware\\Brave-Browser\\User Data",
+        ] {
+            collect_chromium_profile_caches(&Path::new(&local_app_data).join(rel), &mut browser_caches);
         }
         let ff_profiles = Path::new(&local_app_data).join("Mozilla\\Firefox\\Profiles");
         if let Ok(entries) = fs::read_dir(ff_profiles) {
             for entry in entries.flatten() {
                 let cache_path = entry.path().join("cache2\\entries");
-                if cache_path.exists() {
+                if cache_path.is_dir() && !is_reparse_point(&cache_path) {
                     browser_caches.push(cache_path);
                 }
             }
@@ -185,7 +214,8 @@ fn build_cleaner_targets() -> Vec<CleanerTargetDef> {
     });
 
     // Windows Temp (Admin)
-    let win_temp = PathBuf::from("C:\\Windows\\Temp");
+    let sys_root = resolve_system_root();
+    let win_temp = sys_root.join("Temp");
     if win_temp.exists() {
         targets.push(CleanerTargetDef {
             id: "windows_temp",
@@ -199,13 +229,13 @@ fn build_cleaner_targets() -> Vec<CleanerTargetDef> {
         });
     }
 
-    // Windows Update Download Cache (Admin)
-    let wu_cache = PathBuf::from("C:\\Windows\\SoftwareDistribution\\Download");
+    // Windows Update Download Cache (Admin — pauses wuauserv/BITS safely during cleanup)
+    let wu_cache = sys_root.join("SoftwareDistribution").join("Download");
     if wu_cache.exists() {
         targets.push(CleanerTargetDef {
             id: "windows_update_cache",
             name: "Windows Update Download Cache",
-            description: "Sisa paket installer Windows Update yang sudah terpasang.",
+            description: "Sisa paket installer Windows Update (otomatis jeda sementara service Windows Update saat dibersihkan sebagai Admin).",
             paths: vec![wu_cache],
             requires_admin: true,
             risk_level: "Moderate",
@@ -221,18 +251,29 @@ fn dir_stats(paths: &[PathBuf]) -> (u64, usize) {
     let mut total_bytes: u64 = 0;
     let mut count: usize = 0;
     for root in paths {
-        if !root.exists() {
+        if !root.exists() || is_reparse_point(root) {
             continue;
         }
         // Serial traversal inside dir_stats avoids Rayon global thread-pool deadlock
         // when called from outer Rayon `into_par_iter()` (scan_cleaner_targets / scan_dev_project_junk).
+        // Prune NTFS junctions/reparse points to avoid double-counting or cycles.
         for entry in JWalkDir::new(root)
             .parallelism(jwalk::Parallelism::Serial)
             .skip_hidden(false)
+            .follow_links(false)
+            .process_read_dir(|_depth, _path, _state, children| {
+                children.iter_mut().for_each(|res| {
+                    if let Ok(de) = res {
+                        if de.file_type().is_dir() && is_reparse_point(&de.path()) {
+                            de.read_children_path = None;
+                        }
+                    }
+                });
+            })
             .into_iter()
             .flatten()
         {
-            if entry.file_type().is_file() {
+            if entry.file_type().is_file() && !is_reparse_point(&entry.path()) {
                 if let Ok(meta) = entry.metadata() {
                     total_bytes = total_bytes.saturating_add(meta.len());
                     count += 1;
@@ -354,10 +395,16 @@ fn is_protected_system_path(path: &Path) -> bool {
     if blocked_exact.iter().any(|b| b == &normalized) {
         return true;
     }
-    if normalized.starts_with(&format!(r"{}\system32\", sys_root))
-        || normalized.starts_with(&format!(r"{}\syswow64\", sys_root))
-        || normalized.starts_with("c:\\windows\\system32\\")
-        || normalized.starts_with("c:\\windows\\syswow64\\")
+    if normalized.starts_with(&format!(r"{}\", sys_root))
+        || normalized.starts_with("c:\\windows\\")
+        || normalized.starts_with(&format!(r"{}\program files\", sys_drive))
+        || normalized.starts_with(&format!(r"{}\program files (x86)\", sys_drive))
+        || normalized.starts_with("c:\\program files\\")
+        || normalized.starts_with("c:\\program files (x86)\\")
+        || normalized.starts_with(&format!(r"{}\programdata\microsoft\", sys_drive))
+        || normalized.starts_with("c:\\programdata\\microsoft\\")
+        || normalized == format!(r"{}\recovery", sys_drive)
+        || normalized.starts_with(&format!(r"{}\recovery\", sys_drive))
     {
         return true;
     }
@@ -370,12 +417,135 @@ fn is_protected_system_path(path: &Path) -> bool {
     false
 }
 
+/// Defense-in-depth check ensuring a cleaner target root is never misconfigured to an OS root or profile root.
+fn is_safe_cleaner_root(root: &Path) -> bool {
+    if !root.is_dir() || is_reparse_point(root) {
+        return false;
+    }
+    let resolved = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let raw = resolved.to_string_lossy().trim().replace('/', "\\");
+    let stripped = raw
+        .strip_prefix(r"\\?\")
+        .map(|s| s.to_string())
+        .unwrap_or(raw);
+    let norm = stripped.trim_end_matches('\\').to_lowercase();
+    if norm.len() <= 3 {
+        return false; // drive root
+    }
+    let sys_root = resolve_system_root().to_string_lossy().to_lowercase();
+    if norm == sys_root || norm == "c:\\windows" || norm == "c:\\users" || norm == "c:\\program files" {
+        return false;
+    }
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        if norm == profile.trim_end_matches('\\').to_lowercase() {
+            return false;
+        }
+    }
+    true
+}
+
+#[cfg(windows)]
+fn is_windows_service_running(service_name: &str) -> bool {
+    let mut cmd = Command::new("sc");
+    cmd.args(["query", service_name]);
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    match cmd.output() {
+        Ok(out) => {
+            let text = String::from_utf8_lossy(&out.stdout).to_uppercase();
+            text.contains("RUNNING") || text.contains("START_PENDING")
+        }
+        Err(_) => false,
+    }
+}
+
+#[cfg(windows)]
+fn is_windows_service_stopped(service_name: &str) -> bool {
+    let mut cmd = Command::new("sc");
+    cmd.args(["query", service_name]);
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    match cmd.output() {
+        Ok(out) => String::from_utf8_lossy(&out.stdout)
+            .to_uppercase()
+            .contains("STOPPED"),
+        Err(_) => true,
+    }
+}
+
+/// RAII guard that temporarily stops Windows Update locking services (`wuauserv`, `bits`)
+/// before cleaning `SoftwareDistribution\Download`, and GUARANTEES restarting previously-running
+/// services on drop.
+struct WindowsUpdateServiceGuard {
+    stopped_services: Vec<&'static str>,
+}
+
+impl WindowsUpdateServiceGuard {
+    fn pause_if_needed() -> Self {
+        let mut stopped = Vec::new();
+        #[cfg(windows)]
+        {
+            for svc in ["wuauserv", "bits"] {
+                if is_windows_service_running(svc) {
+                    let mut cmd = Command::new("sc");
+                    cmd.args(["stop", svc]);
+                    cmd.creation_flags(CREATE_NO_WINDOW);
+                    let _ = cmd.output();
+                    stopped.push(svc);
+                }
+            }
+            // Wait up to 6 seconds for stopped services to actually release file handles
+            if !stopped.is_empty() {
+                for _ in 0..24 {
+                    if stopped.iter().all(|s| is_windows_service_stopped(s)) {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                }
+            }
+        }
+        Self {
+            stopped_services: stopped,
+        }
+    }
+}
+
+impl Drop for WindowsUpdateServiceGuard {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        {
+            for svc in &self.stopped_services {
+                let mut cmd = Command::new("sc");
+                cmd.args(["start", svc]);
+                cmd.creation_flags(CREATE_NO_WINDOW);
+                let _ = cmd.output();
+            }
+        }
+    }
+}
+
+fn remove_file_clearing_readonly(p: &Path) -> std::io::Result<()> {
+    match fs::remove_file(p) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            if let Ok(meta) = fs::symlink_metadata(p) {
+                let mut perms = meta.permissions();
+                if perms.readonly() {
+                    perms.set_readonly(false);
+                    let _ = fs::set_permissions(p, perms);
+                    return fs::remove_file(p);
+                }
+            }
+            Err(e)
+        }
+        Err(e) => Err(e),
+    }
+}
+
 fn clean_directory_contents(root: &Path) -> (u64, usize, usize) {
     let mut freed: u64 = 0;
     let mut deleted: usize = 0;
     let mut skipped: usize = 0;
 
-    if !root.exists() || is_reparse_point(root) {
+    if !is_safe_cleaner_root(root) {
         return (0, 0, 0);
     }
 
@@ -397,7 +567,7 @@ fn clean_directory_contents(root: &Path) -> (u64, usize, usize) {
         }
         if entry.file_type().is_file() {
             let len = entry.metadata().map(|m| m.len()).unwrap_or(0);
-            match fs::remove_file(p) {
+            match remove_file_clearing_readonly(p) {
                 Ok(_) => {
                     freed = freed.saturating_add(len);
                     deleted += 1;
@@ -416,6 +586,7 @@ fn clean_directory_contents(root: &Path) -> (u64, usize, usize) {
 
 pub fn execute_clean(category_ids: Vec<String>) -> CleanResult {
     let defs = build_cleaner_targets();
+    let is_admin = is_process_elevated_native();
     let mut freed_bytes: u64 = 0;
     let mut deleted_files: usize = 0;
     let mut skipped_files: usize = 0;
@@ -449,7 +620,18 @@ pub fn execute_clean(category_ids: Vec<String>) -> CleanResult {
                     }
                 }
             }
-        } else {
+        } else if def.id == "windows_update_cache" {
+            if !is_admin {
+                let (_, cnt) = dir_stats(&def.paths);
+                skipped_files += cnt;
+                details.push(format!(
+                    "{}: memerlukan hak Administrator (klik 'Jalankan sebagai Admin' di sidebar terlebih dahulu)",
+                    def.name
+                ));
+                continue;
+            }
+            // Pause wuauserv & BITS while deleting locked Windows Update payloads, then automatically restart
+            let _svc_guard = WindowsUpdateServiceGuard::pause_if_needed();
             let mut cat_freed = 0u64;
             let mut cat_del = 0usize;
             let mut cat_skip = 0usize;
@@ -466,6 +648,30 @@ pub fn execute_clean(category_ids: Vec<String>) -> CleanResult {
                 "{}: {} file dihapus, {} file sedang dipakai/dilewati",
                 def.name, cat_del, cat_skip
             ));
+        } else {
+            let mut cat_freed = 0u64;
+            let mut cat_del = 0usize;
+            let mut cat_skip = 0usize;
+            for path in &def.paths {
+                let (f, d, s) = clean_directory_contents(path);
+                cat_freed = cat_freed.saturating_add(f);
+                cat_del += d;
+                cat_skip += s;
+            }
+            freed_bytes = freed_bytes.saturating_add(cat_freed);
+            deleted_files += cat_del;
+            skipped_files += cat_skip;
+            if def.requires_admin && !is_admin && cat_del == 0 && cat_skip > 0 {
+                details.push(format!(
+                    "{}: butuh hak Administrator untuk menghapus {} file sistem",
+                    def.name, cat_skip
+                ));
+            } else {
+                details.push(format!(
+                    "{}: {} file dihapus, {} file sedang dipakai/dilewati",
+                    def.name, cat_del, cat_skip
+                ));
+            }
         }
     }
 
@@ -493,6 +699,15 @@ pub fn analyze_storage_path(root_str: &str) -> Result<StorageAnalysis, String> {
     for entry in JWalkDir::new(&root)
         .skip_hidden(false)
         .follow_links(false)
+        .process_read_dir(|_depth, _path, _state, children| {
+            children.iter_mut().for_each(|res| {
+                if let Ok(de) = res {
+                    if de.file_type().is_dir() && is_reparse_point(&de.path()) {
+                        de.read_children_path = None;
+                    }
+                }
+            });
+        })
         .into_iter()
         .flatten()
     {
@@ -662,6 +877,60 @@ fn full_blake3_hash(path: &Path) -> Option<String> {
     Some(hasher.finalize().to_hex().to_string())
 }
 
+/// Detects common duplicate copy filename suffixes like `file (1).mp3`, `doc - Copy.pdf`, `img_copy.png`
+/// so the original clean file is ranked FIRST ("Utama") instead of being marked for deletion.
+fn looks_like_copy_filename(path_str: &str) -> bool {
+    let stem = Path::new(path_str)
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    if stem.ends_with(" - copy")
+        || stem.ends_with("_copy")
+        || stem.ends_with(" copy")
+        || stem.ends_with("-copy")
+        || stem.ends_with(" - salinan")
+        || stem.starts_with("copy of ")
+    {
+        return true;
+    }
+    // Check trailing ` (1)`, ` (2)`, `(1)`, etc.
+    if let Some(rest) = stem.strip_suffix(')') {
+        if let Some(open) = rest.rfind('(') {
+            let inside = &rest[open + 1..];
+            if !inside.is_empty() && inside.chars().all(|c| c.is_ascii_digit()) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn sort_duplicate_group_files(files: &mut [String]) {
+    files.sort_by(|a, b| {
+        let a_copy = looks_like_copy_filename(a);
+        let b_copy = looks_like_copy_filename(b);
+        let a_name_len = Path::new(a)
+            .file_name()
+            .map(|n| n.len())
+            .unwrap_or(a.len());
+        let b_name_len = Path::new(b)
+            .file_name()
+            .map(|n| n.len())
+            .unwrap_or(b.len());
+        let a_depth = a.matches(['\\', '/']).count();
+        let b_depth = b.matches(['\\', '/']).count();
+        let a_mtime = fs::metadata(a).and_then(|m| m.modified()).ok();
+        let b_mtime = fs::metadata(b).and_then(|m| m.modified()).ok();
+
+        a_copy
+            .cmp(&b_copy)
+            .then_with(|| a_name_len.cmp(&b_name_len))
+            .then_with(|| a_depth.cmp(&b_depth))
+            .then_with(|| a_mtime.cmp(&b_mtime))
+            .then_with(|| a.cmp(b))
+    });
+}
+
 pub fn find_duplicate_files(root_str: &str, min_size_bytes: u64) -> Result<DuplicateScanResult, String> {
     let start = Instant::now();
     let root = PathBuf::from(root_str);
@@ -669,10 +938,17 @@ pub fn find_duplicate_files(root_str: &str, min_size_bytes: u64) -> Result<Dupli
         return Err(format!("Folder tidak ditemukan: {}", root_str));
     }
 
-    // If user scans their entire %USERPROFILE% or drive root, skip internal AppData/system folders
-    // (if user explicitly selects a subfolder inside AppData, allow scanning it).
-    let root_norm = root.to_string_lossy().trim_end_matches('\\').to_lowercase();
+    // Skip OS, installed-program, and internal toolchain directories when scanning a drive root or profile
+    // so users never accidentally scan & delete shared DLLs/OS files.
+    let root_norm = root
+        .to_string_lossy()
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_lowercase();
     let skip_appdata = !root_norm.contains("\\appdata");
+    let skip_os_dirs = !root_norm.contains("\\windows")
+        && !root_norm.contains("\\program files")
+        && !root_norm.contains("\\programdata");
 
     let mut by_size: HashMap<u64, Vec<PathBuf>> = HashMap::new();
     let mut scanned_files: usize = 0;
@@ -696,7 +972,19 @@ pub fn find_duplicate_files(root_str: &str, min_size_bytes: u64) -> Result<Dupli
                                 | ".cargo"
                                 | ".gradle"
                                 | ".rustup"
-                        ) || (skip_appdata && name == "appdata");
+                                | "recovery"
+                                | "$windows.~bt"
+                                | "$windows.~ws"
+                                | "msocache"
+                        ) || (skip_appdata && name == "appdata")
+                            || (skip_os_dirs
+                                && matches!(
+                                    name.as_str(),
+                                    "windows"
+                                        | "program files"
+                                        | "program files (x86)"
+                                        | "programdata"
+                                ));
 
                         if should_skip_dir || is_reparse_point(&dir_entry.path()) {
                             dir_entry.read_children_path = None;
@@ -758,7 +1046,7 @@ pub fn find_duplicate_files(root_str: &str, min_size_bytes: u64) -> Result<Dupli
             map.into_iter()
                 .filter(|(_, v)| v.len() > 1)
                 .map(|(hash, mut files)| {
-                    files.sort();
+                    sort_duplicate_group_files(&mut files);
                     let wasted = size.saturating_mul((files.len() as u64).saturating_sub(1));
                     DuplicateGroup {
                         hash,
@@ -795,7 +1083,10 @@ pub fn scan_dev_project_junk(root_str: &str) -> Result<DevJunkScanResult, String
     let targets = ["node_modules", "target", ".venv", "venv", ".next", "__pycache__"];
     let mut found_dirs: Vec<(PathBuf, String)> = Vec::new();
 
-    let mut iter = WalkDir::new(&root).max_depth(6).into_iter();
+    let mut iter = WalkDir::new(&root)
+        .follow_links(false)
+        .max_depth(6)
+        .into_iter();
     while let Some(entry_res) = iter.next() {
         let entry = match entry_res {
             Ok(e) => e,
@@ -804,22 +1095,45 @@ pub fn scan_dev_project_junk(root_str: &str) -> Result<DevJunkScanResult, String
         if !entry.file_type().is_dir() || entry.depth() == 0 {
             continue;
         }
+        if is_reparse_point(entry.path()) {
+            iter.skip_current_dir();
+            continue;
+        }
         let name = entry.file_name().to_string_lossy().to_string();
-        if name.starts_with(".git") || name == "AppData" || name == "Windows" {
+        let lower = name.to_lowercase();
+        if lower.starts_with(".git")
+            || matches!(
+                lower.as_str(),
+                "appdata"
+                    | "windows"
+                    | "program files"
+                    | "program files (x86)"
+                    | "programdata"
+                    | "$recycle.bin"
+                    | "system volume information"
+            )
+        {
             iter.skip_current_dir();
             continue;
         }
         if targets.contains(&name.as_str()) {
-            // For Rust 'target', verify sibling Cargo.toml exists so we don't flag random folders named target
-            if name == "target" {
-                let has_cargo = entry
+            // Verify project marker files so we never flag unrelated user folders
+            let is_verified = match name.as_str() {
+                "target" => entry
                     .path()
                     .parent()
-                    .map(|p| p.join("Cargo.toml").exists())
-                    .unwrap_or(false);
-                if !has_cargo {
-                    continue;
-                }
+                    .map(|p| p.join("Cargo.toml").is_file())
+                    .unwrap_or(false),
+                "node_modules" => entry
+                    .path()
+                    .parent()
+                    .map(|p| p.join("package.json").is_file())
+                    .unwrap_or(false),
+                "venv" | ".venv" => entry.path().join("pyvenv.cfg").is_file(),
+                _ => true,
+            };
+            if !is_verified {
+                continue;
             }
             found_dirs.push((entry.path().to_path_buf(), name));
             iter.skip_current_dir();
@@ -867,7 +1181,7 @@ pub fn scan_dev_project_junk(root_str: &str) -> Result<DevJunkScanResult, String
 
 pub fn list_installed_apps() -> Vec<InstalledApp> {
     let mut apps: Vec<InstalledApp> = Vec::new();
-    let mut seen: HashSet<String> = HashSet::new();
+    let mut seen_idx: HashMap<String, usize> = HashMap::new();
 
     #[cfg(windows)]
     {
@@ -902,10 +1216,6 @@ pub fn list_installed_apps() -> Vec<InstalledApp> {
                         if sys_comp == 1 {
                             continue;
                         }
-                        let dedup_key = name.to_lowercase();
-                        if !seen.insert(dedup_key) {
-                            continue;
-                        }
                         let publisher: String = sub.get_value("Publisher").unwrap_or_default();
                         let version: String = sub.get_value("DisplayVersion").unwrap_or_default();
                         let install_date: String = sub.get_value("InstallDate").unwrap_or_default();
@@ -915,6 +1225,26 @@ pub fn list_installed_apps() -> Vec<InstalledApp> {
                         let install_location: String =
                             sub.get_value("InstallLocation").unwrap_or_default();
 
+                        let dedup_key = name.to_lowercase();
+                        if let Some(&idx) = seen_idx.get(&dedup_key) {
+                            // Prefer entry that has a valid UninstallString or non-zero size
+                            if apps[idx].uninstall_string.trim().is_empty()
+                                && !uninstall_string.trim().is_empty()
+                            {
+                                apps[idx].uninstall_string = uninstall_string;
+                            }
+                            if apps[idx].install_location.trim().is_empty()
+                                && !install_location.trim().is_empty()
+                            {
+                                apps[idx].install_location = install_location;
+                            }
+                            if apps[idx].size_kb == 0 && size_kb > 0 {
+                                apps[idx].size_kb = size_kb as u64;
+                            }
+                            continue;
+                        }
+
+                        seen_idx.insert(dedup_key, apps.len());
                         apps.push(InstalledApp {
                             name,
                             publisher,
@@ -1039,7 +1369,7 @@ pub fn launch_uninstaller(uninstall_string: &str) -> Result<String, String> {
 
     if !is_msiexec {
         let p = Path::new(&exe);
-        if !p.exists() || !p.is_file() {
+        if !p.exists() || !p.is_file() || is_reparse_point(p) {
             return Err(format!(
                 "File uninstaller tidak ditemukan atau tidak valid: {}",
                 exe
@@ -1074,8 +1404,13 @@ pub fn move_paths_to_trash(paths: Vec<String>) -> Result<CleanResult, String> {
     let mut skipped: usize = 0;
     let mut details: Vec<String> = Vec::new();
     let mut valid_items: Vec<(String, PathBuf, u64)> = Vec::new();
+    let mut seen_paths: HashSet<String> = HashSet::new();
 
     for p_str in paths {
+        let norm_key = p_str.trim().replace('/', "\\").to_lowercase();
+        if norm_key.is_empty() || !seen_paths.insert(norm_key) {
+            continue;
+        }
         let p = Path::new(&p_str);
         if is_protected_system_path(p) || is_reparse_point(p) {
             skipped += 1;
@@ -1169,10 +1504,45 @@ mod tests {
     fn protected_paths_cannot_be_trashed() {
         assert!(is_protected_system_path(Path::new("C:\\")));
         assert!(is_protected_system_path(Path::new("C:\\Windows")));
+        assert!(is_protected_system_path(Path::new("C:\\Windows\\explorer.exe")));
         assert!(is_protected_system_path(Path::new(r"\\?\C:\Windows")));
         assert!(is_protected_system_path(Path::new("C:\\Windows\\System32\\cmd.exe")));
         assert!(is_protected_system_path(Path::new("C:\\Program Files")));
+        assert!(is_protected_system_path(Path::new("C:\\Program Files\\SomeApp\\app.dll")));
         assert!(!is_protected_system_path(Path::new("C:\\Projects\\demo\\node_modules")));
+    }
+
+    #[test]
+    fn duplicate_sorting_keeps_clean_original_as_primary() {
+        let mut files = vec![
+            r"C:\Users\Demo\Downloads\speecher (1).mp3".to_string(),
+            r"C:\Users\Demo\Downloads\speecher - Copy.mp3".to_string(),
+            r"C:\Users\Demo\Downloads\speecher.mp3".to_string(),
+        ];
+        sort_duplicate_group_files(&mut files);
+        assert_eq!(files[0], r"C:\Users\Demo\Downloads\speecher.mp3");
+    }
+
+    #[test]
+    fn cleaner_removes_readonly_temp_files() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "mydevice_ro_clean_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp_dir);
+        fs::create_dir_all(&tmp_dir).expect("create test dir");
+        let ro_file = tmp_dir.join("locked_ro.tmp");
+        fs::write(&ro_file, b"readonly payload").expect("write ro file");
+        let mut perms = fs::metadata(&ro_file).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&ro_file, perms).expect("set readonly");
+
+        let (freed, deleted, skipped) = clean_directory_contents(&tmp_dir);
+        assert_eq!(deleted, 1);
+        assert_eq!(skipped, 0);
+        assert_eq!(freed, 16);
+        assert!(!ro_file.exists());
+        let _ = fs::remove_dir_all(&tmp_dir);
     }
 
     #[test]
