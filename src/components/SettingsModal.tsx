@@ -3,6 +3,7 @@ import { X, Palette, Bell, Gauge, Keyboard, Sun, Moon, ShieldCheck, Globe, Spark
 import { api } from "../api";
 import type { AccentTheme, AppSettings } from "../types";
 import { formatBytes } from "../utils/format";
+import { IS_LINUX } from "../utils/platform";
 
 interface SettingsModalProps {
   settings: AppSettings;
@@ -173,12 +174,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <Thermometer className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
             <div>
               <div className="text-xs font-semibold text-slate-100">
-                {en
+                {IS_LINUX
+                  ? en
+                    ? "Live System Tray Temperature Icon (Core Temp Mode)"
+                    : "Live Temperature di System Tray (Mode Core Temp)"
+                  : en
                   ? "Live Taskbar Temperature Icon (Core Temp Mode)"
                   : "Live Temperature di Taskbar (Mode Core Temp)"}
               </div>
               <div className="text-[11px] text-slate-400">
-                {en
+                {IS_LINUX
+                  ? en
+                    ? "Show real-time temperature directly in the system tray (AppIndicator), even when minimized."
+                    : "Tampilkan angka suhu real-time langsung di system tray (AppIndicator), tetap aktif saat minimize ke tray."
+                  : en
                   ? 'Show real-time temperature directly in the Windows System Tray, even when minimized. Tip: drag the icon out of the "^" tray chevron to pin it permanently.'
                   : 'Tampilkan angka suhu real-time langsung di ikon System Tray Windows, tetap aktif saat minimize ke tray. Tip: seret ikon dari panah "^" ke taskbar agar selalu terlihat.'}
               </div>
@@ -220,7 +229,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           <div className="flex items-center justify-between">
             <span className="flex items-center gap-2 text-xs font-semibold text-slate-200">
               <Bell className="w-4 h-4 text-cyan-400" />{" "}
-              {en ? "Smart Alerts (Windows Notifications)" : "Smart Alerts (Notifikasi Windows)"}
+              {IS_LINUX
+                ? en
+                  ? "Smart Alerts (Desktop Notifications)"
+                  : "Smart Alerts (Notifikasi Desktop)"
+                : en
+                ? "Smart Alerts (Windows Notifications)"
+                : "Smart Alerts (Notifikasi Windows)"}
             </span>
             <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
               <input
@@ -262,7 +277,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               />
             </label>
             <label className="rounded-lg bg-slate-950 border border-slate-800 p-2.5">
-              <span className="text-[10px] text-slate-400 block">Disk C: &lt; (GB)</span>
+              <span className="text-[10px] text-slate-400 block">
+                {IS_LINUX ? "Disk / < (GB)" : "Disk C: < (GB)"}
+              </span>
               <input
                 type="number"
                 min={1}
@@ -288,7 +305,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 .then(() =>
                   onToast(
                     "success",
-                    en ? "Test Windows notification sent." : "Tes notifikasi Windows dikirim."
+                    IS_LINUX
+                      ? en
+                        ? "Test notification sent."
+                        : "Tes notifikasi dikirim."
+                      : en
+                      ? "Test Windows notification sent."
+                      : "Tes notifikasi Windows dikirim."
                   )
                 )
                 .catch((e) => onToast("error", String(e)))
@@ -306,10 +329,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <Sparkles className="w-4 h-4 text-cyan-400 shrink-0 mt-0.5" />
               <div>
                 <div className="text-xs font-semibold text-slate-100">
-                  {en ? "Scheduled Safe Auto-Clean (%TEMP%)" : "Auto-Clean Terjadwal (%TEMP%)"}
+                  {IS_LINUX
+                    ? en
+                      ? "Scheduled Safe Auto-Clean (/tmp & Cache)"
+                      : "Auto-Clean Terjadwal (/tmp & Cache)"
+                    : en
+                    ? "Scheduled Safe Auto-Clean (%TEMP%)"
+                    : "Auto-Clean Terjadwal (%TEMP%)"}
                 </div>
                 <div className="text-[11px] text-slate-400">
-                  {en
+                  {IS_LINUX
+                    ? en
+                      ? "Automatically clean safe user temp & browser cache on schedule or when root (/) space gets low."
+                      : "Bersihkan file sementara (/tmp) & cache browser secara otomatis sesuai jadwal atau saat ruang partisi / menipis."
+                    : en
                     ? "Automatically clean safe user temp & browser cache on schedule or when Drive C: gets low."
                     : "Bersihkan file sementara (%TEMP%) & cache browser secara otomatis sesuai jadwal atau saat Drive C: menipis."}
                 </div>
@@ -342,7 +375,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </label>
             <label className="rounded-lg bg-slate-900 border border-slate-800 p-2">
               <span className="text-[10px] text-slate-400 block">
-                {en ? "Also clean if C: free < (GB)" : "Bersihkan jika C: kosong < (GB)"}
+                {IS_LINUX
+                  ? en
+                    ? "Also clean if / free < (GB)"
+                    : "Bersihkan jika / kosong < (GB)"
+                  : en
+                  ? "Also clean if C: free < (GB)"
+                  : "Bersihkan jika C: kosong < (GB)"}
               </span>
               <input
                 type="number"

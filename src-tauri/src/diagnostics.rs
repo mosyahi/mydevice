@@ -24,6 +24,23 @@ const PROTECTED_PROCS: &[&str] = &[
     "msmpeng.exe",
     "mydevice.exe",
     "msedgewebview2.exe",
+    // Linux
+    "systemd",
+    "init",
+    "kthreadd",
+    "dbus-daemon",
+    "dbus-broker",
+    "xorg",
+    "xwayland",
+    "cinnamon",
+    "gnome-shell",
+    "mate-session",
+    "pipewire",
+    "wireplumber",
+    "systemd-journal",
+    "systemd-logind",
+    "polkitd",
+    "mydevice",
 ];
 
 fn is_protected(name: &str) -> bool {
@@ -59,7 +76,12 @@ pub fn evaluate_diagnostics(snap: &SystemSnapshot, high_impact_startups: usize) 
         .iter()
         .filter(|p| {
             let l = p.name.to_lowercase();
-            l != "system idle" && l != "system" && l != "mydevice.exe"
+            l != "system idle"
+                && l != "system"
+                && l != "mydevice.exe"
+                && l != "mydevice"
+                && l != "webkitwebprocess"
+                && l != "webkitnetworkprocess"
         })
         .max_by(|a, b| {
             a.cpu_usage
@@ -70,7 +92,13 @@ pub fn evaluate_diagnostics(snap: &SystemSnapshot, high_impact_startups: usize) 
     let top_ram_app: Option<&ProcessEntry> = snap
         .top_processes
         .iter()
-        .filter(|p| p.name.to_lowercase() != "mydevice.exe")
+        .filter(|p| {
+            let l = p.name.to_lowercase();
+            l != "mydevice.exe"
+                && l != "mydevice"
+                && l != "webkitwebprocess"
+                && l != "webkitnetworkprocess"
+        })
         .max_by_key(|p| p.memory_bytes);
 
     // 1. Thermal / Overheating Check
@@ -287,11 +315,14 @@ pub fn evaluate_diagnostics(snap: &SystemSnapshot, high_impact_startups: usize) 
     }
 
     // 5. Low Drive C: Free Space
-    if let Some(c_drive) = snap
-        .disks
-        .iter()
-        .find(|d| d.mount_point.to_uppercase().starts_with("C:"))
-    {
+    let system_drive = snap.disks.iter().find(|d| {
+        if cfg!(windows) {
+            d.mount_point.to_uppercase().starts_with("C:")
+        } else {
+            d.mount_point == "/"
+        }
+    });
+    if let Some(c_drive) = system_drive {
         let free_gb = c_drive.available_space as f64 / 1_073_741_824.0;
         if free_gb < 15.0 || c_drive.used_percent >= 90.0 {
             let is_crit = free_gb < 8.0 || c_drive.used_percent >= 95.0;
@@ -301,13 +332,13 @@ pub fn evaluate_diagnostics(snap: &SystemSnapshot, high_impact_startups: usize) 
                 severity: if is_crit { "critical" } else { "warning" }.into(),
                 category: "disk".into(),
                 title: if en {
-                    format!("System Drive C: Running Low ({:.1} GB Free)", free_gb)
+                    format!("System Drive Running Low ({:.1} GB Free)", free_gb)
                 } else {
-                    format!("Ruang Drive C: Hampir Penuh (Sisa {:.1} GB)", free_gb)
+                    format!("Ruang Drive Sistem Hampir Penuh (Sisa {:.1} GB)", free_gb)
                 },
                 explanation: tr(
-                    "Drive C: yang hampir penuh memperlambat Windows pagefile, SSD wear-leveling, dan update aplikasi. Bersihkan cache aman sekarang.",
-                    "A nearly full Drive C: slows down the Windows pagefile, SSD performance, and app updates. Run a safe cleanup now.",
+                    "Drive sistem yang hampir penuh memperlambat swap, performa SSD, dan update aplikasi. Bersihkan cache aman sekarang.",
+                    "A nearly full system drive slows down swap, SSD performance, and app updates. Run a safe cleanup now.",
                 )
                 .into(),
                 action_id: Some("quick_clean".into()),
@@ -456,8 +487,8 @@ mod tests {
             swap_used: 0,
             disks: vec![DiskEntry {
                 name: "Local Disk".into(),
-                mount_point: "C:\\".into(),
-                file_system: "NTFS".into(),
+                mount_point: if cfg!(windows) { "C:\\".into() } else { "/".into() },
+                file_system: if cfg!(windows) { "NTFS".into() } else { "ext4".into() },
                 kind: "SSD".into(),
                 total_space: 500 * 1_073_741_824,
                 available_space: c_free_gb * 1_073_741_824,

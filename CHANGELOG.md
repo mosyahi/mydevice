@@ -2,6 +2,23 @@
 
 All notable changes to **MyDevice** are documented here.
 
+## [Unreleased] - Linux Support
+
+### Added
+- **Native Linux (x64) Backend:** Platform dispatch in `lib.rs` compiles `*_linux.rs` modules on Linux while leaving the Windows backend untouched (`#[cfg(target_os = "linux")]` + `#[path]`, `libc` dependency scoped to Linux only).
+- **Linux Telemetry:** CPU/RAM/disk/network/GPU/battery data read from `sysinfo`, `/proc`, `/sys/class/hwmon`, `/sys/class/drm`, `/sys/class/power_supply` and `nvidia-smi`; AMD/Intel GPU utilization via sysfs, NVIDIA via NVML CLI fallback.
+- **Linux Storage & Cleaner:** `/tmp` (>24 h), `/var/tmp`, XDG/user/browser/Flatpak caches, dev caches, APT `.deb` cache and XDG Trash; installed apps and updates through APT, Flatpak and Snap; duplicate finder and dev-junk scan with BLAKE3 hashing; XDG Trash moves; protected-root and symlink traversal guards.
+- **Linux File Lock Hunter:** `/proc/<pid>/fd`, `maps`, `cwd` scanning for mounts and stale mounts, with `lsof` fallback.
+- **Linux Security Center:** real audit checks for UFW/nftables firewall, AppArmor/SELinux, LUKS encryption, APT pending updates, Secure Boot, SSH root/password config, kernel network hardening sysctls, ClamAV, SUID binaries and listening sockets; XDG autostart and `systemctl --user` startup management; systemd timers + cron tasks; events via `journalctl -p 3`; ARP LAN table; per-app bandwidth sampling from `/proc/net/dev` + socket inode mapping.
+- **Linux DNS & Hosts Shield:** `/etc/hosts` hijack detection with backup + neutralization, DNS presets via `resolvectl`, NetworkManager, and `/etc/resolv.conf`; pure-Rust UDP DNS benchmark.
+- **Linux Tools:** hardware spec, `power-profiles-daemon`/cpufreq power modes, XDG autostart + Mini HUD toggle, `systemd-inhibit` wake locks, SMART disk health via `smartctl`, battery health, Suhu/CPU/battery quick actions, `pkexec` elevation, GitHub update check, HTML health report export, LAN device scan and privacy/startup summary tweaks.
+- **Linux UI Adaptation:** platform helper (`src/utils/platform.ts`), frameless window resize handles, Linux system process guard names, platform-aware labels and hidden Windows-only actions across all pages, Linux bundle targets (`deb` + `appimage`) and Linux CI/release workflows.
+- **Linux Diagnostics:** platform-aware test fixture; `cargo test --lib` passes on Linux (29 tests, including new Linux backend unit tests).
+
+### Fixed
+- Process list includes kernel threads on Linux; now excludes non-main threads and pseudo-mounts on the dashboard.
+- Disk partitions sort root first and show real usage instead of 0 B overlays.
+
 ## [3.0.1] - 2026-12-13
 
 ### Added

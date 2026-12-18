@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { api } from "../api";
 import type { AppLanguage, GithubCommunityStats, UpdateCheckResult } from "../types";
+import { IS_LINUX } from "../utils/platform";
 
 interface HelpPageProps {
   language: AppLanguage;
@@ -73,7 +74,53 @@ export const HelpPage: React.FC<HelpPageProps> = ({ language, onToast }) => {
     }
   };
 
-  const modules = isEn
+  const modules = IS_LINUX
+    ? isEn
+      ? [
+          {
+            icon: Cpu,
+            title: "Overview, Quick Diagnose & Process Manager",
+            desc: "Monitor real-time CPU, RAM, GPU VRAM, Disk I/O, and Network speed. Click 'Quick Diagnose' to pinpoint why your machine is slow or hot in < 50 ms with 1-click fixes. Multi-process apps (Chrome/Brave) are grouped automatically in Processes.",
+          },
+          {
+            icon: HardDrive,
+            title: "Storage, File Lock Hunter & Package Updates",
+            desc: "Safely preview and clean /tmp, ~/.cache, browser caches, and developer caches, or move files safely to Trash. Use Visual Treemap, BLAKE3 Duplicate Finder, Dev Projects scanner, procfs + lsof File Lock Hunter, and Package Updates (APT / Flatpak / Snap) in Installed Apps.",
+          },
+          {
+            icon: ShieldCheck,
+            title: "Security Center, DNS Switcher & Hosts Shield",
+            desc: "Run a Linux security audit (UFW/nftables Firewall, AppArmor/SELinux, LUKS, Secure Boot, SSH, updates, ClamAV), monitor active Camera/Mic users (procfs) & Watchdog, inspect systemd timers/cron, ARP LAN devices & journalctl logs, benchmark & switch DNS, and guard /etc/hosts against hijacks.",
+          },
+          {
+            icon: Wrench,
+            title: "Auto-Booster, Power Profiles & Wake-Lock Detective",
+            desc: "Set Auto-Booster rules for games or heavy apps (auto High Performance via power-profiles-daemon/cpufreq, RAM Trim & Mini HUD, restored on exit), monitor Battery Wattage & S.M.A.R.T. health via smartctl, manage XDG autostart, inspect sleep inhibitors (systemd-inhibit), and export HTML Health Reports.",
+          },
+        ]
+      : [
+          {
+            icon: Cpu,
+            title: "Overview, Diagnosa Cepat & Process Manager",
+            desc: "Pantau CPU, RAM, GPU VRAM, Disk I/O, dan Network live. Klik 'Diagnosa Cepat' untuk cari tahu kenapa perangkat lemot/panas (< 50 ms) beserta tombol perbaikan 1-klik. Aplikasi multi-proses (Chrome/Brave) otomatis dikelompokkan di Processes.",
+          },
+          {
+            icon: HardDrive,
+            title: "Storage, File Lock Hunter & Pembaruan Paket",
+            desc: "Pindai & bersihkan /tmp, ~/.cache, cache browser (login/cookies aman), dan cache developer, atau pindahkan file aman ke Trash. Dilengkapi Visual Treemap, Duplikat BLAKE3, Dev Projects, File Lock Hunter (procfs + lsof), dan Pembaruan Paket (APT / Flatpak / Snap) di Installed Apps.",
+          },
+          {
+            icon: ShieldCheck,
+            title: "Security Center, DNS Switcher & Hosts Shield",
+            desc: "Audit keamanan Linux (Firewall UFW/nftables, AppArmor/SELinux, LUKS, Secure Boot, SSH, pembaruan, ClamAV), pantau pengguna aktif Kamera/Mikrofon (procfs) & Watchdog, cek systemd timers/cron, perangkat LAN ARP & log journalctl, benchmark & ganti DNS, serta lindungi /etc/hosts dari pembajakan.",
+          },
+          {
+            icon: Wrench,
+            title: "Auto-Booster, Profil Daya & Detektif Insomnia",
+            desc: "Atur aturan Auto-Booster untuk game/app berat (otomatis High Performance via power-profiles-daemon/cpufreq, Trim RAM & Mini HUD, kembali normal saat ditutup), pantau Wattage baterai & kesehatan SSD lewat smartctl, kelola XDG autostart, cek penghalang tidur (systemd-inhibit), dan export Laporan HTML.",
+          },
+        ]
+    : isEn
     ? [
         {
           icon: Cpu,
@@ -119,7 +166,23 @@ export const HelpPage: React.FC<HelpPageProps> = ({ language, onToast }) => {
         },
       ];
 
-  const glossary = isEn
+  const glossary = IS_LINUX
+    ? isEn
+      ? [
+          ["Grouped App vs PID", "Modern browsers run 15–30 PIDs at once. Grouped mode lets you end the entire app cleanly instead of killing only one background tab."],
+          ["File Lock Hunter (procfs + lsof)", "Inspects Linux /proc file descriptors and lsof to find which process is holding a file or folder open so you can unlock it safely without rebooting."],
+          ["DNS Speed Switcher & Hosts Shield", "Parallel UDP DNS benchmark finds the lowest-latency DNS (Cloudflare/AdGuard/Quad9) while Hosts Shield flags suspicious domain redirects inside /etc/hosts."],
+          ["Insomnia / Wake-Lock Detective", "Inspects active systemd-inhibit sleep inhibitors to show which app or service is preventing your laptop from sleeping."],
+          ["Admin Privileges (polkit)", "Required only for system-level actions like /tmp or APT cache cleanup, raw S.M.A.R.T. health (smartctl), DNS switching, /etc/hosts cleaning, and package updates."],
+        ]
+      : [
+          ["Grup Aplikasi vs PID", "Browser modern (Brave/Chrome) menjalankan 15–30 PID sekaligus. Mode Grup menutup seluruh jendela aplikasi sekaligus, bukan cuma 1 tab."],
+          ["File Lock Hunter (procfs + lsof)", "Memeriksa file descriptor Linux melalui /proc dan lsof untuk mencari proses yang menahan file/folder terbuka agar bisa dilepas tanpa perlu restart."],
+          ["DNS Switcher & Hosts Shield", "Menguji ping DNS paralel (Cloudflare/AdGuard/Quad9) dan mendeteksi pembajakan domain atau entri mencurigakan di file /etc/hosts."],
+          ["Detektif Insomnia (Wake-Lock)", "Memeriksa daftar systemd-inhibit di Linux untuk mengetahui aplikasi atau layanan yang menahan layar nyala atau laptop gagal tidur."],
+          ["Hak Admin (polkit)", "Hanya dibutuhkan untuk aksi tingkat sistem seperti pembersihan /tmp atau cache APT, pembacaan S.M.A.R.T. (smartctl), ganti DNS, bersih /etc/hosts, dan pembaruan paket."],
+        ]
+    : isEn
     ? [
         ["Grouped App vs PID", "Modern browsers run 15–30 PIDs at once. Grouped mode lets you end the entire app cleanly instead of killing only one background tab."],
         ["File Lock Hunter (Restart Manager)", "Uses native Windows rstrtmgr.dll to find which process is locking a file or folder so you can unlock it safely without rebooting."],
@@ -364,10 +427,20 @@ export const HelpPage: React.FC<HelpPageProps> = ({ language, onToast }) => {
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
               <div className="rounded-xl bg-slate-950 border border-slate-800 p-3">
                 <div className="font-semibold text-slate-100">
-                  {isEn ? "Windows Code Signing" : "Sertifikat Code Signing"}
+                  {IS_LINUX
+                    ? isEn
+                      ? "Linux Packages & Checksums"
+                      : "Paket Linux & Checksum"
+                    : isEn
+                    ? "Windows Code Signing"
+                    : "Sertifikat Code Signing"}
                 </div>
                 <div className="text-[11px] text-slate-400 mt-0.5 leading-relaxed">
-                  {isEn
+                  {IS_LINUX
+                    ? isEn
+                      ? "Linux packages are distributed as .deb/.AppImage; verify checksums from GitHub Releases."
+                      : "Paket Linux didistribusikan sebagai .deb/.AppImage; verifikasi checksum dari GitHub Releases."
+                    : isEn
                     ? "So future installers open cleanly without SmartScreen warnings."
                     : "Agar installer berikutnya bebas peringatan SmartScreen Windows."}
                 </div>

@@ -48,6 +48,7 @@ import type {
   WatchdogEvent,
 } from "../types";
 import { formatBytes } from "../utils/format";
+import { IS_LINUX } from "../utils/platform";
 
 interface SecurityPageProps {
   language?: AppLanguage;
@@ -491,7 +492,11 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
         <div>
           <h2 className="text-xl font-bold text-slate-50 tracking-tight">Security Center Pro</h2>
           <p className="text-xs text-slate-400 mt-0.5">
-            {en
+            {IS_LINUX
+              ? en
+                ? "Linux Audit, Threat Radar, Camera/Mic Privacy, systemd Timers, Wi-Fi & Journal Logs"
+                : "Audit Linux, Threat Radar, Privasi Kamera/Mikrofon, systemd Timers, Wi-Fi & Log Jurnal"
+              : en
               ? "Windows Audit, Threat Radar, Camera/Mic Privacy, Scheduled Tasks, Wi-Fi & Event Logs"
               : "Audit Windows, Detektor Proses Asing, Privasi Kamera/Mikrofon, Scheduled Tasks, Wi-Fi & Event Log"}
           </p>
@@ -506,7 +511,7 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
                 label: watchdogEvents.length > 0 ? `Watchdog (${watchdogEvents.length})` : "Watchdog",
                 icon: BellRing,
               },
-              { id: "firewall", label: "Firewall Blocker", icon: Ban },
+              { id: "firewall", label: IS_LINUX ? "Firewall" : "Firewall Blocker", icon: Ban },
               {
                 id: "dns",
                 label:
@@ -527,9 +532,9 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
                     : "Privasi",
                 icon: Camera,
               },
-              { id: "startup", label: "Startup & Tasks", icon: Rocket },
+              { id: "startup", label: IS_LINUX ? "Autostart & Timers" : "Startup & Tasks", icon: Rocket },
               { id: "network", label: "Wi-Fi & Ports", icon: Network },
-              { id: "events", label: "Crash Log", icon: FileWarning },
+              { id: "events", label: IS_LINUX ? "Journal Log" : "Crash Log", icon: FileWarning },
               { id: "scanner", label: "File Scanner", icon: FileSearch },
             ] as const
           ).map((t) => {
@@ -578,10 +583,10 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
                   {audit
                     ? en
                       ? `Checked at ${audit.checkedAt} • Mode: ${
-                          audit.isAdmin ? "Administrator" : "Standard User"
+                          audit.isAdmin ? (IS_LINUX ? "Root / Admin" : "Administrator") : "Standard User"
                         }`
                       : `Diperiksa pukul ${audit.checkedAt} • Mode: ${
-                          audit.isAdmin ? "Administrator" : "Standard User"
+                          audit.isAdmin ? (IS_LINUX ? "Root / Admin" : "Administrator") : "Standard User"
                         }`
                     : en
                     ? "Running security audit..."
@@ -590,17 +595,19 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
               </div>
             </div>
             <div className="flex items-center gap-2">
-              <button
-                onClick={() =>
-                  api
-                    .runQuickAction("defender_quick_scan")
-                    .then((r) => onToast(r.ok ? "success" : "error", r.message))
-                    .catch((e) => onToast("error", String(e)))
-                }
-                className="px-3.5 py-2 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/30 text-xs font-semibold text-emerald-300 cursor-pointer"
-              >
-                {en ? "Defender Quick Scan" : "Quick Scan Defender"}
-              </button>
+              {!IS_LINUX && (
+                <button
+                  onClick={() =>
+                    api
+                      .runQuickAction("defender_quick_scan")
+                      .then((r) => onToast(r.ok ? "success" : "error", r.message))
+                      .catch((e) => onToast("error", String(e)))
+                  }
+                  className="px-3.5 py-2 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/30 text-xs font-semibold text-emerald-300 cursor-pointer"
+                >
+                  {en ? "Defender Quick Scan" : "Quick Scan Defender"}
+                </button>
+              )}
               <button
                 onClick={loadAudit}
                 disabled={loadingAudit}
@@ -667,7 +674,21 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
         <div className="space-y-4">
           <div className="rounded-xl bg-slate-900 border border-slate-800 p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
             <div className="text-slate-300">
-              {en ? (
+              {IS_LINUX ? (
+                en ? (
+                  <>
+                    <strong>Live Security &amp; Privacy Watchdog</strong> monitors new
+                    Camera/Microphone activations and autostart (XDG/systemd) additions in real
+                    time in the background.
+                  </>
+                ) : (
+                  <>
+                    <strong>Live Security &amp; Privacy Watchdog</strong> memantau aktivasi
+                    Kamera/Mikrofon baru dan penambahan autostart (XDG/systemd) secara real-time di
+                    background.
+                  </>
+                )
+              ) : en ? (
                 <>
                   <strong>Live Security &amp; Privacy Watchdog</strong> monitors new
                   Camera/Microphone activations and Registry Startup additions in real time in the
@@ -697,7 +718,11 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
                 {en ? "No Suspicious Activity Yet" : "Belum Ada Aktivitas Mencurigakan"}
               </div>
               <p className="text-xs text-slate-400">
-                {en
+                {IS_LINUX
+                  ? en
+                    ? "Watchdog is actively guarding. Whenever a new app accesses your camera/microphone or adds an autostart entry, logs and desktop notifications will appear here."
+                    : "Watchdog aktif berjaga. Setiap kali ada aplikasi baru mengakses kamera/mikrofon atau menambah entri autostart, log dan notifikasi desktop akan muncul di sini."
+                  : en
                   ? "Watchdog is actively guarding. Whenever a new app accesses your camera/microphone or adds a startup entry, logs and Windows notifications will appear here."
                   : "Watchdog aktif berjaga. Setiap kali ada aplikasi baru mengakses kamera/mikrofon atau menambah startup, log dan notifikasi Windows akan muncul di sini."}
               </p>
@@ -721,64 +746,82 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
         </div>
       )}
 
-      {/* SUBTAB APP FIREWALL BLOCKER */}
+      {/* SUBTAB APP FIREWALL BLOCKER / LINUX FIREWALL RULES */}
       {subTab === "firewall" && (
         <div className="space-y-4">
-          <div className="rounded-xl bg-slate-900 border border-slate-800 p-4 space-y-3">
-            <div className="text-xs text-slate-300">
-              {en ? (
-                <>
-                  Block internet access (Outbound &amp; Inbound) for a specific <code>.exe</code>{" "}
-                  application via Windows Defender Firewall. Requires{" "}
-                  <strong>Administrator Mode</strong>.
-                </>
-              ) : (
-                <>
-                  Blokir akses internet (Outbound &amp; Inbound) untuk aplikasi <code>.exe</code>{" "}
-                  tertentu melalui Windows Defender Firewall. Memerlukan{" "}
-                  <strong>Mode Administrator</strong>.
-                </>
-              )}
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <input
-                type="text"
-                value={blockExePath}
-                onChange={(e) => setBlockExePath(e.target.value)}
-                placeholder={
-                  en
-                    ? "Full path to .exe file whose internet access you want to block..."
-                    : "Path lengkap file .exe yang ingin diblokir akses internetnya..."
-                }
-                className="flex-1 min-w-[240px] px-3 py-2 rounded-lg bg-slate-950 border border-slate-800 text-xs text-slate-100 font-mono focus:outline-none focus:border-cyan-500/60"
-              />
-              <button
-                onClick={async () => {
-                  const picked = await api.pickFile(
-                    en ? "Select Executable (.exe)" : "Pilih File .exe"
-                  );
-                  if (picked) setBlockExePath(picked);
-                }}
-                className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 cursor-pointer"
-              >
-                {en ? "Browse .exe..." : "Pilih .exe..."}
-              </button>
-              <button
-                onClick={() => handleBlockApp()}
-                className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-xs font-semibold text-white cursor-pointer"
-              >
-                <Ban className="w-3.5 h-3.5" />
-                {en ? "Block Internet" : "Blokir Internet"}
-              </button>
+          {IS_LINUX ? (
+            <div className="rounded-xl bg-slate-900 border border-slate-800 p-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="text-xs text-slate-300 leading-relaxed">
+                {en
+                  ? "Per-application firewall blocking is not available on Linux; use UFW, nftables, or OpenSnitch. Active UFW / nftables rules detected on this system are shown below."
+                  : "Blokir per aplikasi tidak tersedia di Linux; gunakan UFW/nft/OpenSnitch. Aturan firewall UFW / nftables aktif yang terdeteksi ditampilkan di bawah."}
+              </div>
               <button
                 onClick={loadFirewall}
-                className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 cursor-pointer shrink-0"
                 title={en ? "Refresh Firewall rules" : "Refresh rule Firewall"}
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${loadingFirewall ? "animate-spin" : ""}`} />
+                Refresh
               </button>
             </div>
-          </div>
+          ) : (
+            <div className="rounded-xl bg-slate-900 border border-slate-800 p-4 space-y-3">
+              <div className="text-xs text-slate-300">
+                {en ? (
+                  <>
+                    Block internet access (Outbound &amp; Inbound) for a specific <code>.exe</code>{" "}
+                    application via Windows Defender Firewall. Requires{" "}
+                    <strong>Administrator Mode</strong>.
+                  </>
+                ) : (
+                  <>
+                    Blokir akses internet (Outbound &amp; Inbound) untuk aplikasi <code>.exe</code>{" "}
+                    tertentu melalui Windows Defender Firewall. Memerlukan{" "}
+                    <strong>Mode Administrator</strong>.
+                  </>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  value={blockExePath}
+                  onChange={(e) => setBlockExePath(e.target.value)}
+                  placeholder={
+                    en
+                      ? "Full path to .exe file whose internet access you want to block..."
+                      : "Path lengkap file .exe yang ingin diblokir akses internetnya..."
+                  }
+                  className="flex-1 min-w-[240px] px-3 py-2 rounded-lg bg-slate-950 border border-slate-800 text-xs text-slate-100 font-mono focus:outline-none focus:border-cyan-500/60"
+                />
+                <button
+                  onClick={async () => {
+                    const picked = await api.pickFile(
+                      en ? "Select Executable (.exe)" : "Pilih File .exe"
+                    );
+                    if (picked) setBlockExePath(picked);
+                  }}
+                  className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 cursor-pointer"
+                >
+                  {en ? "Browse .exe..." : "Pilih .exe..."}
+                </button>
+                <button
+                  onClick={() => handleBlockApp()}
+                  className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-xs font-semibold text-white cursor-pointer"
+                >
+                  <Ban className="w-3.5 h-3.5" />
+                  {en ? "Block Internet" : "Blokir Internet"}
+                </button>
+                <button
+                  onClick={loadFirewall}
+                  className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                  title={en ? "Refresh Firewall rules" : "Refresh rule Firewall"}
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${loadingFirewall ? "animate-spin" : ""}`} />
+                </button>
+              </div>
+            </div>
+          )}
 
           <div className="rounded-xl bg-slate-900 border border-slate-800 overflow-hidden">
             <table className="w-full text-left border-collapse text-xs">
@@ -786,13 +829,15 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
                 <tr>
                   <th className="py-2.5 px-4">Rule Name</th>
                   <th className="py-2.5 px-3">{en ? "Direction" : "Arah"}</th>
-                  <th className="py-2.5 px-3">Program</th>
-                  <th className="py-2.5 px-4 text-right">{en ? "Action" : "Aksi"}</th>
+                  <th className="py-2.5 px-3">{IS_LINUX ? "Program / Target" : "Program"}</th>
+                  <th className="py-2.5 px-4 text-right">
+                    {IS_LINUX ? "Status" : en ? "Action" : "Aksi"}
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/60">
-                {firewallRules.map((r) => (
-                  <tr key={r.displayName} className="hover:bg-slate-800/40">
+                {firewallRules.map((r, idx) => (
+                  <tr key={`${r.displayName}-${idx}`} className="hover:bg-slate-800/40">
                     <td className="py-2.5 px-4 font-semibold text-slate-100">{r.displayName}</td>
                     <td className="py-2.5 px-3">
                       <span className="px-2 py-0.5 rounded bg-rose-500/15 text-rose-300 text-[10px] font-bold">
@@ -803,19 +848,35 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
                       {r.program}
                     </td>
                     <td className="py-2.5 px-4 text-right">
-                      <button
-                        onClick={() => handleUnblockRule(r.displayName)}
-                        className="px-2.5 py-1 rounded-md bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 text-[11px] font-semibold cursor-pointer"
-                      >
-                        {en ? "Unblock" : "Buka Blokir"}
-                      </button>
+                      {IS_LINUX ? (
+                        <span
+                          className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                            r.enabled
+                              ? "bg-emerald-500/15 text-emerald-300"
+                              : "bg-slate-800 text-slate-400"
+                          }`}
+                        >
+                          {r.enabled ? (en ? "Enabled" : "Aktif") : en ? "Disabled" : "Nonaktif"}
+                        </span>
+                      ) : (
+                        <button
+                          onClick={() => handleUnblockRule(r.displayName)}
+                          className="px-2.5 py-1 rounded-md bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 text-[11px] font-semibold cursor-pointer"
+                        >
+                          {en ? "Unblock" : "Buka Blokir"}
+                        </button>
+                      )}
                     </td>
                   </tr>
                 ))}
                 {firewallRules.length === 0 && (
                   <tr>
                     <td colSpan={4} className="py-8 text-center text-slate-500">
-                      {en
+                      {IS_LINUX
+                        ? en
+                          ? "No active UFW / nftables rules detected (or admin privileges via polkit may be needed to read rules)."
+                          : "Tidak ada aturan UFW / nftables aktif yang terdeteksi (atau diperlukan hak admin (polkit) untuk membaca aturan)."
+                        : en
                         ? "No applications blocked by MyDevice yet."
                         : "Belum ada aplikasi yang diblokir oleh MyDevice."}
                     </td>
@@ -832,7 +893,11 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
         <div className="space-y-4">
           <div className="flex items-center justify-between">
             <p className="text-xs text-slate-400">
-              {en
+              {IS_LINUX
+                ? en
+                  ? "Active devices on the same Wi-Fi / LAN network (from the ARP/neighbour table)"
+                  : "Daftar perangkat aktif di jaringan Wi-Fi / LAN yang sama (dari tabel ARP/neighbour)"
+                : en
                 ? "Active devices on the same Wi-Fi / LAN network (from Windows ARP table)"
                 : "Daftar perangkat aktif di jaringan Wi-Fi / LAN yang sama (berdasarkan tabel ARP Windows)"}
             </p>
@@ -888,7 +953,21 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
         <div className="space-y-4">
           <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-4 flex flex-wrap items-center justify-between gap-3">
             <div className="text-xs text-slate-300">
-              {en ? (
+              {IS_LINUX ? (
+                en ? (
+                  <>
+                    Scans running processes executing from risky directories (<code>/tmp</code>,{" "}
+                    <code>/var/tmp</code>, <code>/dev/shm</code>), deleted binaries, or{" "}
+                    <strong>hidden/masquerading</strong> processes with active internet connections.
+                  </>
+                ) : (
+                  <>
+                    Memindai proses aktif yang berjalan dari direktori berisiko (<code>/tmp</code>,{" "}
+                    <code>/var/tmp</code>, <code>/dev/shm</code>), binary yang sudah dihapus, atau
+                    proses <strong>tersembunyi/menyamar</strong> dengan koneksi internet aktif.
+                  </>
+                )
+              ) : en ? (
                 <>
                   Scans running processes executing from risky folders (<code>%TEMP%</code>,{" "}
                   <code>Downloads</code>, <code>Users\Public</code>) or{" "}
@@ -913,7 +992,11 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
                 <Radar className="w-3.5 h-3.5" />
               )}
               {loadingThreats
-                ? en
+                ? IS_LINUX
+                  ? en
+                    ? "Scanning Processes..."
+                    : "Memindai Proses..."
+                  : en
                   ? "Checking Signatures..."
                   : "Memeriksa Signature..."
                 : en
@@ -929,7 +1012,11 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
                 {en ? "No Suspicious Processes Found" : "Tidak Ditemukan Proses Mencurigakan"}
               </div>
               <p className="text-xs text-emerald-300/70">
-                {en
+                {IS_LINUX
+                  ? en
+                    ? "All inspected running processes look clean and run from normal directories."
+                    : "Semua proses aktif yang diperiksa tampak bersih dan berada di direktori normal."
+                  : en
                   ? "All inspected running processes have valid signatures or run from normal directories."
                   : "Semua proses aktif yang diperiksa memiliki tanda tangan valid atau berada di lokasi normal."}
               </p>
@@ -1007,7 +1094,11 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
         <div className="space-y-4">
           <div className="flex items-center justify-between">
             <p className="text-xs text-slate-400">
-              {en
+              {IS_LINUX
+                ? en
+                  ? "Active camera/microphone users (procfs)"
+                  : "Pengguna kamera/mikrofon yang sedang aktif (procfs)"
+                : en
                 ? "Application Camera & Microphone access history from the Windows Privacy Registry"
                 : "Riwayat aplikasi yang mengakses Kamera & Mikrofon dari Registry Privacy Windows"}
             </p>
@@ -1068,7 +1159,11 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
             ))}
             {privacyLogs.length === 0 && (
               <div className="col-span-full text-center py-8 text-xs text-slate-500">
-                {en
+                {IS_LINUX
+                  ? en
+                    ? "No app is currently using the camera or microphone. Linux reports active users only (no access history)."
+                    : "Tidak ada aplikasi yang sedang memakai kamera atau mikrofon. Linux tidak menyimpan riwayat akses, hanya pengguna aktif saat ini."
+                  : en
                   ? "No camera or microphone access history recorded yet."
                   : "Belum ada riwayat akses kamera atau mikrofon tercatat."}
               </div>
@@ -1081,14 +1176,25 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
       {subTab === "startup" && (
         <div className="space-y-5">
           <div className="space-y-3">
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-bold text-slate-100 flex items-center gap-2">
-                <Rocket className="w-4 h-4 text-cyan-400" />
-                Startup Registry &amp; Folder ({startups.length})
-              </h3>
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-bold text-slate-100 flex items-center gap-2">
+                  <Rocket className="w-4 h-4 text-cyan-400" />
+                  {IS_LINUX
+                    ? `Autostart (XDG & systemd) (${startups.length})`
+                    : `Startup Registry & Folder (${startups.length})`}
+                </h3>
+                {IS_LINUX && (
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    {en
+                      ? "User XDG autostart entries can be removed. System entries and systemd user units are read-only here."
+                      : "Entri autostart XDG milik user dapat dihapus. Entri sistem dan unit systemd user tidak dapat dihapus dari sini."}
+                  </p>
+                )}
+              </div>
               <button
                 onClick={loadStartupsAndTasks}
-                className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs text-slate-200 cursor-pointer"
+                className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs text-slate-200 cursor-pointer shrink-0"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${loadingStartup ? "animate-spin" : ""}`} />
                 Refresh
@@ -1138,6 +1244,21 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
                           <button
                             onClick={() => setConfirmStartup(st)}
                             disabled={!st.canDelete}
+                            title={
+                              !st.canDelete
+                                ? IS_LINUX
+                                  ? st.id.startsWith("systemd-user:")
+                                    ? en
+                                      ? "systemd user units cannot be deleted here (manage via systemctl --user)"
+                                      : "Unit systemd user tidak dapat dihapus dari sini (kelola lewat systemctl --user)"
+                                    : en
+                                    ? "System-wide autostart entries cannot be removed here"
+                                    : "Entri autostart sistem tidak dapat dihapus dari sini"
+                                  : en
+                                  ? "System startup entries cannot be removed here"
+                                  : "Entri startup sistem tidak dapat dihapus dari sini"
+                                : undefined
+                            }
                             className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-500/10 hover:bg-rose-500/25 disabled:opacity-35 text-rose-400 border border-rose-500/20 text-[11px] cursor-pointer"
                           >
                             <Trash2 className="w-3 h-3" /> {en ? "Remove" : "Hapus"}
@@ -1146,6 +1267,19 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
                       </tr>
                       );
                     })}
+                    {startups.length === 0 && !loadingStartup && (
+                      <tr>
+                        <td colSpan={5} className="py-6 text-center text-slate-500">
+                          {IS_LINUX
+                            ? en
+                              ? "No XDG autostart entries or enabled systemd user services found."
+                              : "Tidak ada entri autostart XDG atau layanan systemd user aktif yang ditemukan."
+                            : en
+                            ? "No startup entries found."
+                            : "Tidak ada item startup yang ditemukan."}
+                        </td>
+                      </tr>
+                    )}
                   </tbody>
                 </table>
               </div>
@@ -1153,12 +1287,25 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
           </div>
 
           <div className="space-y-3">
-            <h3 className="text-sm font-bold text-slate-100 flex items-center gap-2">
-              <CalendarClock className="w-4 h-4 text-amber-400" />
-              {en
-                ? `Active Non-Windows Scheduled Tasks (${tasks.length})`
-                : `Scheduled Tasks Aktif Non-Windows (${tasks.length})`}
-            </h3>
+            <div>
+              <h3 className="text-sm font-bold text-slate-100 flex items-center gap-2">
+                <CalendarClock className="w-4 h-4 text-amber-400" />
+                {IS_LINUX
+                  ? en
+                    ? `Active systemd Timers & Cron (${tasks.length})`
+                    : `Timer systemd & Cron Aktif (${tasks.length})`
+                  : en
+                  ? `Active Non-Windows Scheduled Tasks (${tasks.length})`
+                  : `Scheduled Tasks Aktif Non-Windows (${tasks.length})`}
+              </h3>
+              {IS_LINUX && (
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  {en
+                    ? "Active systemd timers and scheduled cron jobs on this machine."
+                    : "Daftar timer systemd dan jadwal cron aktif di perangkat ini."}
+                </p>
+              )}
+            </div>
             <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 overflow-hidden">
               <div className="overflow-auto max-h-[260px]">
                 <table className="w-full text-left border-collapse text-xs">
@@ -1188,6 +1335,19 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
                         <td className="py-2.5 px-4 text-slate-400">{tk.author || "-"}</td>
                       </tr>
                     ))}
+                    {tasks.length === 0 && !loadingStartup && (
+                      <tr>
+                        <td colSpan={4} className="py-6 text-center text-slate-500">
+                          {IS_LINUX
+                            ? en
+                              ? "No active systemd timers or cron jobs detected."
+                              : "Tidak ada timer systemd atau cron job aktif yang terdeteksi."
+                            : en
+                            ? "No active non-Windows scheduled tasks found."
+                            : "Tidak ada scheduled task non-Windows yang ditemukan."}
+                        </td>
+                      </tr>
+                    )}
                   </tbody>
                 </table>
               </div>
@@ -1328,7 +1488,11 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
         <div className="space-y-3">
           <div className="flex items-center justify-between">
             <p className="text-xs text-slate-400">
-              {en
+              {IS_LINUX
+                ? en
+                  ? "Latest 25 Critical & Error entries from systemd journal (priority error)"
+                  : "25 log Critical & Error terbaru dari systemd journal (prioritas error)"
+                : en
                 ? "Latest 25 Critical & Error entries from Windows System & Application Event Logs"
                 : "25 log Critical & Error terbaru dari Windows System & Application Event Log"}
             </p>
@@ -1369,7 +1533,11 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
             ))}
             {events.length === 0 && !loadingEvents && (
               <div className="text-center py-8 text-xs text-slate-500">
-                {en
+                {IS_LINUX
+                  ? en
+                    ? "No Critical or Error entries found in systemd journal."
+                    : "Tidak ada entri Critical/Error yang ditemukan di systemd journal."
+                  : en
                   ? "No Critical or Error events found."
                   : "Tidak ada event Critical/Error yang ditemukan."}
               </div>
@@ -1388,7 +1556,11 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
                 value={filePath}
                 onChange={(e) => setFilePath(e.target.value)}
                 placeholder={
-                  en
+                  IS_LINUX
+                    ? en
+                      ? "Path to file to inspect (AppImage, deb, sh, bin, zip, pdf, etc.)..."
+                      : "Path file yang ingin dicek (AppImage, deb, sh, bin, zip, pdf, dll)..."
+                    : en
                     ? "Path to file to inspect (exe, dll, zip, pdf, etc.)..."
                     : "Path file yang ingin dicek (exe, dll, zip, pdf, dll)..."
                 }
@@ -1568,7 +1740,13 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
               <div className="flex items-center gap-2">
                 {dnsReport && !dnsReport.isAdmin && (
                   <span className="px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/30 text-[11px] font-semibold text-amber-300">
-                    {en ? "Admin needed to apply" : "Butuh Admin untuk ganti"}
+                    {IS_LINUX
+                      ? en
+                        ? "Admin (polkit) needed to apply"
+                        : "Butuh hak admin (polkit) untuk ganti"
+                      : en
+                      ? "Admin needed to apply"
+                      : "Butuh Admin untuk ganti"}
                   </span>
                 )}
                 <button
@@ -1698,12 +1876,20 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
               <div>
                 <h3 className="text-sm font-bold text-slate-100 flex items-center gap-2">
                   <FileCode2 className="w-4 h-4 text-emerald-400" />
-                  {en
+                  {IS_LINUX
+                    ? en
+                      ? "Hosts File Shield (/etc/hosts)"
+                      : "Perisai File Hosts (/etc/hosts)"
+                    : en
                     ? "Windows Hosts File Shield (Anti-Hijack)"
                     : "Perisai File Hosts Windows (Anti-Pembajakan)"}
                 </h3>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  {en
+                  {IS_LINUX
+                    ? en
+                      ? "Detects malicious domain redirects or entries blocking security & update domains inside /etc/hosts."
+                      : "Mendeteksi pengalihan domain mencurigakan atau entri yang memblokir situs keamanan & pembaruan di /etc/hosts."
+                    : en
                     ? "Detects malicious domain redirects or malware blocking antivirus & Windows Update inside System32\\drivers\\etc\\hosts."
                     : "Mendeteksi pengalihan domain mencurigakan atau malware yang memblokir situs antivirus & Windows Update di file hosts."}
                 </p>
@@ -1740,7 +1926,13 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
             {loadingHosts && !hostsReport ? (
               <div className="text-xs text-slate-400 flex items-center gap-2">
                 <Loader2 className="w-4 h-4 animate-spin" />
-                {en ? "Inspecting Windows hosts file..." : "Memeriksa file hosts Windows..."}
+                {IS_LINUX
+                  ? en
+                    ? "Inspecting /etc/hosts file..."
+                    : "Memeriksa file /etc/hosts..."
+                  : en
+                  ? "Inspecting Windows hosts file..."
+                  : "Memeriksa file hosts Windows..."}
               </div>
             ) : hostsReport ? (
               <div className="space-y-3">
@@ -1869,7 +2061,11 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
               {en ? "Neutralize Suspicious Hosts Entries?" : "Bersihkan Entri Hosts Mencurigakan?"}
             </h3>
             <p className="text-xs text-slate-300 leading-relaxed">
-              {en
+              {IS_LINUX
+                ? en
+                  ? `MyDevice will save a full timestamped backup first, then comment out ${hostsReport.suspiciousCount} suspicious line(s) and flush the DNS resolver cache. Standard local & ad-block lines remain untouched.`
+                  : `MyDevice akan menyimpan backup lengkap terlebih dahulu, lalu menonaktifkan ${hostsReport.suspiciousCount} baris mencurigakan dan mengosongkan cache DNS resolver. Baris local & ad-block tetap aman.`
+                : en
                 ? `MyDevice will save a full timestamped backup first, then comment out ${hostsReport.suspiciousCount} suspicious line(s) and flush your Windows DNS cache. Standard local & ad-block lines remain untouched.`
                 : `MyDevice akan menyimpan backup lengkap terlebih dahulu, lalu menonaktifkan ${hostsReport.suspiciousCount} baris mencurigakan dan melakukan flush DNS. Baris local & ad-block tetap aman.`}
             </p>
@@ -1919,13 +2115,13 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
                 <>
                   Application <strong className="text-slate-100">{confirmStartup.name}</strong> (
                   <strong className="text-cyan-300">{confirmStartup.scope}</strong>) will no longer
-                  launch automatically when Windows starts.
+                  launch automatically {IS_LINUX ? "on boot/login" : "when Windows starts"}.
                 </>
               ) : (
                 <>
                   Aplikasi <strong className="text-slate-100">{confirmStartup.name}</strong> (
                   <strong className="text-cyan-300">{confirmStartup.scope}</strong>) tidak akan
-                  berjalan otomatis lagi saat Windows dinyalakan.
+                  berjalan otomatis lagi {IS_LINUX ? "saat boot/login" : "saat Windows dinyalakan"}.
                 </>
               )}
             </p>

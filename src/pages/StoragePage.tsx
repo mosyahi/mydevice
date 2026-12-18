@@ -38,6 +38,7 @@ import type {
   WingetUpgradeList,
 } from "../types";
 import { formatBytes, formatDuration } from "../utils/format";
+import { IS_LINUX } from "../utils/platform";
 import { StorageTreemap } from "../components/Treemap";
 
 interface StoragePageProps {
@@ -49,6 +50,7 @@ type StorageTab = "cleaner" | "analyzer" | "duplicates" | "devjunk" | "locks" | 
 
 export const StoragePage: React.FC<StoragePageProps> = ({ language = "id", onToast }) => {
   const en = language === "en";
+  const trashName = IS_LINUX ? "Trash" : "Recycle Bin";
   const [subTab, setSubTab] = useState<StorageTab>("cleaner");
 
   // Cleaner state
@@ -117,14 +119,22 @@ export const StoragePage: React.FC<StoragePageProps> = ({ language = "id", onToa
     api
       .getUserHome()
       .then((home) => {
-        setAnalyzePath(home);
-        setDupPath(`${home}\\Downloads`);
-        setDevPath(home);
+        const base = home.replace(/[\\/]+$/, "");
+        if (IS_LINUX) {
+          const root = base || "/";
+          setAnalyzePath(root);
+          setDupPath(base ? `${base}/Downloads` : "/");
+          setDevPath(root);
+        } else {
+          setAnalyzePath(home);
+          setDupPath(`${base}\\Downloads`);
+          setDevPath(home);
+        }
       })
       .catch(() => {
-        setAnalyzePath("C:\\");
-        setDupPath("C:\\Users");
-        setDevPath("C:\\");
+        setAnalyzePath(IS_LINUX ? "/" : "C:\\");
+        setDupPath(IS_LINUX ? "/" : "C:\\Users");
+        setDevPath(IS_LINUX ? "/" : "C:\\");
       });
     handleScanCleaner();
   }, []);
@@ -218,7 +228,11 @@ export const StoragePage: React.FC<StoragePageProps> = ({ language = "id", onToa
     if (targets.length === 0) {
       onToast(
         "info",
-        en
+        IS_LINUX
+          ? en
+            ? "Select at least one outdated package to update."
+            : "Pilih minimal satu paket usang untuk diperbarui."
+          : en
           ? "Select at least one outdated app to update."
           : "Pilih minimal satu aplikasi usang untuk diperbarui."
       );
@@ -253,7 +267,11 @@ export const StoragePage: React.FC<StoragePageProps> = ({ language = "id", onToa
     setBatchUpdatingWinget(false);
     onToast(
       failCount === 0 ? "success" : okCount > 0 ? "info" : "error",
-      en
+      IS_LINUX
+        ? en
+          ? `Package update finished: ${okCount} updated, ${failCount} failed.`
+          : `Pembaruan paket selesai: ${okCount} berhasil, ${failCount} gagal.`
+        : en
         ? `Winget batch update finished: ${okCount} updated, ${failCount} failed.`
         : `Update massal Winget selesai: ${okCount} berhasil, ${failCount} gagal.`
     );
@@ -328,12 +346,13 @@ export const StoragePage: React.FC<StoragePageProps> = ({ language = "id", onToa
       if (!preserveSelection) {
         const defaults: Record<string, boolean> = {};
         data.forEach((c) => {
-          // Only pre-check 100% safe, non-destructive system caches (never auto-check Recycle Bin or GPU Shader Cache)
+          // Only pre-check 100% safe, non-destructive system caches (never auto-check Recycle Bin/Trash or GPU Shader Cache)
           defaults[c.id] =
             !c.requiresAdmin &&
             c.group === "system" &&
             c.riskLevel === "Safe" &&
             c.id !== "recycle_bin" &&
+            c.id !== "trash" &&
             c.sizeBytes > 0;
         });
         setSelectedCats(defaults);
@@ -370,7 +389,11 @@ export const StoragePage: React.FC<StoragePageProps> = ({ language = "id", onToa
       } else if (res.skippedFiles > 0) {
         onToast(
           "info",
-          en
+          IS_LINUX
+            ? en
+              ? `0 files deleted (${res.skippedFiles} files in use or require admin privileges via polkit).`
+              : `0 file dihapus (${res.skippedFiles} file sedang dipakai atau memerlukan hak admin (polkit)).`
+            : en
             ? `0 files deleted (${res.skippedFiles} files in use or require Administrator privileges).`
             : `0 file dihapus (${res.skippedFiles} file sedang dipakai atau memerlukan hak Administrator).`
         );
@@ -408,6 +431,17 @@ export const StoragePage: React.FC<StoragePageProps> = ({ language = "id", onToa
   };
 
   const goParentDir = () => {
+    if (IS_LINUX) {
+      const clean = analyzePath.trim().replace(/\/+$/, "");
+      if (!clean || clean === "/") return;
+      const idx = clean.lastIndexOf("/");
+      if (idx > 0) {
+        handleAnalyze(clean.slice(0, idx));
+      } else {
+        handleAnalyze("/");
+      }
+      return;
+    }
     const clean = analyzePath.trim().replace(/\//g, "\\").replace(/\\+$/, "");
     const idx = clean.lastIndexOf("\\");
     if (idx > 2) {
@@ -426,8 +460,8 @@ export const StoragePage: React.FC<StoragePageProps> = ({ language = "id", onToa
         onToast(
           "success",
           en
-            ? `Moved to Recycle Bin (${formatBytes(res.freedBytes)}).`
-            : `Dipindahkan ke Recycle Bin (${formatBytes(res.freedBytes)}).`
+            ? `Moved to ${trashName} (${formatBytes(res.freedBytes)}).`
+            : `Dipindahkan ke ${trashName} (${formatBytes(res.freedBytes)}).`
         );
         setConfirmTrashFile(null);
         handleAnalyze();
@@ -495,8 +529,8 @@ export const StoragePage: React.FC<StoragePageProps> = ({ language = "id", onToa
       onToast(
         "info",
         en
-          ? "Select duplicate files to move to Recycle Bin."
-          : "Pilih file duplikat yang ingin dipindahkan ke Recycle Bin."
+          ? `Select duplicate files to move to ${trashName}.`
+          : `Pilih file duplikat yang ingin dipindahkan ke ${trashName}.`
       );
       return;
     }
@@ -527,8 +561,8 @@ export const StoragePage: React.FC<StoragePageProps> = ({ language = "id", onToa
         onToast(
           "success",
           en
-            ? `${res.deletedFiles} duplicate files moved to Recycle Bin (${formatBytes(res.freedBytes)} saved)${skipNote}.`
-            : `${res.deletedFiles} file duplikat dipindahkan ke Recycle Bin (${formatBytes(res.freedBytes)} dihemat)${skipNote}.`
+            ? `${res.deletedFiles} duplicate files moved to ${trashName} (${formatBytes(res.freedBytes)} saved)${skipNote}.`
+            : `${res.deletedFiles} file duplikat dipindahkan ke ${trashName} (${formatBytes(res.freedBytes)} dihemat)${skipNote}.`
         );
         await handleScanDuplicates();
       } else {
@@ -536,8 +570,8 @@ export const StoragePage: React.FC<StoragePageProps> = ({ language = "id", onToa
           "error",
           res.details[0] ||
             (en
-              ? "No files could be moved to Recycle Bin."
-              : "Tidak ada file yang berhasil dipindahkan ke Recycle Bin.")
+              ? `No files could be moved to ${trashName}.`
+              : `Tidak ada file yang berhasil dipindahkan ke ${trashName}.`)
         );
       }
     } catch (e) {
@@ -587,8 +621,8 @@ export const StoragePage: React.FC<StoragePageProps> = ({ language = "id", onToa
       onToast(
         "info",
         en
-          ? "Select build/dependency folders to move to Recycle Bin."
-          : "Pilih folder build/dependency yang ingin dipindahkan ke Recycle Bin."
+          ? `Select build/dependency folders to move to ${trashName}.`
+          : `Pilih folder build/dependency yang ingin dipindahkan ke ${trashName}.`
       );
       return;
     }
@@ -605,8 +639,8 @@ export const StoragePage: React.FC<StoragePageProps> = ({ language = "id", onToa
         onToast(
           "success",
           en
-            ? `${res.deletedFiles} folders moved to Recycle Bin (${formatBytes(res.freedBytes)} freed)${skipNote}.`
-            : `${res.deletedFiles} folder dipindahkan ke Recycle Bin (${formatBytes(res.freedBytes)} dibebaskan)${skipNote}.`
+            ? `${res.deletedFiles} folders moved to ${trashName} (${formatBytes(res.freedBytes)} freed)${skipNote}.`
+            : `${res.deletedFiles} folder dipindahkan ke ${trashName} (${formatBytes(res.freedBytes)} dibebaskan)${skipNote}.`
         );
         await handleScanDevJunk();
       } else {
@@ -614,8 +648,8 @@ export const StoragePage: React.FC<StoragePageProps> = ({ language = "id", onToa
           "error",
           res.details[0] ||
             (en
-              ? "No folders could be moved to Recycle Bin."
-              : "Tidak ada folder yang berhasil dipindahkan ke Recycle Bin.")
+              ? `No folders could be moved to ${trashName}.`
+              : `Tidak ada folder yang berhasil dipindahkan ke ${trashName}.`)
         );
       }
     } catch (e) {
@@ -652,7 +686,11 @@ export const StoragePage: React.FC<StoragePageProps> = ({ language = "id", onToa
             Storage & Cleaning Pro
           </h2>
           <p className="text-xs text-slate-400 mt-0.5">
-            {en
+            {IS_LINUX
+              ? en
+                ? "Safe & Dev Cleaner, Visual Treemap, BLAKE3 Duplicates, File Lock Hunter & Package Updates (APT / Flatpak / Snap)"
+                : "Safe & Dev Cleaner, Visual Treemap, Duplikat BLAKE3, Pemburu Pengunci File & Pembaruan Paket (APT / Flatpak / Snap)"
+              : en
               ? "Safe & Dev Cleaner, Visual Treemap, BLAKE3 Duplicates, File Lock Hunter & Winget App Updater"
               : "Safe & Dev Cleaner, Visual Treemap, Duplikat BLAKE3, Pemburu Pengunci File & Winget App Updater"}
           </p>
@@ -807,7 +845,18 @@ export const StoragePage: React.FC<StoragePageProps> = ({ language = "id", onToa
                             </span>
                           )}
                           {cat.requiresAdmin && (
-                            <span className="inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                            <span
+                              title={
+                                IS_LINUX
+                                  ? en
+                                    ? "Requires admin privileges (polkit)"
+                                    : "Jalankan dengan hak admin (polkit)"
+                                  : en
+                                  ? "Requires Administrator privileges"
+                                  : "Memerlukan hak Administrator"
+                              }
+                              className="inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30"
+                            >
                               <ShieldAlert className="w-2.5 h-2.5" /> ADMIN
                             </span>
                           )}
@@ -849,7 +898,15 @@ export const StoragePage: React.FC<StoragePageProps> = ({ language = "id", onToa
               value={analyzePath}
               onChange={(e) => setAnalyzePath(e.target.value)}
               onKeyDown={(e) => e.key === "Enter" && !analyzing && handleAnalyze()}
-              placeholder={en ? "Example: C:\\Users\\Name or D:\\" : "Contoh: C:\\Users\\Nama atau D:\\"}
+              placeholder={
+                IS_LINUX
+                  ? en
+                    ? "Example: /home/user or /var"
+                    : "Contoh: /home/user atau /var"
+                  : en
+                  ? "Example: C:\\Users\\Name or D:\\"
+                  : "Contoh: C:\\Users\\Nama atau D:\\"
+              }
               className="flex-1 min-w-[220px] px-3.5 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100 font-mono focus:outline-none focus:border-cyan-500/60"
             />
             <button
@@ -937,7 +994,7 @@ export const StoragePage: React.FC<StoragePageProps> = ({ language = "id", onToa
                         <div className="flex items-center justify-between gap-2 text-xs">
                           <button
                             onClick={() => item.isDir && handleAnalyze(item.path)}
-                            className={`flex items-center gap-2 min-w-0 text-left ${
+                            className={`flex items-center gap-2 min-w-0 flex-1 text-left ${
                               item.isDir ? "hover:text-cyan-300 cursor-pointer" : "cursor-default"
                             }`}
                           >
@@ -946,7 +1003,7 @@ export const StoragePage: React.FC<StoragePageProps> = ({ language = "id", onToa
                             ) : (
                               <File className="w-4 h-4 text-slate-400 shrink-0" />
                             )}
-                            <span className="font-semibold text-slate-100 truncate">
+                            <span className="font-semibold text-slate-100 truncate" title={item.path}>
                               {item.name}
                             </span>
                             {item.isDir && (
@@ -963,7 +1020,15 @@ export const StoragePage: React.FC<StoragePageProps> = ({ language = "id", onToa
                                   .openInExplorer(item.path)
                                   .catch((e) => onToast("error", String(e)))
                               }
-                              title={en ? "Open in Explorer" : "Buka di Explorer"}
+                              title={
+                                IS_LINUX
+                                  ? en
+                                    ? "Open in File Manager"
+                                    : "Buka di File Manager"
+                                  : en
+                                  ? "Open in Explorer"
+                                  : "Buka di Explorer"
+                              }
                               className="p-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
                             >
                               <FolderOpen className="w-3 h-3" />
@@ -996,7 +1061,7 @@ export const StoragePage: React.FC<StoragePageProps> = ({ language = "id", onToa
                         key={f.path}
                         className="rounded-xl bg-slate-950/60 border border-slate-800/70 p-3 flex items-center justify-between gap-2 text-xs"
                       >
-                        <div className="min-w-0">
+                        <div className="min-w-0 flex-1">
                           <div className="font-semibold text-slate-100 truncate">{f.name}</div>
                           <div className="text-[10px] text-slate-500 truncate" title={f.path}>
                             {f.path}
@@ -1009,6 +1074,15 @@ export const StoragePage: React.FC<StoragePageProps> = ({ language = "id", onToa
                           <button
                             onClick={() =>
                               api.openInExplorer(f.path).catch((e) => onToast("error", String(e)))
+                            }
+                            title={
+                              IS_LINUX
+                                ? en
+                                  ? "Open in File Manager"
+                                  : "Buka di File Manager"
+                                : en
+                                ? "Open in Explorer"
+                                : "Buka di Explorer"
                             }
                             className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
                           >
@@ -1023,7 +1097,7 @@ export const StoragePage: React.FC<StoragePageProps> = ({ language = "id", onToa
                                 sizeBytes: f.sizeBytes,
                               })
                             }
-                            title={en ? "Move to Recycle Bin" : "Pindah ke Recycle Bin"}
+                            title={en ? `Move to ${trashName}` : `Pindah ke ${trashName}`}
                             className="p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/25 disabled:opacity-40 text-rose-400 border border-rose-500/20 cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
@@ -1134,8 +1208,8 @@ export const StoragePage: React.FC<StoragePageProps> = ({ language = "id", onToa
                           ? "Moving..."
                           : "Memindahkan..."
                         : en
-                        ? "Move to Recycle Bin"
-                        : "Pindah ke Recycle Bin"}
+                        ? `Move to ${trashName}`
+                        : `Pindah ke ${trashName}`}
                     </button>
                   </div>
                 )}
@@ -1176,7 +1250,7 @@ export const StoragePage: React.FC<StoragePageProps> = ({ language = "id", onToa
                                 }
                                 className="accent-rose-500"
                               />
-                              <span className="truncate font-mono text-[11px] text-slate-200">
+                              <span className="truncate font-mono text-[11px] text-slate-200" title={fp}>
                                 {fp}
                               </span>
                               {i === 0 && (
@@ -1188,6 +1262,15 @@ export const StoragePage: React.FC<StoragePageProps> = ({ language = "id", onToa
                             <button
                               onClick={() =>
                                 api.openInExplorer(fp).catch((e) => onToast("error", String(e)))
+                              }
+                              title={
+                                IS_LINUX
+                                  ? en
+                                    ? "Open in File Manager"
+                                    : "Buka di File Manager"
+                                  : en
+                                  ? "Open in Explorer"
+                                  : "Buka di Explorer"
                               }
                               className="p-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer shrink-0"
                             >
@@ -1215,7 +1298,11 @@ export const StoragePage: React.FC<StoragePageProps> = ({ language = "id", onToa
               onChange={(e) => setDevPath(e.target.value)}
               onKeyDown={(e) => e.key === "Enter" && !scanningDev && handleScanDevJunk()}
               placeholder={
-                en
+                IS_LINUX
+                  ? en
+                    ? "Coding workspace folder (e.g. /home/user/Projects)..."
+                    : "Folder workspace coding (misal /home/user/Projects)..."
+                  : en
                   ? "Coding workspace folder (e.g. C:\\Projects)..."
                   : "Folder workspace coding (misal C:\\Projects)..."
               }
@@ -1277,8 +1364,8 @@ export const StoragePage: React.FC<StoragePageProps> = ({ language = "id", onToa
                         ? "Moving..."
                         : "Memindahkan..."
                       : en
-                      ? "Move Selected to Recycle Bin"
-                      : "Pindah Terpilih ke Recycle Bin"}
+                      ? `Move Selected to ${trashName}`
+                      : `Pindah Terpilih ke ${trashName}`}
                   </button>
                 )}
               </div>
@@ -1301,19 +1388,22 @@ export const StoragePage: React.FC<StoragePageProps> = ({ language = "id", onToa
                         }
                         className="accent-rose-500"
                       />
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                          <span className="font-bold text-slate-100">{item.projectName}</span>
-                          <span className="px-2 py-0.5 rounded bg-violet-500/15 text-violet-300 font-mono text-[10px]">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-bold text-slate-100 truncate">{item.projectName}</span>
+                          <span className="px-2 py-0.5 rounded bg-violet-500/15 text-violet-300 font-mono text-[10px] shrink-0">
                             {item.kind}
                           </span>
-                          <span className="text-[10px] text-slate-500">
+                          <span className="text-[10px] text-slate-500 shrink-0">
                             {en
                               ? `modified ${item.modifiedDaysAgo} days ago`
                               : `diubah ${item.modifiedDaysAgo} hari lalu`}
                           </span>
                         </div>
-                        <div className="text-[11px] font-mono text-slate-500 truncate mt-0.5">
+                        <div
+                          className="text-[11px] font-mono text-slate-500 truncate mt-0.5"
+                          title={item.path}
+                        >
                           {item.path}
                         </div>
                       </div>
@@ -1325,6 +1415,15 @@ export const StoragePage: React.FC<StoragePageProps> = ({ language = "id", onToa
                       <button
                         onClick={() =>
                           api.openInExplorer(item.path).catch((e) => onToast("error", String(e)))
+                        }
+                        title={
+                          IS_LINUX
+                            ? en
+                              ? "Open in File Manager"
+                              : "Buka di File Manager"
+                            : en
+                            ? "Open in Explorer"
+                            : "Buka di Explorer"
                         }
                         className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
                       >
@@ -1347,18 +1446,26 @@ export const StoragePage: React.FC<StoragePageProps> = ({ language = "id", onToa
               <div>
                 <h3 className="text-sm font-bold text-slate-100 flex items-center gap-2">
                   <Lock className="w-4 h-4 text-cyan-400" />
-                  {en
+                  {IS_LINUX
+                    ? en
+                      ? "File Lock Hunter (procfs + lsof) — Who is locking this file?"
+                      : "Pemburu Pengunci File (procfs + lsof) — Siapa yang mengunci file ini?"
+                    : en
                     ? "File Lock Hunter — Who is locking this file?"
                     : "Pemburu Pengunci File — Siapa yang mengunci file ini?"}
                 </h3>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  {en
+                  {IS_LINUX
+                    ? en
+                      ? "Detects which processes hold open file descriptors on a file or folder using Linux procfs and lsof."
+                      : "Mendeteksi proses yang menahan file atau folder tetap terbuka menggunakan procfs Linux dan lsof."
+                    : en
                     ? "Detects which apps are blocking a file or folder from being deleted or moved using native Windows Restart Manager (< 5 ms)."
                     : "Mendeteksi aplikasi yang membuat file atau folder gagal dihapus/dipindah via native Windows Restart Manager (< 5 ms)."}
                 </p>
               </div>
               <span className="px-2.5 py-1 rounded-lg bg-cyan-500/10 border border-cyan-500/20 text-[10px] font-semibold text-cyan-300">
-                Win32 Native &middot; Zero Bloat
+                {IS_LINUX ? "procfs + lsof · Linux" : "Win32 Native · Zero Bloat"}
               </span>
             </div>
 
@@ -1371,7 +1478,11 @@ export const StoragePage: React.FC<StoragePageProps> = ({ language = "id", onToa
                   if (e.key === "Enter") handleScanFileLocks();
                 }}
                 placeholder={
-                  en
+                  IS_LINUX
+                    ? en
+                      ? "Paste or pick a file / folder path (e.g. /home/user/locked.pdf)"
+                      : "Tempel atau pilih path file / folder (mis. /home/user/file.pdf)"
+                    : en
                     ? "Paste or pick a file / folder path (e.g. C:\\Users\\...\\locked.pdf)"
                     : "Tempel atau pilih path file / folder (mis. C:\\Users\\...\\file.pdf)"
                 }
@@ -1432,8 +1543,10 @@ export const StoragePage: React.FC<StoragePageProps> = ({ language = "id", onToa
           {lockReport && (
             <div className="space-y-3">
               <div className="rounded-xl bg-slate-900/75 border border-slate-800 p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
-                <div className="space-y-0.5 min-w-0">
-                  <div className="font-mono text-slate-200 truncate">{lockReport.targetPath}</div>
+                <div className="space-y-0.5 min-w-0 flex-1">
+                  <div className="font-mono text-slate-200 truncate" title={lockReport.targetPath}>
+                    {lockReport.targetPath}
+                  </div>
                   <div className="text-[11px] text-slate-400">
                     {en
                       ? `Scanned ${lockReport.scannedFiles} file(s) in ${lockReport.elapsedMs} ms`
@@ -1506,7 +1619,10 @@ export const StoragePage: React.FC<StoragePageProps> = ({ language = "id", onToa
                           )}
                         </div>
                         {proc.exePath && (
-                          <div className="text-[11px] font-mono text-slate-500 truncate">
+                          <div
+                            className="text-[11px] font-mono text-slate-500 truncate"
+                            title={proc.exePath}
+                          >
                             {proc.exePath}
                           </div>
                         )}
@@ -1531,7 +1647,11 @@ export const StoragePage: React.FC<StoragePageProps> = ({ language = "id", onToa
                           onClick={() => setConfirmKillLocker(proc)}
                           title={
                             proc.isCritical
-                              ? en
+                              ? IS_LINUX
+                                ? en
+                                  ? "Critical system process cannot be terminated here"
+                                  : "Proses sistem kritis tidak boleh dihentikan dari sini"
+                                : en
                                 ? "Critical Windows system process cannot be terminated here"
                                 : "Proses sistem kritis Windows tidak boleh dihentikan dari sini"
                               : en
@@ -1564,7 +1684,11 @@ export const StoragePage: React.FC<StoragePageProps> = ({ language = "id", onToa
                 value={appSearch}
                 onChange={(e) => setAppSearch(e.target.value)}
                 placeholder={
-                  en
+                  IS_LINUX
+                    ? en
+                      ? "Search APT, Flatpak & Snap packages or publisher..."
+                      : "Cari paket APT, Flatpak & Snap atau penerbit..."
+                    : en
                     ? "Search installed apps or publisher..."
                     : "Cari aplikasi terpasang atau penerbit..."
                 }
@@ -1582,9 +1706,17 @@ export const StoragePage: React.FC<StoragePageProps> = ({ language = "id", onToa
                 <Download className="w-3.5 h-3.5" />
               )}
               {checkingWinget
-                ? en
+                ? IS_LINUX
+                  ? en
+                    ? "Checking package updates..."
+                    : "Mengecek pembaruan paket..."
+                  : en
                   ? "Checking Winget..."
                   : "Mengecek Winget..."
+                : IS_LINUX
+                ? en
+                  ? "Package Updates (APT / Flatpak / Snap)"
+                  : "Pembaruan Paket (APT / Flatpak / Snap)"
                 : en
                 ? "Check Updates (Winget)"
                 : "Cek Update (Winget)"}
@@ -1598,7 +1730,15 @@ export const StoragePage: React.FC<StoragePageProps> = ({ language = "id", onToa
             </button>
           </div>
 
-          {/* Winget Outdated Apps Panel (Lazy — appears after clicking Check Updates) */}
+          {IS_LINUX && (
+            <p className="text-[11px] text-slate-400">
+              {en
+                ? "Installed APT, Flatpak & Snap packages on this system."
+                : "Daftar paket APT, Flatpak & Snap yang terpasang di sistem ini."}
+            </p>
+          )}
+
+          {/* Winget / Package Manager Outdated Apps Panel (Lazy — appears after clicking Check Updates) */}
           {wingetList && (
             <div className="rounded-2xl bg-slate-900/80 border border-slate-800 p-4 space-y-3">
               {!wingetList.wingetAvailable ? (
@@ -1607,21 +1747,29 @@ export const StoragePage: React.FC<StoragePageProps> = ({ language = "id", onToa
                     <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
                     <div>
                       <div className="font-bold">
-                        {en ? "Winget Not Found" : "Winget Belum Terpasang"}
+                        {IS_LINUX
+                          ? en
+                            ? "Package Manager Not Found"
+                            : "Manajer Paket Tidak Ditemukan"
+                          : en
+                          ? "Winget Not Found"
+                          : "Winget Belum Terpasang"}
                       </div>
                       <p className="text-slate-300 mt-0.5">{wingetList.message}</p>
                     </div>
                   </div>
-                  <button
-                    onClick={() =>
-                      api
-                        .openExternalUrl("https://apps.microsoft.com/detail/9NBLGGH4NNS1")
-                        .catch((e) => onToast("error", String(e)))
-                    }
-                    className="px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/30 font-semibold cursor-pointer"
-                  >
-                    {en ? "Get App Installer" : "Pasang App Installer"}
-                  </button>
+                  {!IS_LINUX && (
+                    <button
+                      onClick={() =>
+                        api
+                          .openExternalUrl("https://apps.microsoft.com/detail/9NBLGGH4NNS1")
+                          .catch((e) => onToast("error", String(e)))
+                      }
+                      className="px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/30 font-semibold cursor-pointer"
+                    >
+                      {en ? "Get App Installer" : "Pasang App Installer"}
+                    </button>
+                  )}
                 </div>
               ) : wingetList.apps.length === 0 ? (
                 <div className="flex items-center justify-between gap-3 text-xs">
@@ -1630,7 +1778,10 @@ export const StoragePage: React.FC<StoragePageProps> = ({ language = "id", onToa
                     <span>{wingetList.message}</span>
                   </div>
                   <span className="text-[11px] font-mono text-slate-500">
-                    winget {wingetList.wingetVersion} &middot; {formatDuration(wingetList.elapsedMs, language)}
+                    {IS_LINUX
+                      ? wingetList.wingetVersion || "APT · Flatpak"
+                      : `winget ${wingetList.wingetVersion}`}{" "}
+                    &middot; {formatDuration(wingetList.elapsedMs, language)}
                   </span>
                 </div>
               ) : (
@@ -1639,15 +1790,25 @@ export const StoragePage: React.FC<StoragePageProps> = ({ language = "id", onToa
                     <div>
                       <div className="text-sm font-bold text-slate-100 flex items-center gap-2">
                         <Download className="w-4 h-4 text-cyan-400" />
-                        {en
+                        {IS_LINUX
+                          ? en
+                            ? `${wingetList.apps.length} Package Updates Available`
+                            : `${wingetList.apps.length} Pembaruan Paket Tersedia`
+                          : en
                           ? `${wingetList.apps.length} App Updates Available`
                           : `${wingetList.apps.length} Pembaruan Aplikasi Tersedia`}
                         <span className="text-[10px] font-mono text-slate-500 font-normal">
-                          winget {wingetList.wingetVersion}
+                          {IS_LINUX
+                            ? wingetList.wingetVersion || "APT · Flatpak"
+                            : `winget ${wingetList.wingetVersion}`}
                         </span>
                       </div>
                       <p className="text-[11px] text-slate-400 mt-0.5">
-                        {en
+                        {IS_LINUX
+                          ? en
+                            ? "Package updates via Linux package managers (APT / Flatpak / Snap). Close running apps before updating them."
+                            : "Pembaruan paket melalui manajer paket Linux (APT / Flatpak / Snap). Tutup aplikasi terkait sebelum update."
+                          : en
                           ? "Official silent updates via Windows Package Manager (Winget). Close apps before updating them."
                           : "Update resmi otomatis lewat Windows Package Manager (Winget). Tutup aplikasi terkait sebelum update."}
                       </p>
@@ -1735,7 +1896,7 @@ export const StoragePage: React.FC<StoragePageProps> = ({ language = "id", onToa
                               }
                               className="accent-emerald-500"
                             />
-                            <div className="min-w-0">
+                            <div className="min-w-0 flex-1">
                               <div className="font-semibold text-slate-100 truncate">
                                 {pkg.name}
                               </div>
@@ -1812,7 +1973,9 @@ export const StoragePage: React.FC<StoragePageProps> = ({ language = "id", onToa
                       <td className="py-2.5 px-4 max-w-[340px]">
                         <div className="font-semibold text-slate-100 truncate">{app.name}</div>
                         <div className="text-[10px] text-slate-500 truncate">
-                          {app.publisher || "Unknown Publisher"}
+                          {IS_LINUX && app.publisher === "APT (dpkg)"
+                            ? "APT"
+                            : app.publisher || "Unknown Publisher"}
                           {app.installDate ? ` • ${app.installDate}` : ""}
                         </div>
                       </td>
@@ -1850,7 +2013,11 @@ export const StoragePage: React.FC<StoragePageProps> = ({ language = "id", onToa
                             className="px-2.5 py-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/25 disabled:opacity-35 text-rose-400 border border-rose-500/20 text-[11px] font-semibold cursor-pointer"
                           >
                             {uninstallingApp === app.name
-                              ? en
+                              ? IS_LINUX
+                                ? en
+                                  ? "Uninstalling..."
+                                  : "Menghapus..."
+                                : en
                                 ? "Opening..."
                                 : "Membuka..."
                               : "Uninstall"}
@@ -1859,6 +2026,19 @@ export const StoragePage: React.FC<StoragePageProps> = ({ language = "id", onToa
                       </td>
                     </tr>
                   ))}
+                  {filteredApps.length === 0 && !loadingApps && (
+                    <tr>
+                      <td colSpan={4} className="py-8 text-center text-slate-500">
+                        {IS_LINUX
+                          ? en
+                            ? "No APT, Flatpak, or Snap packages found."
+                            : "Tidak ada paket APT, Flatpak, atau Snap yang ditemukan."
+                          : en
+                          ? "No installed applications found."
+                          : "Tidak ada aplikasi terpasang yang ditemukan."}
+                      </td>
+                    </tr>
+                  )}
                 </tbody>
               </table>
             </div>
@@ -1938,7 +2118,7 @@ export const StoragePage: React.FC<StoragePageProps> = ({ language = "id", onToa
             className="w-full max-w-md rounded-2xl bg-slate-900 border border-slate-700 p-5 shadow-2xl space-y-3"
           >
             <h3 className="text-base font-bold text-slate-50">
-              {en ? "Move File to Recycle Bin?" : "Pindahkan File ke Recycle Bin?"}
+              {en ? `Move File to ${trashName}?` : `Pindahkan File ke ${trashName}?`}
             </h3>
             <p className="text-xs text-slate-400 leading-relaxed">
               {en ? (
@@ -1947,7 +2127,8 @@ export const StoragePage: React.FC<StoragePageProps> = ({ language = "id", onToa
                   <strong className="text-amber-300">
                     {formatBytes(confirmTrashFile.sizeBytes)}
                   </strong>
-                  ) will be moved to the Windows Recycle Bin (can still be restored if needed).
+                  ) will be moved to {IS_LINUX ? "the system Trash" : "the Windows Recycle Bin"}{" "}
+                  (can still be restored if needed).
                 </>
               ) : (
                 <>
@@ -1955,7 +2136,8 @@ export const StoragePage: React.FC<StoragePageProps> = ({ language = "id", onToa
                   <strong className="text-amber-300">
                     {formatBytes(confirmTrashFile.sizeBytes)}
                   </strong>
-                  ) akan dipindahkan ke Windows Recycle Bin (masih bisa dipulihkan jika perlu).
+                  ) akan dipindahkan ke {IS_LINUX ? "Trash sistem" : "Windows Recycle Bin"} (masih
+                  bisa dipulihkan jika perlu).
                 </>
               )}
             </p>
@@ -1980,8 +2162,8 @@ export const StoragePage: React.FC<StoragePageProps> = ({ language = "id", onToa
                     ? "Moving..."
                     : "Memindahkan..."
                   : en
-                  ? "Move to Recycle Bin"
-                  : "Pindah ke Recycle Bin"}
+                  ? `Move to ${trashName}`
+                  : `Pindah ke ${trashName}`}
               </button>
             </div>
           </div>

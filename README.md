@@ -1,7 +1,7 @@
 <div align="center">
   <img src="public/logo.png" alt="MyDevice Logo" width="112" height="112" />
   <h1>MyDevice</h1>
-  <p><strong>Lightweight, open-source Windows desktop app for system monitoring, safe storage cleaning, and local security auditing — built with Rust &amp; Tauri v2.</strong></p>
+  <p><strong>Lightweight, open-source Windows &amp; Linux desktop suite for real-time system monitoring, safe storage cleaning, and local security auditing — built with Rust &amp; Tauri v2.</strong></p>
 
   <p>
     <a href="https://github.com/mosyahi/mydevice/releases/latest"><img src="https://img.shields.io/github/v/release/mosyahi/mydevice?label=Release&color=10b981" alt="Latest Release" /></a>
@@ -12,6 +12,7 @@
     <img src="https://img.shields.io/badge/Rust-1.80+-orange?logo=rust&logoColor=white" alt="Rust" />
     <img src="https://img.shields.io/badge/Tauri-v2-24C8DB?logo=tauri&logoColor=white" alt="Tauri v2" />
     <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D6?logo=windows&logoColor=white" alt="Windows" />
+    <img src="https://img.shields.io/badge/Platform-Linux%20x64-FCC624?logo=linux&logoColor=black" alt="Linux" />
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-green.svg" alt="MIT License" /></a>
   </p>
 
@@ -55,15 +56,35 @@
       <sub><strong>Built-in Guide &amp; Update Checker</strong> — full English &amp; Indonesian support</sub>
     </td>
   </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/linux-dashboard.png" alt="Linux Dashboard" /><br />
+      <sub><strong>Linux Overview</strong> — native sysinfo/procfs/sysfs telemetry, real partitions &amp; Linux security score</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/linux-security.png" alt="Linux Security Center" /><br />
+      <sub><strong>Linux Security Audit</strong> — UFW/nftables, AppArmor/SELinux, LUKS, APT updates, Secure Boot, SSH</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/linux-storage.png" alt="Linux Storage Cleaner" /><br />
+      <sub><strong>Linux Storage &amp; Cleaner</strong> — /tmp, XDG Trash, browser caches, APT/Flatpak/Snap packages</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/linux-tools.png" alt="Linux System Tools" /><br />
+      <sub><strong>Linux System Tools</strong> — power profiles, smartctl health, systemd-inhibit wake locks, XDG autostart</sub>
+    </td>
+  </tr>
 </table>
 
 ---
 
 ## Why MyDevice?
 
-Most Windows utilities either bundle ads and upsells, eat hundreds of megabytes of RAM, or make you install five different apps for basic maintenance.
+Most system utilities either bundle ads and upsells, eat hundreds of megabytes of RAM, or make you install five different apps for basic maintenance.
 
-MyDevice combines live hardware monitoring, fast Rust disk tools, safe cleanup, and local security checks in one small native Windows app — free, open-source, and completely local.
+MyDevice combines live hardware monitoring, fast Rust disk tools, safe cleanup, and local security checks in one small native desktop app — free, open-source, and completely local. It runs natively on **Windows 10/11** and **Linux (x64)** with platform-specific backends behind the same UI and Tauri commands.
 
 | Metric | MyDevice v3.0.1 | Commercial Cleaners | Electron Utilities |
 | :--- | :---: | :---: | :---: |
@@ -114,6 +135,31 @@ MyDevice combines live hardware monitoring, fast Rust disk tools, safe cleanup, 
 - **SSD S.M.A.R.T. (with Native NVMe Fallback):** Reads drive health, temperature, wear level, and Power-On Hours (including native Win32 NVMe Health Log Page `0x02` fallback when WMI omits Power-On Hours).
 - **Privacy Tweaker, Power Plans & HTML Report:** Reversible Windows HKCU privacy toggles, 1-click Power Plan switcher (locale-independent GUID parser), and standalone styled HTML Health Report export.
 
+### 6. Linux Edition (Native, No Wine)
+The Linux backend lives in `src-tauri/src/*_linux.rs` and is selected at compile time in `lib.rs`; the
+Windows modules are untouched. On Linux MyDevice uses native sources and tools:
+
+| Feature | Windows source | Linux source |
+| :--- | :--- | :--- |
+| Telemetry (CPU/RAM/disk/net/GPU/battery) | Win32, PDH, WMI fallbacks | `sysinfo`, `/proc`, `/sys/class/hwmon`, `/sys/class/drm`, `/sys/class/power_supply`, `nvidia-smi` |
+| Safe Cleaner | `%TEMP%`, `C:\Windows\Temp`, browser caches, Update cache | `/tmp` (>24 h), `/var/tmp`, XDG/user/browser/Flatpak caches, dev caches, APT `.deb` cache, XDG Trash |
+| Installed Apps & Updates | Registry + `winget` | `dpkg-query` (APT), Flatpak, Snap (when installed); updates via `apt-get`, `flatpak`, `snap` |
+| File Lock Hunter | Restart Manager (`rstrtmgr.dll`) | `/proc/<pid>/{fd,maps,cwd}` + `lsof` fallback |
+| Security Audit | Defender, UAC, BitLocker, SmartScreen, RDP | UFW/nftables, AppArmor/SELinux, LUKS, APT updates, Secure Boot, SSH config, kernel sysctls, ClamAV (optional), SUID scan, listening ports |
+| Startup & Scheduled Tasks | Registry Run keys, Task Scheduler | XDG autostart `.desktop`, `systemctl --user` services; systemd timers + cron |
+| DNS & Hosts Shield | `netsh`, `System32\drivers\etc\hosts` | `/etc/hosts` (backup + comment out), `resolvectl`/NetworkManager/`resolv.conf`, UDP DNS benchmark |
+| Power & Battery | `powercfg`, WMI battery | `power-profiles-daemon` (`powerprofilesctl`) or cpufreq governors, `/sys/class/power_supply` |
+| Wake Locks | `powercfg /requests` | `systemd-inhibit --list` |
+| Disk Health | WMI + native NVMe SMART | `smartctl -j`, NVMe sysfs temperature |
+| Events | Windows Event Log | `journalctl -p 3` |
+| Events / Privacy / LAN | Registry camera/mic history, ARP | active `/dev/video*` + ALSA capture fds, `/proc/net/arp` |
+| HTML Health Report | Desktop export | Desktop export via `xdg-user-dir` + `xdg-open` |
+
+**Linux limitations (by design, not hidden):** per-application outbound firewall blocking has no portable
+Linux equivalent (the UI hides the button and suggests UFW/nft or OpenSnitch); the Registry Privacy
+Tweaker is Windows-only and is hidden on Linux; camera/microphone history is active-use only; SMART
+wear/Power-On-Hours fields need root (`smartctl`) and show *Unknown (needs admin)* otherwise.
+
 ---
 
 ## Safety & Privacy
@@ -124,6 +170,7 @@ MyDevice combines live hardware monitoring, fast Rust disk tools, safe cleanup, 
   - Zero `cmd.exe` calls — file opening and UAC elevation use native Win32 `ShellExecuteW`, and untrusted paths passed to PowerShell are Base64-encoded over `stdin` (`Stdio::piped`).
   - Symlink and NTFS reparse-point (`FILE_ATTRIBUTE_REPARSE_POINT`) protection across cleaner and trash operations, plus OneDrive cloud-only placeholder skipping in Duplicate Finder.
   - All user-triggered file/folder deletions move items to the Windows Recycle Bin (`trash` crate on a dedicated COM STA thread).
+  - **Linux:** privileged actions use fixed-argv `pkexec` (polkit) with no shell interpolation; cleaner and trash operations refuse protected roots (`/`, `/home`, `/usr`, `/etc`, `/var`, `/boot`, `/proc`, `/sys`, `/dev`, `$HOME`) and never follow symlinks; deletions go to the XDG Trash.
 
 ---
 
@@ -132,11 +179,11 @@ MyDevice combines live hardware monitoring, fast Rust disk tools, safe cleanup, 
 ```mermaid
 flowchart LR
     UI["React 18 + TypeScript + Tailwind v4<br/>Frameless UI • Command Palette • EN/ID"] <-->|Tauri v2 Typed IPC| Core["Rust Backend (src-tauri/src)"]
-    Core --> Mon["monitor.rs &amp; win_telemetry.rs<br/>Win32/PDH • NVMe SMART • 64-bit GPU • Process Guard"]
+    Core --> Mon["monitor.rs &amp; win_telemetry.rs<br/>Win32/PDH or sysfs/procfs • NVMe SMART • Process Guard"]
     Core --> Diag["diagnostics.rs<br/>&lt;50ms Root-Cause Engine"]
-    Core --> Sto["storage.rs &amp; file_lock.rs<br/>jwalk • BLAKE3 • rstrtmgr.dll • Winget • trash"]
-    Core --> Sec["security.rs &amp; network_shield.rs<br/>Audit • Firewall • UDP DNS Bench • Hosts Shield"]
-    Core --> Tls["tools.rs &amp; i18n.rs<br/>Battery Wattage • Wake-Locks • Powercfg • HTML Report"]
+    Core --> Sto["storage.rs / storage_linux.rs • file_lock.rs / file_lock_linux.rs<br/>jwalk • BLAKE3 • rstrtmgr.dll or /proc fds • APT/Flatpak/Snap/Winget • trash"]
+    Core --> Sec["security.rs / security_linux.rs • network_shield.rs / network_shield_linux.rs<br/>Audit • Firewall • UDP DNS Bench • Hosts Shield"]
+    Core --> Tls["tools.rs / tools_linux.rs • i18n.rs<br/>Battery Wattage • Wake-Locks • Power Plans • HTML Report"]
     Core --> Sys["Desktop Shell (lib.rs)<br/>Single-Instance • Tray Temp Icon • Hotkey • Mini HUD"]
 ```
 
@@ -158,11 +205,12 @@ flowchart LR
 ## Getting Started
 
 ### Download (Recommended)
-Grab the latest Windows installer (`MyDevice_3.0.1_x64-setup.exe` or `.msi`) with SHA-256 checksums from [GitHub Releases](https://github.com/mosyahi/mydevice/releases/latest).
+- **Windows:** grab the latest installer (`MyDevice_3.0.1_x64-setup.exe` or `.msi`) with SHA-256 checksums from [GitHub Releases](https://github.com/mosyahi/mydevice/releases/latest).
+- **Linux:** grab the `.deb` installer or `.AppImage` from the same release page (`SHA256SUMS.txt` included).
 
 ### Build from Source
 
-**Prerequisites:**
+**Windows prerequisites:**
 - Windows 10 (1903+) or Windows 11 (x64) with Microsoft Edge WebView2 Runtime
 - Rust 1.80+ (`x86_64-pc-windows-msvc`) + Visual Studio 2022 C++ Build Tools
 - Node.js 20+ and `npm`
@@ -184,19 +232,41 @@ cd src-tauri; cargo check --all-targets; cargo test --lib; cd ..
 npm run tauri build
 ```
 
+**Linux prerequisites (Debian/Ubuntu/Mint):**
+```bash
+sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
+  librsvg2-dev libxdo-dev libssl-dev patchelf build-essential
+```
+- Rust 1.80+ (`x86_64-unknown-linux-gnu`) and Node.js 20+
+
+```bash
+git clone https://github.com/mosyahi/mydevice.git
+cd mydevice
+npm install
+
+npm run tauri dev            # dev mode
+npm run build                # TypeScript + Vite
+cd src-tauri && cargo check --all-targets && cargo test --lib && cd ..
+npm run tauri build          # builds .deb + .AppImage
+```
+
 Release artifacts are written to `src-tauri/target/release/`:
 - **Portable Executable:** `src-tauri/target/release/mydevice.exe`
 - **NSIS Installer:** `src-tauri/target/release/bundle/nsis/MyDevice_3.0.1_x64-setup.exe`
 - **MSI Installer:** `src-tauri/target/release/bundle/msi/MyDevice_3.0.1_x64_en-US.msi`
+- **Linux DEB:** `src-tauri/target/release/bundle/deb/mydevice_3.0.1_amd64.deb`
+- **Linux AppImage:** `src-tauri/target/release/bundle/appimage/mydevice_3.0.1_amd64.AppImage`
 
 ---
 
 ## Roadmap
 
-- [x] **GitHub Actions CI/CD & Auto-Release** — automated Windows build, unit tests, and SHA-256 release publishing
+- [x] **GitHub Actions CI/CD & Auto-Release** — automated Windows & Linux build, unit tests, and SHA-256 release publishing
 - [x] **Full EN / ID Localization** — complete English & Indonesian UI, Tray, Mini HUD, backend messages, and HTML reports
+- [x] **Native Linux Support** — sysinfo/procfs/sysfs telemetry, XDG cleaner & trash, APT/Flatpak/Snap apps, `/proc` file locks, UFW/AppArmor/LUKS audit, power-profiles & smartctl tools
 - [ ] **Winget & Scoop Manifests** — one-command installation (`winget install mosyahi.mydevice`)
 - [ ] **More Native Win32 Migration** — replace remaining PowerShell CIM queries with direct Win32 bindings
+- [ ] **Linux Packaging Polish** — Flatpak/AppStream metadata, sandbox-aware status, Wayland layer-shell HUD
 
 ---
 

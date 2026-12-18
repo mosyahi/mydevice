@@ -18,6 +18,7 @@ import {
   Stethoscope,
 } from "lucide-react";
 import type { AppLanguage, NavTab } from "../types";
+import { IS_LINUX } from "../utils/platform";
 
 export interface PaletteCommand {
   id: string;
@@ -61,17 +62,19 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   const commands = useMemo<PaletteCommand[]>(
     () => [
       { id: "nav_dash", label: en ? "Open System Overview (Dashboard)" : "Buka System Overview (Dashboard)", category: en ? "Navigation" : "Navigasi", keywords: "home dashboard overview cpu ram", icon: Activity, run: () => onNavigate("dashboard") },
-      { id: "nav_proc", label: en ? "Open Process Manager & Dev Port Killer" : "Buka Process Manager & Dev Port Killer", category: en ? "Navigation" : "Navigasi", keywords: "task manager kill port 3000 5173 brave chrome ram", icon: Cpu, run: () => onNavigate("processes") },
-      { id: "nav_stor", label: en ? "Open Storage, Cleaner, File Lock & Winget Updater" : "Buka Storage, Cleaner, Pengunci File & Winget Updater", category: en ? "Navigation" : "Navigasi", keywords: "disk cleaner treemap duplicate node_modules apps file lock unlock winget update", icon: HardDrive, run: () => onNavigate("storage") },
-      { id: "nav_sec", label: en ? "Open Security Center, DNS Switcher & Hosts Shield" : "Buka Security Center, DNS Switcher & Hosts Shield", category: en ? "Navigation" : "Navigasi", keywords: "security defender firewall port wifi lan privacy dns cloudflare adguard hosts hijack", icon: ShieldCheck, run: () => onNavigate("security") },
+      { id: "nav_proc", label: en ? "Open Process Manager & Dev Port Killer" : "Buka Process Manager & Dev Port Killer", category: en ? "Navigation" : "Navigasi", keywords: IS_LINUX ? "process monitor htop kill port 3000 5173 brave chrome ram" : "task manager kill port 3000 5173 brave chrome ram", icon: Cpu, run: () => onNavigate("processes") },
+      { id: "nav_stor", label: IS_LINUX ? (en ? "Open Storage, Cleaner, File Lock & Package Updater" : "Buka Storage, Cleaner, Pengunci File & Pembaruan Paket") : (en ? "Open Storage, Cleaner, File Lock & Winget Updater" : "Buka Storage, Cleaner, Pengunci File & Winget Updater"), category: en ? "Navigation" : "Navigasi", keywords: IS_LINUX ? "disk cleaner treemap duplicate node_modules apps file lock unlock apt flatpak package update" : "disk cleaner treemap duplicate node_modules apps file lock unlock winget update", icon: HardDrive, run: () => onNavigate("storage") },
+      { id: "nav_sec", label: en ? "Open Security Center, DNS Switcher & Hosts Shield" : "Buka Security Center, DNS Switcher & Hosts Shield", category: en ? "Navigation" : "Navigasi", keywords: IS_LINUX ? "security ufw audit firewall port wifi lan privacy dns cloudflare adguard hosts hijack" : "security defender firewall port wifi lan privacy dns cloudflare adguard hosts hijack", icon: ShieldCheck, run: () => onNavigate("security") },
       { id: "nav_tools", label: en ? "Open System Tools, Auto-Booster, Wattage & Wake-Lock" : "Buka System Tools, Auto-Booster, Daya Watt & Wake-Lock", category: en ? "Navigation" : "Navigasi", keywords: "ssd smart battery watt power plan privacy telemetry auto booster game rules insomnia sleep wake lock", icon: Wrench, run: () => onNavigate("tools") },
       { id: "nav_help", label: en ? "Open Help, Guide & Tutorial" : "Buka Bantuan, Panduan & Tutorial", category: en ? "Navigation" : "Navigasi", keywords: "help tutorial faq guide shortcut github", icon: HelpCircle, run: () => onNavigate("help") },
       { id: "act_diag", label: en ? 'Quick Diagnose: "Why Is My Laptop Slow / Hot?"' : 'Diagnosa Cepat: "Kenapa Laptop Lemot / Panas?"', category: en ? "Quick Action" : "Aksi Cepat", keywords: "diagnose diagnosa lemot panas slow hot lag bottleneck", icon: Stethoscope, run: onOpenDiagnose },
       { id: "act_ram", label: en ? "Safe RAM Trim (Free Idle Working Sets)" : "Trim RAM Aman (Bebaskan Memori Mengendap)", category: en ? "Quick Action" : "Aksi Cepat", keywords: "ram trim memory free clean boost working set", icon: MemoryStick, run: onTrimRam },
       { id: "act_focus", label: en ? "Toggle Focus / Gaming Mode" : "Toggle Focus / Gaming Mode", category: en ? "Quick Action" : "Aksi Cepat", keywords: "focus gaming high performance hud", icon: Flame, run: onToggleFocus },
       { id: "act_widget", label: en ? "Toggle Mini Floating HUD Widget" : "Toggle Mini Floating HUD Widget", category: en ? "Quick Action" : "Aksi Cepat", keywords: "widget hud overlay floating", icon: PictureInPicture2, run: onToggleWidget },
-      { id: "act_dns", label: en ? "Flush Windows DNS Cache" : "Flush DNS Cache Windows", category: en ? "Quick Action" : "Aksi Cepat", keywords: "dns flush internet jaringan network", icon: Globe, run: () => onQuickAction("flush_dns") },
-      { id: "act_def", label: en ? "Run Windows Defender Quick Scan" : "Jalankan Windows Defender Quick Scan", category: en ? "Quick Action" : "Aksi Cepat", keywords: "defender antivirus scan virus", icon: Shield, run: () => onQuickAction("defender_quick_scan") },
+      { id: "act_dns", label: IS_LINUX ? (en ? "Flush DNS Cache" : "Bersihkan Cache DNS") : (en ? "Flush Windows DNS Cache" : "Flush DNS Cache Windows"), category: en ? "Quick Action" : "Aksi Cepat", keywords: "dns flush internet jaringan network", icon: Globe, run: () => onQuickAction("flush_dns") },
+      ...(!IS_LINUX
+        ? [{ id: "act_def", label: en ? "Run Windows Defender Quick Scan" : "Jalankan Windows Defender Quick Scan", category: en ? "Quick Action" : "Aksi Cepat", keywords: "defender antivirus scan virus", icon: Shield, run: () => onQuickAction("defender_quick_scan") }]
+        : []),
       { id: "act_rep", label: en ? "Export Device Health Report (HTML)" : "Export Device Health Report (HTML)", category: en ? "Quick Action" : "Aksi Cepat", keywords: "export report html laporan kesehatan", icon: FileDown, run: onExportReport },
       { id: "act_theme", label: en ? "Switch Dark Mode / Light Mode" : "Ganti Dark Mode / Light Mode", category: en ? "Appearance" : "Tampilan", keywords: "theme dark light mode warna", icon: Sun, run: onToggleLightMode },
     ],
@@ -140,7 +143,11 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder={
-              en
+              IS_LINUX
+                ? en
+                  ? "Type a command, feature, or page (e.g. diagnose, lock, package, dns, hosts, booster, sleep)..."
+                  : "Ketik perintah, fitur, atau halaman (misal: diagnosa, lock, paket, dns, hosts, booster, tidur)..."
+                : en
                 ? "Type a command, feature, or page (e.g. diagnose, lock, winget, dns, hosts, booster, sleep)..."
                 : "Ketik perintah, fitur, atau halaman (misal: diagnosa, lock, winget, dns, hosts, booster, tidur)..."
             }

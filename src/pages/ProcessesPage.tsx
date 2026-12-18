@@ -17,6 +17,7 @@ import {
 import { api } from "../api";
 import type { AppBandwidthEntry, AppLanguage, NetworkConnection, ProcessEntry } from "../types";
 import { formatBytes, formatSpeed } from "../utils/format";
+import { IS_LINUX } from "../utils/platform";
 
 interface ProcessesPageProps {
   isVisible?: boolean;
@@ -37,7 +38,7 @@ const DEV_PORTS = new Set([
   8001, 8080, 8081, 8888, 9000, 27017,
 ]);
 
-const PROTECTED_PROCS = new Set([
+const PROTECTED_PROCS_WINDOWS = new Set([
   "system",
   "system idle",
   "registry",
@@ -47,6 +48,39 @@ const PROTECTED_PROCS = new Set([
   "services.exe",
   "lsass.exe",
   "svchost.exe",
+]);
+
+const PROTECTED_PROCS_LINUX = new Set([
+  "init",
+  "systemd",
+  "systemd-journal",
+  "systemd-journald",
+  "systemd-logind",
+  "systemd-udevd",
+  "kthreadd",
+  "kworker",
+  "ksoftirqd",
+  "dbus-daemon",
+  "dbus-broker",
+  "polkitd",
+  "xorg",
+  "xwayland",
+  "cinnamon",
+  "gnome-shell",
+  "mate-session",
+  "xfwm4",
+  "lightdm",
+  "sddm",
+  "gdm",
+  "pipewire",
+  "wireplumber",
+  "networkmanager",
+  "cron",
+  "crond",
+  "snapd",
+  "mydevice",
+  "webkitwebprocess",
+  "webkitnetworkprocess",
 ]);
 
 interface ProcessGroup {
@@ -123,8 +157,24 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
     timersRef.current.push(id);
   };
 
-  const isProtectedProc = (name: string, pid?: number) =>
-    (pid !== undefined && pid <= 4) || PROTECTED_PROCS.has(name.toLowerCase());
+  const isProtectedProc = (name: string, pid?: number) => {
+    const lower = name.trim().toLowerCase();
+    if (IS_LINUX) {
+      if (pid !== undefined && pid <= 2) return true;
+      if (PROTECTED_PROCS_LINUX.has(lower)) return true;
+      if (lower.startsWith("kworker/") || lower.startsWith("ksoftirqd/")) return true;
+      return false;
+    }
+    return (pid !== undefined && pid <= 4) || PROTECTED_PROCS_WINDOWS.has(lower);
+  };
+
+  const protectedTooltip = IS_LINUX
+    ? en
+      ? "Protected system process"
+      : "Proses sistem yang dilindungi"
+    : en
+    ? "Protected Windows system process"
+    : "Proses sistem Windows dilindungi";
 
   const groupedMode = viewMode === "grouped";
 
@@ -214,6 +264,7 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
   }, [bandwidthList, search]);
 
   const handleBlockFirewall = async (entry: AppBandwidthEntry) => {
+    if (IS_LINUX) return;
     if (!entry.exePath) {
       onToast(
         "error",
@@ -393,7 +444,11 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
                 ? `${filteredPorts.length} active listening ports · Find stuck dev servers (3000, 5173, 8080) and free them in 1 click`
                 : `${filteredPorts.length} port aktif · Temukan server lokal yang nyangkut (3000, 5173, 8080) dan hentikan dalam 1 klik`
               : viewMode === "bandwidth"
-              ? en
+              ? IS_LINUX
+                ? en
+                  ? `${filteredBandwidth.length} network-active apps · Per-app firewall blocking is not available on Linux (use UFW/nft)`
+                  : `${filteredBandwidth.length} aplikasi aktif di jaringan · Firewall per aplikasi tidak tersedia di Linux (gunakan UFW/nft)`
+                : en
                 ? `${filteredBandwidth.length} network-active apps · Spot high traffic apps and block them in Windows Firewall in 1 click`
                 : `${filteredBandwidth.length} aplikasi aktif di jaringan · Pantau trafik live per aplikasi dan blokir ke Firewall dalam 1 klik`
               : en
@@ -514,26 +569,30 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
                   <th className="py-3 px-3 text-right">{en ? "Live Rate" : "Trafik Live"}</th>
                   <th className="py-3 px-3 text-right">{en ? "Session Total" : "Total Sesi"}</th>
                   <th className="py-3 px-3 text-center">{en ? "Sockets" : "Koneksi"}</th>
-                  <th className="py-3 px-3">{en ? "Remote Endpoints" : "Alamat Tujuan"}</th>
-                  <th className="py-3 px-4 text-right">{en ? "Firewall" : "Aksi Firewall"}</th>
+                  <th className={`py-3 ${IS_LINUX ? "px-4" : "px-3"}`}>
+                    {en ? "Remote Endpoints" : "Alamat Tujuan"}
+                  </th>
+                  {!IS_LINUX && (
+                    <th className="py-3 px-4 text-right">{en ? "Firewall" : "Aksi Firewall"}</th>
+                  )}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/60">
                 {loadingBw && bandwidthList.length === 0 ? (
                   <tr>
-                    <td colSpan={6} className="py-10 text-center text-slate-500">
+                    <td colSpan={IS_LINUX ? 5 : 6} className="py-10 text-center text-slate-500">
                       {en ? "Measuring per-app network activity..." : "Mengukur aktivitas jaringan per aplikasi..."}
                     </td>
                   </tr>
                 ) : filteredBandwidth.length === 0 ? (
                   <tr>
-                    <td colSpan={6} className="py-10 text-center text-slate-500">
+                    <td colSpan={IS_LINUX ? 5 : 6} className="py-10 text-center text-slate-500">
                       {en ? "No active network applications found." : "Tidak ada aplikasi jaringan aktif."}
                     </td>
                   </tr>
                 ) : (
                   filteredBandwidth.map((entry) => {
-                    const isProtected = PROTECTED_PROCS.has(entry.name.toLowerCase());
+                    const isProtected = isProtectedProc(entry.name);
                     return (
                       <tr key={entry.name} className="hover:bg-slate-800/40 transition">
                         <td className="py-2.5 px-4">
@@ -553,36 +612,36 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
                         <td className="py-2.5 px-3 text-center font-mono text-cyan-300">
                           {entry.activeConnections}
                         </td>
-                        <td className="py-2.5 px-3 font-mono text-[11px] text-slate-400 truncate max-w-[220px]" title={entry.remoteHosts.join(", ")}>
+                        <td className={`py-2.5 ${IS_LINUX ? "px-4" : "px-3"} font-mono text-[11px] text-slate-400 truncate max-w-[220px]`} title={entry.remoteHosts.join(", ")}>
                           {entry.remoteHosts.length > 0 ? entry.remoteHosts.join(", ") : "Local / UDP"}
                         </td>
-                        <td className="py-2.5 px-4 text-right">
-                          <button
-                            disabled={isProtected || !entry.exePath || blockingApp === entry.name}
-                            onClick={() => handleBlockFirewall(entry)}
-                            title={
-                              isProtected
-                                ? en
-                                  ? "Protected Windows system process"
-                                  : "Proses sistem Windows dilindungi"
+                        {!IS_LINUX && (
+                          <td className="py-2.5 px-4 text-right">
+                            <button
+                              disabled={isProtected || !entry.exePath || blockingApp === entry.name}
+                              onClick={() => handleBlockFirewall(entry)}
+                              title={
+                                isProtected
+                                  ? protectedTooltip
+                                  : en
+                                  ? "Block outbound internet via Windows Firewall (requires Admin)"
+                                  : "Blokir akses internet aplikasi di Windows Firewall (butuh Admin)"
+                              }
+                              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold transition ${
+                                isProtected || !entry.exePath
+                                  ? "bg-slate-800/60 text-slate-600 cursor-not-allowed"
+                                  : "bg-rose-500/15 hover:bg-rose-600 text-rose-400 hover:text-white border border-rose-500/30 cursor-pointer"
+                              }`}
+                            >
+                              <ShieldBan className="w-3.5 h-3.5" />
+                              {blockingApp === entry.name
+                                ? "..."
                                 : en
-                                ? "Block outbound internet via Windows Firewall (requires Admin)"
-                                : "Blokir akses internet aplikasi di Windows Firewall (butuh Admin)"
-                            }
-                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold transition ${
-                              isProtected || !entry.exePath
-                                ? "bg-slate-800/60 text-slate-600 cursor-not-allowed"
-                                : "bg-rose-500/15 hover:bg-rose-600 text-rose-400 hover:text-white border border-rose-500/30 cursor-pointer"
-                            }`}
-                          >
-                            <ShieldBan className="w-3.5 h-3.5" />
-                            {blockingApp === entry.name
-                              ? "..."
-                              : en
-                              ? "Block Internet"
-                              : "Blokir Internet"}
-                          </button>
-                        </td>
+                                ? "Block Internet"
+                                : "Blokir Internet"}
+                            </button>
+                          </td>
+                        )}
                       </tr>
                     );
                   })
@@ -617,8 +676,7 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
                 ) : (
                   filteredPorts.map((conn) => {
                     const isDev = DEV_PORTS.has(parsePort(conn.localPort));
-                    const isProtected =
-                      conn.pid <= 4 || PROTECTED_PROCS.has(conn.processName.toLowerCase());
+                    const isProtected = isProtectedProc(conn.processName, conn.pid);
                     return (
                       <tr
                         key={`${conn.protocol}-${conn.localPort}-${conn.pid}`}
@@ -646,7 +704,9 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
                             onClick={() => setConfirmPort(conn)}
                             title={
                               isProtected
-                                ? en
+                                ? IS_LINUX
+                                  ? protectedTooltip
+                                  : en
                                   ? "Protected Windows system process"
                                   : "Proses sistem Windows yang dilindungi"
                                 : en
@@ -827,9 +887,7 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
                                   }
                                   title={
                                     grpProtected
-                                      ? en
-                                        ? "Protected Windows system process"
-                                        : "Proses sistem Windows dilindungi"
+                                      ? protectedTooltip
                                       : isMulti
                                       ? en
                                         ? `Close all ${matchingSiblingCount(grp.name)} processes of ${grp.name}`
@@ -878,9 +936,7 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
                                 onClick={() => setConfirmPid(proc)}
                                 title={
                                   isProtectedProc(proc.name, proc.pid)
-                                    ? en
-                                      ? "Protected Windows system process"
-                                      : "Proses sistem Windows dilindungi"
+                                    ? protectedTooltip
                                     : en
                                     ? "Terminate this PID only"
                                     : "Hentikan PID ini saja"
@@ -946,9 +1002,7 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
                           onClick={() => setConfirmPid(proc)}
                           title={
                             isProtectedProc(proc.name, proc.pid)
-                              ? en
-                                ? "Protected Windows system process"
-                                : "Proses sistem Windows dilindungi"
+                              ? protectedTooltip
                               : en
                               ? "Terminate process"
                               : "Hentikan proses"

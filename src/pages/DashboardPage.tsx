@@ -44,6 +44,7 @@ import type {
 } from "../types";
 import { formatBytes, formatSpeed, formatUptime } from "../utils/format";
 import { ACCENT_HEX_MAP, t } from "../utils/i18n";
+import { IS_LINUX, PLATFORM_LABEL } from "../utils/platform";
 import { Sparkline } from "../components/Sparkline";
 
 interface DashboardPageProps {
@@ -79,6 +80,38 @@ interface SecondaryCacheData {
 
 let dashboardSecondaryCache: SecondaryCacheData | null = null;
 const SECONDARY_CACHE_TTL_MS = 120_000;
+
+const LINUX_PSEUDO_MOUNT_PREFIXES = [
+  "/var/lib/containers",
+  "/var/lib/docker",
+  "/snap/",
+  "/run/",
+  "/proc",
+  "/sys",
+  "/dev",
+];
+
+const LINUX_PSEUDO_FS = new Set([
+  "overlay",
+  "tmpfs",
+  "devtmpfs",
+  "squashfs",
+  "proc",
+  "sysfs",
+  "cgroup",
+  "cgroup2",
+  "ramfs",
+  "autofs",
+  "tracefs",
+  "debugfs",
+  "securityfs",
+  "pstore",
+  "efivarfs",
+  "hugetlbfs",
+  "mqueue",
+  "configfs",
+  "fusectl",
+]);
 
 export const DashboardPage: React.FC<DashboardPageProps> = ({
   snapshot,
@@ -238,6 +271,26 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     return list.slice(0, 6);
   }, [snapshot?.topProcesses, topMetric]);
 
+  const visibleDisks = useMemo(() => {
+    const list = snapshot?.disks ?? [];
+    if (!IS_LINUX) return list;
+    return list.filter((d) => {
+      if (d.totalSpace <= 0) return false;
+      const mp = d.mountPoint || "";
+      if (
+        mp !== "/" &&
+        (mp === "/snap" ||
+          mp === "/run" ||
+          LINUX_PSEUDO_MOUNT_PREFIXES.some((prefix) => mp.startsWith(prefix)))
+      ) {
+        return false;
+      }
+      const fs = (d.fileSystem || "").toLowerCase();
+      if (mp !== "/" && LINUX_PSEUDO_FS.has(fs)) return false;
+      return true;
+    });
+  }, [snapshot?.disks]);
+
   if (!snapshot) {
     return (
       <div className="h-full flex items-center justify-center text-slate-400 text-sm">
@@ -248,7 +301,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
   const activePrivacy = privacyLogs.filter((p) => p.isActiveNow);
   const maxTopMem = Math.max(...sortedTopApps.map((p) => p.memoryBytes), 1);
-  const cDrive = snapshot.disks.find((d) => d.mountPoint.toUpperCase().startsWith("C:"));
+  const primaryDisk = IS_LINUX
+    ? visibleDisks.find((d) => d.mountPoint === "/")
+    : snapshot.disks.find((d) => d.mountPoint.toUpperCase().startsWith("C:"));
 
   // Always pick the actual highest-RAM app for the High RAM health insight (independent of topMetric tab)
   const topRamApp = [...(snapshot.topProcesses || [])].sort(
@@ -265,12 +320,16 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         : `RAM tinggi (${snapshot.memoryPercent.toFixed(0)}%) — ${topRamApp.name} memakai ${formatBytes(topRamApp.memoryBytes)}`,
     });
   }
-  if (cDrive && cDrive.usedPercent >= 85) {
+  if (primaryDisk && primaryDisk.usedPercent >= 85) {
     insights.push({
       tone: "warn",
-      text: en
-        ? `Drive C: ${cDrive.usedPercent.toFixed(0)}% full (${formatBytes(cDrive.availableSpace)} free)`
-        : `Drive C: terisi ${cDrive.usedPercent.toFixed(0)}% (kosong ${formatBytes(cDrive.availableSpace)})`,
+      text: IS_LINUX
+        ? en
+          ? `Root (/) ${primaryDisk.usedPercent.toFixed(0)}% full (${formatBytes(primaryDisk.availableSpace)} free)`
+          : `Partisi / terisi ${primaryDisk.usedPercent.toFixed(0)}% (kosong ${formatBytes(primaryDisk.availableSpace)})`
+        : en
+        ? `Drive C: ${primaryDisk.usedPercent.toFixed(0)}% full (${formatBytes(primaryDisk.availableSpace)} free)`
+        : `Drive C: terisi ${primaryDisk.usedPercent.toFixed(0)}% (kosong ${formatBytes(primaryDisk.availableSpace)})`,
     });
   }
   if (activePrivacy.length > 0) {
@@ -299,7 +358,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             {t(language, "overviewTitle")}
           </h2>
           <p className="text-xs text-slate-400 mt-0.5">
-            {snapshot.osVersion} &middot; Kernel {snapshot.kernelVersion} &middot;{" "}
+            {snapshot.osVersion || PLATFORM_LABEL} &middot; Kernel {snapshot.kernelVersion || "-"} &middot;{" "}
             <span className="font-mono">{snapshot.hostname}</span>
           </p>
         </div>
@@ -396,7 +455,11 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           <button
             onClick={onTrimRam}
             title={
-              en
+              IS_LINUX
+                ? en
+                  ? "Safely trim idle RAM via memory allocator (malloc_trim)"
+                  : "Bebaskan memori RAM mengendap secara aman lewat allocator memori (malloc_trim)"
+                : en
                 ? "Safely trim idle RAM working sets via Win32 API"
                 : "Bebaskan memori RAM mengendap secara aman lewat Win32 API"
             }
@@ -694,12 +757,12 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 {t(language, "storageHealth")}
               </div>
               <span className="text-[11px] text-slate-500">
-                {snapshot.disks.length} {en ? "partitions" : "partisi"}
+                {visibleDisks.length} {en ? "partitions" : "partisi"}
               </span>
             </div>
 
             <div className="space-y-2">
-              {snapshot.disks.map((d, idx) => {
+              {visibleDisks.map((d, idx) => {
                 const barColor =
                   d.usedPercent > 90
                     ? "bg-rose-500"
@@ -711,16 +774,22 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                     key={`${d.mountPoint}-${idx}`}
                     className="rounded-lg bg-slate-950 border border-slate-800 p-2.5"
                   >
-                    <div className="flex items-center justify-between text-xs mb-1.5">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <span className="px-1.5 py-0.5 rounded bg-slate-800 font-mono text-[11px] font-bold text-slate-100">
+                    <div className="flex items-center justify-between gap-2 text-xs mb-1.5">
+                      <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                        <span
+                          title={d.mountPoint}
+                          className="px-1.5 py-0.5 rounded bg-slate-800 font-mono text-[11px] font-bold text-slate-100 truncate max-w-[55%] shrink-0"
+                        >
                           {d.mountPoint}
                         </span>
-                        <span className="text-slate-300 truncate">
+                        <span
+                          title={d.name || "Local Disk"}
+                          className="text-slate-300 truncate min-w-0"
+                        >
                           {d.name || "Local Disk"}
                         </span>
                       </div>
-                      <span className="font-mono font-semibold text-slate-200 tabular-nums">
+                      <span className="font-mono font-semibold text-slate-200 tabular-nums shrink-0">
                         {d.usedPercent.toFixed(1)}%
                       </span>
                     </div>
@@ -833,6 +902,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
             <div className="space-y-1.5">
               {securityAudit ? (
+                securityAudit.checks.length > 0 ? (
                 securityAudit.checks.slice(0, 5).map((chk) => (
                   <div
                     key={chk.id}
@@ -864,6 +934,11 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                     </span>
                   </div>
                 ))
+                ) : (
+                  <div className="text-xs text-slate-500 py-4 text-center">
+                    {en ? "No security audit checks available." : "Belum ada hasil audit keamanan."}
+                  </div>
+                )
               ) : (
                 <div className="text-xs text-slate-500 py-4 text-center">
                   {en ? "Running security audit..." : "Menjalankan audit keamanan..."}
