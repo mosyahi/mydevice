@@ -579,6 +579,31 @@ pub fn capture_snapshot(state: &Mutex<MonitorState>) -> Result<SystemSnapshot, S
     let disks: Vec<DiskEntry> = guard
         .disks
         .iter()
+        .filter(|d| {
+            if d.total_space() == 0 {
+                return false;
+            }
+            #[cfg(target_os = "linux")]
+            {
+                let fs = d.file_system().to_string_lossy().to_lowercase();
+                let mp = d.mount_point().to_string_lossy();
+                if fs == "overlay" || fs == "squashfs" || fs == "nsfs" {
+                    return false;
+                }
+                if mp.starts_with("/var/lib/containers")
+                    || mp.starts_with("/var/lib/docker")
+                    || mp.starts_with("/var/lib/kubelet")
+                    || mp.starts_with("/snap/")
+                    || mp.starts_with("/run/")
+                    || mp.starts_with("/proc")
+                    || mp.starts_with("/sys")
+                    || mp.starts_with("/dev")
+                {
+                    return false;
+                }
+            }
+            true
+        })
         .map(|d| {
             let total = d.total_space();
             let avail = d.available_space();

@@ -1329,8 +1329,15 @@ mod imp {
     }
 
     pub fn trim_working_sets(_pids: &[u32]) -> usize {
-        // Linux does not allow trimming another process' working set. Release free
-        // allocator pages of this process instead (safe, no privileges needed).
+        // Linux does not allow trimming another process' working set. When running
+        // as root, release clean page cache system-wide (what "Trim RAM" means on
+        // Linux); otherwise release this process' free allocator pages.
+        if unsafe { libc::geteuid() } == 0 {
+            let _ = Command::new("sync").status();
+            if fs::write("/proc/sys/vm/drop_caches", "1\n").is_ok() {
+                return 1;
+            }
+        }
         let trimmed = unsafe { libc::malloc_trim(0) };
         if trimmed != 0 {
             1

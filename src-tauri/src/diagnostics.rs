@@ -487,8 +487,8 @@ mod tests {
             swap_used: 0,
             disks: vec![DiskEntry {
                 name: "Local Disk".into(),
-                mount_point: "C:\\".into(),
-                file_system: "NTFS".into(),
+                mount_point: if cfg!(windows) { "C:\\".into() } else { "/".into() },
+                file_system: if cfg!(windows) { "NTFS".into() } else { "ext4".into() },
                 kind: "SSD".into(),
                 total_space: 500 * 1_073_741_824,
                 available_space: c_free_gb * 1_073_741_824,
