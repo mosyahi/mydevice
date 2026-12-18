@@ -1,4 +1,5 @@
 import type { AccentTheme, AppLanguage } from "../types";
+import { IS_LINUX } from "./platform";
 
 export const ACCENT_HEX_MAP: Record<AccentTheme, string> = {
   cyan: "#3b82f6",
@@ -20,7 +21,7 @@ const STRINGS = {
     focusOn: "Focus Aktif",
     widget: "Widget",
     toTray: "Ke Tray",
-    runAdmin: "Jalankan sebagai Admin",
+    runAdmin: IS_LINUX ? "Jalankan Admin (polkit)" : "Jalankan sebagai Admin",
     overviewTitle: "System Overview",
     quickActions: "Aksi Cepat",
     topApps: "Top Aplikasi Aktif",
@@ -42,7 +43,7 @@ const STRINGS = {
     focusOn: "Focus Active",
     widget: "Widget",
     toTray: "To Tray",
-    runAdmin: "Run as Administrator",
+    runAdmin: IS_LINUX ? "Run as Admin (polkit)" : "Run as Administrator",
     overviewTitle: "System Overview",
     quickActions: "Quick Actions",
     topApps: "Top Active Applications",
