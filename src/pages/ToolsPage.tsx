@@ -37,6 +37,7 @@ import type {
   PrivacyTweakItem,
   WakeLockReport,
 } from "../types";
+import { IS_LINUX } from "../utils/platform";
 
 interface ToolsPageProps {
   language?: AppLanguage;
@@ -102,7 +103,7 @@ export const ToolsPage: React.FC<ToolsPageProps> = ({
         api.getDiskHealth().catch(() => []),
         api.getPowerPlans().catch(() => []),
         api.getAutostart().catch(() => false),
-        api.getPrivacyTweaks().catch(() => []),
+        IS_LINUX ? Promise.resolve([]) : api.getPrivacyTweaks().catch(() => []),
       ]);
       if (h) setHw(h);
       if (b) setBattery(b);
@@ -125,7 +126,7 @@ export const ToolsPage: React.FC<ToolsPageProps> = ({
     prevLangRef.current = language;
     api
       .setAppLanguage(language)
-      .then(() => api.getPrivacyTweaks())
+      .then(() => (IS_LINUX ? [] : api.getPrivacyTweaks()))
       .then(setPrivacyTweaks)
       .catch(() => {});
   }, [language]);
@@ -255,26 +256,131 @@ export const ToolsPage: React.FC<ToolsPageProps> = ({
       const existing = new Set(boosterConfig.rules.map((r) => r.exeName.toLowerCase()));
       const seen = new Set<string>();
       const picked: string[] = [];
-      for (const p of procs) {
-        const name = p.name.trim();
-        const lower = name.toLowerCase();
-        if (!lower.endsWith(".exe") || skip.has(lower) || existing.has(lower) || seen.has(lower)) {
-          continue;
+
+      if (IS_LINUX) {
+        const linuxSkipNames = new Set([
+          "systemd",
+          "init",
+          "dbus-daemon",
+          "dbus-broker",
+          "dbus-broker-launch",
+          "udevd",
+          "systemd-udevd",
+          "systemd-journald",
+          "systemd-logind",
+          "systemd-resolved",
+          "systemd-timesyncd",
+          "networkmanager",
+          "wpa_supplicant",
+          "polkitd",
+          "pipewire",
+          "pipewire-pulse",
+          "wireplumber",
+          "pulseaudio",
+          "gdm",
+          "gdm3",
+          "sddm",
+          "lightdm",
+          "xorg",
+          "xwayland",
+          "gnome-shell",
+          "kwin_wayland",
+          "kwin_x11",
+          "plasmashell",
+          "mutter",
+          "cinnamon",
+          "xfwm4",
+          "mydevice",
+          "webkitwebprocess",
+          "webkitnetworkprocess",
+          "webkitgpuprocess",
+          "at-spi-bus-launcher",
+          "at-spi2-registryd",
+          "cron",
+          "rsyslogd",
+          "cupsd",
+          "bluetoothd",
+          "avahi-daemon",
+          "upowerd",
+          "udisksd",
+          "rtkit-daemon",
+          "accounts-daemon",
+          "colord",
+          "thermald",
+          "power-profiles-daemon",
+          "snapd",
+          "containerd",
+          "dockerd",
+          "sshd",
+          "bash",
+          "sh",
+          "zsh",
+          "fish",
+          "dash",
+        ]);
+        const linuxSkipPrefixes = [
+          "/usr/bin/",
+          "/usr/sbin/",
+          "/usr/lib/",
+          "/usr/libexec/",
+          "/snap/",
+          "/usr/share/",
+        ];
+        for (const p of procs) {
+          const name = p.name.trim();
+          const lower = name.toLowerCase();
+          if (
+            !name ||
+            name.startsWith("[") ||
+            lower.startsWith("kworker") ||
+            lower.startsWith("ksoftirqd") ||
+            lower.startsWith("kswapd") ||
+            lower.startsWith("migration") ||
+            lower.startsWith("rcu_") ||
+            lower.startsWith("systemd-") ||
+            lower.startsWith("webkit") ||
+            lower.startsWith("gvfsd") ||
+            lower.startsWith("xdg-") ||
+            linuxSkipNames.has(lower) ||
+            existing.has(lower) ||
+            seen.has(lower)
+          ) {
+            continue;
+          }
+          const exeLower = p.exePath.toLowerCase();
+          if (!exeLower || linuxSkipPrefixes.some((prefix) => exeLower.startsWith(prefix))) {
+            continue;
+          }
+          seen.add(lower);
+          picked.push(name);
+          if (picked.length >= 16) break;
         }
-        // Only show user-space apps (skip core C:\Windows\System32 utilities)
-        const exeLower = p.exePath.toLowerCase();
-        if (exeLower.includes("\\windows\\system32\\") || exeLower.includes("\\windows\\syswow64\\")) {
-          continue;
+      } else {
+        for (const p of procs) {
+          const name = p.name.trim();
+          const lower = name.toLowerCase();
+          if (!lower.endsWith(".exe") || skip.has(lower) || existing.has(lower) || seen.has(lower)) {
+            continue;
+          }
+          // Only show user-space apps (skip core C:\Windows\System32 utilities)
+          const exeLower = p.exePath.toLowerCase();
+          if (exeLower.includes("\\windows\\system32\\") || exeLower.includes("\\windows\\syswow64\\")) {
+            continue;
+          }
+          seen.add(lower);
+          picked.push(name);
+          if (picked.length >= 16) break;
         }
-        seen.add(lower);
-        picked.push(name);
-        if (picked.length >= 16) break;
       }
       setRunningAppChoices(picked);
       if (picked.length === 0) {
         onToast(
           "info",
-          en
+          IS_LINUX
+            ? en
+              ? "No additional user apps detected right now. You can type a process name or pick an executable manually."
+              : "Tidak ada aplikasi tambahan yang sedang berjalan. Kamu bisa ketik nama proses atau pilih aplikasi secara manual."
+            : en
             ? "No additional user apps detected right now. You can pick any .exe manually."
             : "Tidak ada aplikasi tambahan yang sedang berjalan. Kamu bisa pilih file .exe manual."
         );
@@ -296,11 +402,11 @@ export const ToolsPage: React.FC<ToolsPageProps> = ({
     const parts = cleaned.split(/[\\/]/);
     let exeName = parts[parts.length - 1].trim();
     if (!exeName) return;
-    if (!exeName.toLowerCase().endsWith(".exe")) {
+    if (!IS_LINUX && !exeName.toLowerCase().endsWith(".exe")) {
       exeName = `${exeName}.exe`;
     }
     const label =
-      newRuleLabel.trim() || exeName.replace(/\.exe$/i, "");
+      newRuleLabel.trim() || (IS_LINUX ? exeName : exeName.replace(/\.exe$/i, ""));
     const exists = boosterConfig.rules.some(
       (r) => r.exeName.toLowerCase() === exeName.toLowerCase()
     );
@@ -336,7 +442,11 @@ export const ToolsPage: React.FC<ToolsPageProps> = ({
     {
       id: "flush_dns",
       title: "Flush DNS Cache",
-      desc: en
+      desc: IS_LINUX
+        ? en
+          ? "Refresh the DNS resolver cache to fix slow or broken connections."
+          : "Segarkan cache DNS resolver untuk atasi koneksi lambat/error."
+        : en
         ? "Refresh Windows DNS resolver cache to fix slow or broken connections."
         : "Segarkan cache DNS Windows untuk atasi koneksi lambat/error.",
       icon: Globe,
@@ -344,39 +454,55 @@ export const ToolsPage: React.FC<ToolsPageProps> = ({
     {
       id: "battery_report",
       title: "Battery Report HTML",
-      desc: en
+      desc: IS_LINUX
+        ? en
+          ? "Generate and open a detailed HTML battery health report."
+          : "Buat dan buka laporan HTML detail kesehatan baterai."
+        : en
         ? "Run powercfg /batteryreport and open the detailed battery report."
         : "Jalankan powercfg /batteryreport dan buka laporan detail baterai.",
       icon: FileBarChart,
     },
-    {
-      id: "defender_quick_scan",
-      title: "Defender Quick Scan",
-      desc: en
-        ? "Start a Windows Defender Quick Scan in the background."
-        : "Mulai pemindaian cepat Windows Defender di latar belakang.",
-      icon: Shield,
-    },
-    {
-      id: "open_windows_security",
-      title: "Windows Security",
-      desc: en
-        ? "Open the built-in Windows Security dashboard directly."
-        : "Akses langsung panel keamanan bawaan Windows.",
-      icon: ShieldAlert,
-    },
+    ...(IS_LINUX
+      ? []
+      : [
+          {
+            id: "defender_quick_scan",
+            title: "Defender Quick Scan",
+            desc: en
+              ? "Start a Windows Defender Quick Scan in the background."
+              : "Mulai pemindaian cepat Windows Defender di latar belakang.",
+            icon: Shield,
+          },
+          {
+            id: "open_windows_security",
+            title: "Windows Security",
+            desc: en
+              ? "Open the built-in Windows Security dashboard directly."
+              : "Akses langsung panel keamanan bawaan Windows.",
+            icon: ShieldAlert,
+          },
+        ]),
     {
       id: "open_windows_update",
-      title: "Windows Update",
-      desc: en
+      title: IS_LINUX ? (en ? "System Update" : "Pembaruan Sistem") : "Windows Update",
+      desc: IS_LINUX
+        ? en
+          ? "Open your system update manager for the latest security patches & packages."
+          : "Buka pengelola pembaruan sistem untuk patch keamanan & paket terbaru."
+        : en
         ? "Check for the latest Windows security patches & drivers."
         : "Cek pembaruan keamanan & driver Windows terbaru.",
       icon: Download,
     },
     {
       id: "open_resource_monitor",
-      title: "Resource Monitor",
-      desc: en
+      title: IS_LINUX ? (en ? "System Monitor" : "Monitor Sistem") : "Resource Monitor",
+      desc: IS_LINUX
+        ? en
+          ? "Open your desktop System Monitor for advanced CPU, I/O & network usage."
+          : "Buka Monitor Sistem desktop untuk detail CPU, I/O & jaringan."
+        : en
         ? "Open Windows advanced I/O & network monitor (perfmon)."
         : "Buka monitor I/O & jaringan lanjutan Windows (perfmon).",
       icon: Activity,
@@ -391,7 +517,11 @@ export const ToolsPage: React.FC<ToolsPageProps> = ({
             System Tools, SSD Health &amp; Power
           </h2>
           <p className="text-xs text-slate-400 mt-0.5">
-            {en
+            {IS_LINUX
+              ? en
+                ? "1-Click Power Profiles, SSD S.M.A.R.T., Linux Auto-Start, HTML Health Report & Hardware Specs"
+                : "Profil Daya 1-klik, SSD S.M.A.R.T., Auto-Start Linux, Export Laporan HTML & Spek Hardware"
+              : en
               ? "1-Click Power Plans, SSD S.M.A.R.T., Windows Auto-Start, HTML Health Report & Hardware Specs"
               : "Power Plan 1-klik, SSD S.M.A.R.T., Auto-Start Windows, Export Laporan HTML & Spek Hardware"}
           </p>
@@ -425,7 +555,13 @@ export const ToolsPage: React.FC<ToolsPageProps> = ({
         <div className="lg:col-span-2 rounded-2xl bg-slate-900/75 border border-slate-800/80 p-4 space-y-3">
           <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
             <Zap className="w-4 h-4 text-amber-400" />
-            {en ? "1-Click Power Plan Switcher" : "1-Klik Power Plan Switcher"}
+            {IS_LINUX
+              ? en
+                ? "1-Click Power Profile Switcher"
+                : "1-Klik Profil Daya"
+              : en
+              ? "1-Click Power Plan Switcher"
+              : "1-Klik Power Plan Switcher"}
           </div>
           <div className="flex flex-wrap gap-2">
             {powerPlans.map((plan) => (
@@ -446,9 +582,17 @@ export const ToolsPage: React.FC<ToolsPageProps> = ({
             {powerPlans.length === 0 && (
               <span className="text-xs text-slate-500">
                 {loading
-                  ? en
+                  ? IS_LINUX
+                    ? en
+                      ? "Loading power profiles..."
+                      : "Memuat daftar profil daya..."
+                    : en
                     ? "Loading power plans..."
                     : "Memuat daftar power plan..."
+                  : IS_LINUX
+                  ? en
+                    ? "No Linux power profiles detected."
+                    : "Tidak ada profil daya Linux yang terdeteksi."
                   : en
                   ? "No Windows power plans detected."
                   : "Tidak ada daftar power plan yang terbaca."}
@@ -458,22 +602,37 @@ export const ToolsPage: React.FC<ToolsPageProps> = ({
         </div>
 
         <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-4 flex flex-col justify-between gap-3">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-xs font-semibold text-slate-100">
-              <Power className="w-4 h-4 text-emerald-400" />
-              {en ? "Auto-Start with Windows" : "Auto-Start dengan Windows"}
+          <div className="space-y-1">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-semibold text-slate-100">
+                <Power className="w-4 h-4 text-emerald-400" />
+                {IS_LINUX
+                  ? en
+                    ? "Auto-Start with Linux"
+                    : "Auto-Start saat login"
+                  : en
+                  ? "Auto-Start with Windows"
+                  : "Auto-Start dengan Windows"}
+              </div>
+              <button
+                disabled={busyAction !== null}
+                onClick={handleToggleAutostart}
+                className={`px-3 py-1 rounded-full text-[11px] font-bold transition disabled:opacity-50 cursor-pointer ${
+                  autostart
+                    ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
+                    : "bg-slate-800 text-slate-400 border border-slate-700"
+                }`}
+              >
+                {autostart ? (en ? "ON" : "AKTIF") : en ? "OFF" : "NONAKTIF"}
+              </button>
             </div>
-            <button
-              disabled={busyAction !== null}
-              onClick={handleToggleAutostart}
-              className={`px-3 py-1 rounded-full text-[11px] font-bold transition disabled:opacity-50 cursor-pointer ${
-                autostart
-                  ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
-                  : "bg-slate-800 text-slate-400 border border-slate-700"
-              }`}
-            >
-              {autostart ? (en ? "ON" : "AKTIF") : en ? "OFF" : "NONAKTIF"}
-            </button>
+            {IS_LINUX && (
+              <p className="text-[11px] text-slate-400">
+                {en
+                  ? "Managed via XDG autostart (~/.config/autostart)."
+                  : "Dikelola via XDG autostart (~/.config/autostart)."}
+              </p>
+            )}
           </div>
           <button
             onClick={() => api.toggleWidget().catch((e) => onToast("error", String(e)))}
@@ -532,7 +691,16 @@ export const ToolsPage: React.FC<ToolsPageProps> = ({
         <div className="flex flex-wrap gap-3 text-xs">
           {(
             [
-              ["autoHighPerformance", en ? "High Performance Plan" : "Power High Performance"],
+              [
+                "autoHighPerformance",
+                IS_LINUX
+                  ? en
+                    ? "High Performance Profile"
+                    : "Profil High Performance"
+                  : en
+                  ? "High Performance Plan"
+                  : "Power High Performance",
+              ],
               ["autoTrimRam", en ? "Safe RAM Trim" : "Trim RAM Aman"],
               ["autoShowHud", en ? "Show Mini HUD" : "Tampilkan Mini HUD"],
               ["muteAlerts", en ? "Mute Non-Critical Alerts" : "Redam Alert Non-Kritis"],
@@ -558,7 +726,11 @@ export const ToolsPage: React.FC<ToolsPageProps> = ({
         {/* User Rule Chips (only apps added by user — zero fake hardcoded presets) */}
         {boosterConfig.rules.length === 0 ? (
           <div className="rounded-xl bg-slate-950/70 border border-dashed border-slate-800 p-3.5 text-xs text-slate-400">
-            {en
+            {IS_LINUX
+              ? en
+                ? "No apps added yet. Click 'From Running Apps', type a process name, or click 'Pick process/app...' below to add games or heavy apps."
+                : "Belum ada aplikasi di daftar Auto-Booster. Klik 'Dari App Berjalan', ketik nama proses, atau klik 'Pilih proses/aplikasi...' di bawah untuk menambahkan game atau aplikasi berat."
+              : en
               ? "No apps added yet. Click 'From Running Apps' or 'Pick .exe...' below to add only the games or heavy apps installed on your PC."
               : "Belum ada aplikasi di daftar Auto-Booster. Klik 'Dari App Berjalan' atau 'Pilih .exe...' di bawah untuk menambahkan game atau aplikasi berat milikmu sendiri."}
           </div>
@@ -666,7 +838,15 @@ export const ToolsPage: React.FC<ToolsPageProps> = ({
             type="text"
             value={newRuleLabel}
             onChange={(e) => setNewRuleLabel(e.target.value)}
-            placeholder={en ? "App name (optional, e.g. Elden Ring)" : "Nama app (opsional, misal Elden Ring)"}
+            placeholder={
+              IS_LINUX
+                ? en
+                  ? "App name (optional, e.g. Blender)"
+                  : "Nama app (opsional, misal Blender)"
+                : en
+                ? "App name (optional, e.g. Elden Ring)"
+                : "Nama app (opsional, misal Elden Ring)"
+            }
             className="w-44 px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-500/50"
           />
           <input
@@ -674,20 +854,40 @@ export const ToolsPage: React.FC<ToolsPageProps> = ({
             value={newRuleExe}
             onChange={(e) => setNewRuleExe(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && handleAddBoosterRule()}
-            placeholder={en ? "Process exe (e.g. eldenring.exe)" : "Nama file .exe (misal eldenring.exe)"}
+            placeholder={
+              IS_LINUX
+                ? en
+                  ? "Process name (e.g. blender, steam, obs)"
+                  : "Nama proses (misal blender, steam, obs)"
+                : en
+                ? "Process exe (e.g. eldenring.exe)"
+                : "Nama file .exe (misal eldenring.exe)"
+            }
             className="flex-1 min-w-[200px] px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-xs font-mono text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-500/50"
           />
           <button
             type="button"
             onClick={async () => {
               const picked = await api.pickFile(
-                en ? "Select Game or App (.exe)" : "Pilih Game atau Aplikasi (.exe)"
+                IS_LINUX
+                  ? en
+                    ? "Select Game or Application"
+                    : "Pilih Game atau Aplikasi"
+                  : en
+                  ? "Select Game or App (.exe)"
+                  : "Pilih Game atau Aplikasi (.exe)"
               );
               if (picked) handleAddBoosterRule(picked);
             }}
             className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 cursor-pointer"
           >
-            {en ? "Browse .exe..." : "Pilih .exe..."}
+            {IS_LINUX
+              ? en
+                ? "Pick process/app..."
+                : "Pilih proses/aplikasi..."
+              : en
+              ? "Browse .exe..."
+              : "Pilih .exe..."}
           </button>
           <button
             type="button"
@@ -700,49 +900,51 @@ export const ToolsPage: React.FC<ToolsPageProps> = ({
         </div>
       </div>
 
-      {/* Windows Privacy & Telemetry Tweaker (100% Reversible HKCU) */}
-      <div className="rounded-xl bg-slate-900 border border-slate-800 p-5 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
-            <Lock className="w-4 h-4 text-emerald-400" />
-            Windows Privacy &amp; Telemetry Tweaker
-          </div>
-          <button
-            disabled={busyAction !== null}
-            onClick={handleRestorePrivacy}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-950 hover:bg-slate-800 disabled:opacity-50 border border-slate-800 text-[11px] font-medium text-slate-300 cursor-pointer"
-          >
-            <RotateCcw className="w-3 h-3" />
-            {en ? "Restore Windows Defaults" : "Restore Default Windows"}
-          </button>
-        </div>
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          {privacyTweaks.map((tw) => (
-            <div
-              key={tw.id}
-              className="rounded-lg bg-slate-950 border border-slate-800 p-3.5 flex items-start justify-between gap-3 text-xs"
-            >
-              <div className="min-w-0">
-                <div className="font-semibold text-slate-100">{tw.title}</div>
-                <p className="text-[11px] text-slate-400 mt-0.5 leading-relaxed">
-                  {tw.description}
-                </p>
-              </div>
-              <button
-                disabled={busyAction !== null}
-                onClick={() => handleTogglePrivacyTweak(tw)}
-                className={`px-2.5 py-1 rounded-md text-[10px] font-bold border shrink-0 disabled:opacity-50 cursor-pointer transition ${
-                  tw.isHardened
-                    ? "bg-emerald-500/15 text-emerald-400 border-emerald-500/35"
-                    : "bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700"
-                }`}
-              >
-                {tw.isHardened ? (en ? "Active" : "Aktif") : "Default"}
-              </button>
+      {/* Windows Privacy & Telemetry Tweaker (100% Reversible HKCU — Windows only) */}
+      {!IS_LINUX && (
+        <div className="rounded-xl bg-slate-900 border border-slate-800 p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
+              <Lock className="w-4 h-4 text-emerald-400" />
+              Windows Privacy &amp; Telemetry Tweaker
             </div>
-          ))}
+            <button
+              disabled={busyAction !== null}
+              onClick={handleRestorePrivacy}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-950 hover:bg-slate-800 disabled:opacity-50 border border-slate-800 text-[11px] font-medium text-slate-300 cursor-pointer"
+            >
+              <RotateCcw className="w-3 h-3" />
+              {en ? "Restore Windows Defaults" : "Restore Default Windows"}
+            </button>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {privacyTweaks.map((tw) => (
+              <div
+                key={tw.id}
+                className="rounded-lg bg-slate-950 border border-slate-800 p-3.5 flex items-start justify-between gap-3 text-xs"
+              >
+                <div className="min-w-0">
+                  <div className="font-semibold text-slate-100">{tw.title}</div>
+                  <p className="text-[11px] text-slate-400 mt-0.5 leading-relaxed">
+                    {tw.description}
+                  </p>
+                </div>
+                <button
+                  disabled={busyAction !== null}
+                  onClick={() => handleTogglePrivacyTweak(tw)}
+                  className={`px-2.5 py-1 rounded-md text-[10px] font-bold border shrink-0 disabled:opacity-50 cursor-pointer transition ${
+                    tw.isHardened
+                      ? "bg-emerald-500/15 text-emerald-400 border-emerald-500/35"
+                      : "bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700"
+                  }`}
+                >
+                  {tw.isHardened ? (en ? "Active" : "Aktif") : "Default"}
+                </button>
+              </div>
+            ))}
+          </div>
         </div>
-      </div>
+      )}
 
       {/* SSD / Disk Health (S.M.A.R.T.) */}
       <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-5 space-y-3">
@@ -752,7 +954,11 @@ export const ToolsPage: React.FC<ToolsPageProps> = ({
             {en ? "SSD / HDD Health (S.M.A.R.T.)" : "Kesehatan SSD / HDD (S.M.A.R.T.)"}
           </div>
           <span className="text-[11px] text-slate-500">
-            {en
+            {IS_LINUX
+              ? en
+                ? "Wear & temperature details require root access (smartctl)"
+                : "Detail wear & suhu membutuhkan akses root (smartctl)"
+              : en
               ? "Wear & temperature details work best as Administrator"
               : "Detail wear & suhu optimal dengan hak Admin"}
           </span>
@@ -766,9 +972,13 @@ export const ToolsPage: React.FC<ToolsPageProps> = ({
               <div className="flex items-center justify-between gap-2">
                 <div className="font-bold text-slate-100 truncate">{d.friendlyName}</div>
                 <span
-                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
                     d.healthStatus.toLowerCase() === "healthy"
                       ? "bg-emerald-500/15 text-emerald-400"
+                      : d.healthStatus.toLowerCase() === "critical"
+                      ? "bg-rose-500/15 text-rose-400"
+                      : d.healthStatus.toLowerCase().startsWith("unknown")
+                      ? "bg-slate-800 text-slate-300"
                       : "bg-amber-500/15 text-amber-300"
                   }`}
                 >
@@ -804,7 +1014,11 @@ export const ToolsPage: React.FC<ToolsPageProps> = ({
           ))}
           {diskHealth.length === 0 && (
             <div className="col-span-full text-xs text-slate-500">
-              {en
+              {IS_LINUX
+                ? en
+                  ? "Physical S.M.A.R.T. data unavailable or requires admin privileges (polkit / smartctl)."
+                  : "Data fisik S.M.A.R.T. tidak tersedia atau membutuhkan hak admin (polkit / smartctl)."
+                : en
                 ? "Physical S.M.A.R.T. data unavailable or requires Administrator privileges."
                 : "Data fisik S.M.A.R.T. tidak tersedia atau memerlukan hak Administrator."}
             </div>
@@ -846,7 +1060,13 @@ export const ToolsPage: React.FC<ToolsPageProps> = ({
         <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-5 space-y-4">
           <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
             <BatteryCharging className="w-4.5 h-4.5 text-emerald-400" />
-            {en ? "Battery Health & Power Plan" : "Kesehatan Baterai & Power Plan"}
+            {IS_LINUX
+              ? en
+                ? "Battery Health & Power Profile"
+                : "Kesehatan Baterai & Profil Daya"
+              : en
+              ? "Battery Health & Power Plan"
+              : "Kesehatan Baterai & Power Plan"}
           </div>
           {battery ? (
             <div className="space-y-3 text-xs">
@@ -924,7 +1144,13 @@ export const ToolsPage: React.FC<ToolsPageProps> = ({
               <div className="divide-y divide-slate-800/70 rounded-xl bg-slate-950/50 border border-slate-800/70 px-3.5">
                 <div className="py-2.5 flex justify-between">
                   <span className="text-slate-400">
-                    {en ? "Active Power Plan" : "Power Plan Aktif"}
+                    {IS_LINUX
+                      ? en
+                        ? "Active Power Profile"
+                        : "Profil Daya Aktif"
+                      : en
+                      ? "Active Power Plan"
+                      : "Power Plan Aktif"}
                   </span>
                   <span className="text-slate-100 font-medium">{battery.powerPlan}</span>
                 </div>
@@ -1004,7 +1230,11 @@ export const ToolsPage: React.FC<ToolsPageProps> = ({
                   </button>
                 </div>
                 <p className="text-[11px] text-slate-400">
-                  {en
+                  {IS_LINUX
+                    ? en
+                      ? "Finds apps or services keeping your screen awake or preventing Sleep mode (systemd-inhibit sleep inhibitors)."
+                      : "Mendeteksi aplikasi atau layanan yang menahan layar tetap menyala atau mencegah Sleep (systemd-inhibit)."
+                    : en
                     ? "Finds apps or drivers keeping your screen awake or preventing Sleep mode (powercfg /requests)."
                     : "Mendeteksi aplikasi atau driver yang bikin layar nyala terus atau laptop gagal tidur (powercfg /requests)."}
                 </p>
