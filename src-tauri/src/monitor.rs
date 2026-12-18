@@ -338,7 +338,7 @@ fn fetch_nvidia_gpu_metric(has_nvidia_cache: &mut Option<bool>) -> Option<GpuMet
         return None;
     }
 
-    let mut cmd = Command::new("nvidia-smi");
+    let mut cmd = crate::system_command("nvidia-smi");
     cmd.args([
         "--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu",
         "--format=csv,noheader,nounits",

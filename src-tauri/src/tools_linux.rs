@@ -16,7 +16,7 @@ use std::io::Read;
 use std::net::Ipv4Addr;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Output, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -60,7 +60,7 @@ fn run_command_with_timeout(
     args: &[&str],
     timeout: Duration,
 ) -> Result<Output, String> {
-    let mut child = Command::new(program)
+    let mut child = crate::system_command(program)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -121,7 +121,7 @@ fn run_command_with_timeout(
 }
 
 fn spawn_detached(program: &Path, args: &[&str]) -> Result<(), String> {
-    Command::new(program)
+    crate::system_command(program)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -1225,7 +1225,7 @@ pub fn set_power_plan(guid: &str) -> Result<String, String> {
         let governor = select_cpufreq_governor_for_profile(profile, &avail);
         let cpupower_str = cpupower.to_string_lossy().to_string();
 
-        let out = Command::new(&pkexec)
+        let out = crate::system_command(&pkexec)
             .args([cpupower_str.as_str(), "frequency-set", "-g", governor])
             .stdin(Stdio::null())
             .output()
@@ -2622,7 +2622,7 @@ fn action_flush_dns() -> Result<ActionResponse, String> {
         if is_perm_err {
             if let Some(pkexec) = find_binary("pkexec") {
                 let resolvectl_str = resolvectl.to_string_lossy().to_string();
-                if let Ok(elev_out) = Command::new(&pkexec)
+                if let Ok(elev_out) = crate::system_command(&pkexec)
                     .args([resolvectl_str.as_str(), "flush-caches"])
                     .stdin(Stdio::null())
                     .output()

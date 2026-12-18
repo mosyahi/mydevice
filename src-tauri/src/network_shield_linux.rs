@@ -15,7 +15,7 @@ use std::io::Read;
 use std::net::{IpAddr, Ipv6Addr, UdpSocket};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 const HOSTS_PATH: &str = "/etc/hosts";
@@ -111,7 +111,7 @@ fn run_cmd_with_timeout(
     envs: &[(&str, &str)],
     timeout: Duration,
 ) -> Result<(Option<i32>, String, String), String> {
-    let mut cmd = Command::new(program);
+    let mut cmd = crate::system_command(program);
     cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

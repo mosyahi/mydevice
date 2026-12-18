@@ -7,7 +7,9 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
+#[cfg(test)]
+use std::process::Command;
 use std::time::{Duration, Instant};
 use walkdir::WalkDir;
 
@@ -232,7 +234,7 @@ fn probe_lsof_pids(target: &Path) -> Vec<u32> {
         "lsof"
     };
 
-    let Ok(mut child) = Command::new(lsof_bin)
+    let Ok(mut child) = crate::system_command(lsof_bin)
         .args(["-nP", "-t", "--"])
         .arg(target)
         .env("LC_ALL", "C")

@@ -1020,7 +1020,7 @@ mod imp {
     use crate::models::BatteryQuickInfo;
     use std::fs;
     use std::path::{Path, PathBuf};
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     use std::time::Instant;
 
     #[derive(Debug, Clone, Default)]
@@ -1273,7 +1273,7 @@ mod imp {
     }
 
     pub fn get_gpu_adapter_static() -> Option<(String, Option<u64>)> {
-        let out = Command::new("lspci").arg("-mm").arg("-nn").output().ok()?;
+        let out = crate::system_command("lspci").arg("-mm").arg("-nn").output().ok()?;
         if !out.status.success() {
             return None;
         }
@@ -1310,7 +1310,7 @@ mod imp {
         gpus.sort_by_key(|g| g.0);
         let name = gpus.into_iter().next()?.1;
         let total_mb = if name.starts_with("NVIDIA") {
-            Command::new("nvidia-smi")
+            crate::system_command("nvidia-smi")
                 .args(["--query-gpu=memory.total", "--format=csv,noheader,nounits"])
                 .output()
                 .ok()
@@ -1333,7 +1333,7 @@ mod imp {
         // as root, release clean page cache system-wide (what "Trim RAM" means on
         // Linux); otherwise release this process' free allocator pages.
         if unsafe { libc::geteuid() } == 0 {
-            let _ = Command::new("sync").status();
+            let _ = crate::system_command("sync").status();
             if fs::write("/proc/sys/vm/drop_caches", "1\n").is_ok() {
                 return 1;
             }
@@ -1429,7 +1429,7 @@ mod imp {
     }
 
     pub fn shell_execute_open(target: &str) -> Result<(), String> {
-        Command::new("xdg-open")
+        crate::system_command("xdg-open")
             .arg(target)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -1447,7 +1447,7 @@ mod imp {
     }
 
     pub fn shell_execute_open_with_args(target: &str, args: Option<&str>) -> Result<(), String> {
-        Command::new(target)
+        crate::system_command(target)
             .args(split_args(args))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -1458,7 +1458,7 @@ mod imp {
     }
 
     pub fn shell_execute_runas_with_args(exe_path: &str, args: Option<&str>) -> Result<(), String> {
-        Command::new("pkexec")
+        crate::system_command("pkexec")
             .arg(exe_path)
             .args(split_args(args))
             .spawn()

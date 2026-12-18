@@ -14,7 +14,7 @@ use std::fs::{self, File};
 use std::io::Read;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant, SystemTime};
 use walkdir::WalkDir;
 
@@ -1731,7 +1731,7 @@ fn run_cmd_with_timeout(
     envs: &[(&str, &str)],
     timeout: Duration,
 ) -> Result<(Option<i32>, String, String), String> {
-    let mut cmd = Command::new(program);
+    let mut cmd = crate::system_command(program);
     cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -2066,7 +2066,7 @@ pub(crate) fn is_valid_snap_name(name: &str) -> bool {
 }
 
 fn spawn_detached(program: &str, args: &[&str], envs: &[(&str, &str)]) -> Result<(), String> {
-    let mut cmd = Command::new(program);
+    let mut cmd = crate::system_command(program);
     cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())

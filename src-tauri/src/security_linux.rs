@@ -20,7 +20,7 @@ use std::io::{ErrorKind, Read};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 use sysinfo::{ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, UpdateKind};
@@ -68,7 +68,7 @@ fn is_executable_file(path: &Path) -> bool {
 /// Forces C message/time locale while keeping UTF-8 CTYPE intact for reliable parsing.
 fn run_cmd_timeout(program: &str, args: &[&str], timeout: Duration) -> Option<CmdOutput> {
     let resolved = find_command(program)?;
-    let mut cmd = Command::new(resolved);
+    let mut cmd = crate::system_command(resolved);
     cmd.args(args)
         .env("LANGUAGE", "C")
         .env("LC_MESSAGES", "C")

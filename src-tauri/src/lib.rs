@@ -31,6 +31,41 @@ mod tools;
 mod tray_icon;
 mod win_telemetry;
 
+/// Build a `Command` for system utilities without AppImage environment pollution.
+///
+/// AppImage's AppRun exports `PYTHONHOME`, `PYTHONPATH`, `PERLLIB`, `LD_LIBRARY_PATH`
+/// and GTK lookup paths pointing inside the mounted bundle. System tools spawned with
+/// those inherited (e.g. Python-based `ufw`, `systemctl`, `smartctl`) can fail or
+/// report false results, so child commands run with a clean environment on Linux.
+pub fn system_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    let mut cmd = std::process::Command::new(program);
+    #[cfg(target_os = "linux")]
+    for key in [
+        "LD_LIBRARY_PATH",
+        "PYTHONHOME",
+        "PYTHONPATH",
+        "PERLLIB",
+        "QT_PLUGIN_PATH",
+        "GST_PLUGIN_SYSTEM_PATH",
+        "GST_PLUGIN_SYSTEM_PATH_1_0",
+        "GTK_DATA_PREFIX",
+        "GTK_EXE_PREFIX",
+        "GTK_PATH",
+        "GTK_IM_MODULE_FILE",
+        "GDK_PIXBUF_MODULE_FILE",
+        "GIO_MODULE_DIR",
+        "GI_TYPELIB_PATH",
+        "GSETTINGS_SCHEMA_DIR",
+        "XDG_DATA_DIRS",
+        "APPDIR",
+        "APPIMAGE",
+        "ARGV0",
+    ] {
+        cmd.env_remove(key);
+    }
+    cmd
+}
+
 use models::{
     ActionResponse, AppBandwidthEntry, BatteryHealthReport, CleanResult, CleanerCategory,
     DevJunkScanResult, DiagnosticReport, DiskHealthInfo, DnsStatusReport, DuplicateScanResult,

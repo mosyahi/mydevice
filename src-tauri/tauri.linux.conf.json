@@ -4,11 +4,6 @@
     "targets": ["deb", "appimage"],
     "category": "Utility",
     "shortDescription": "System monitor, cleaner and local security suite",
-    "longDescription": "MyDevice is a lightweight Linux desktop suite for real-time system monitoring, safe storage cleaning, and local security auditing. Built with Rust and Tauri.",
-    "linux": {
-      "deb": {
-        "depends": ["libwebkit2gtk-4.1-0", "libgtk-3-0"]
-      }
-    }
+    "longDescription": "MyDevice is a lightweight Linux desktop suite for real-time system monitoring, safe storage cleaning, and local security auditing. Built with Rust and Tauri."
   }
 }
