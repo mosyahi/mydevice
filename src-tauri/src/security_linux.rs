@@ -381,13 +381,13 @@ fn check_mac_audit(en: bool) -> SecurityCheckItem {
                 format!(
                     "/sys/module/apparmor/parameters/enabled = {}, aa-status --enabled = {}.",
                     aa_sysfs.as_deref().unwrap_or("n/a"),
-                    if aa_cmd_ok { "0 (enabled)" } else { "unavailable" }
+                    if aa_cmd_ok { "exit code 0 (enabled)" } else { "unavailable" }
                 )
             } else {
                 format!(
                     "/sys/module/apparmor/parameters/enabled = {}, aa-status --enabled = {}.",
                     aa_sysfs.as_deref().unwrap_or("n/a"),
-                    if aa_cmd_ok { "0 (aktif)" } else { "tidak tersedia" }
+                    if aa_cmd_ok { "exit code 0 (aktif)" } else { "tidak tersedia" }
                 )
             },
         };
