@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import type { AppLanguage, NavTab } from "../types";
 import { t } from "../utils/i18n";
+import { IS_LINUX } from "../utils/platform";
 
 interface SidebarProps {
   activeTab: NavTab;
@@ -133,7 +134,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </button>
           <button
             onClick={onHideToTray}
-            title="Ctrl+Shift+M"
+            title={
+              IS_LINUX
+                ? language === "en"
+                  ? "Minimize to system tray (Ctrl+Shift+M)"
+                  : "Sembunyikan ke system tray (Ctrl+Shift+M)"
+                : "Ctrl+Shift+M"
+            }
             className="flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-medium bg-slate-950 hover:bg-slate-800 text-slate-200 border border-slate-800 transition cursor-pointer"
           >
             <Minimize2 className="w-3.5 h-3.5 text-slate-400" />
@@ -152,6 +159,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {!isAdmin && (
           <button
             onClick={onRestartAdmin}
+            title={
+              IS_LINUX
+                ? language === "en"
+                  ? "Relaunch as Administrator (pkexec / polkit)"
+                  : "Jalankan ulang sebagai Administrator (pkexec / polkit)"
+                : language === "en"
+                ? "Relaunch as Administrator"
+                : "Jalankan ulang sebagai Administrator"
+            }
             className="w-full flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-medium bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 border border-amber-500/30 transition cursor-pointer"
           >
             <ShieldAlert className="w-3.5 h-3.5" />

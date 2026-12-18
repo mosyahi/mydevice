@@ -16,6 +16,7 @@ import {
 import { api } from "../api";
 import type { AppLanguage, DiagnosticFinding, DiagnosticReport, NavTab } from "../types";
 import { formatBytes } from "../utils/format";
+import { IS_LINUX } from "../utils/platform";
 
 interface DiagnoseModalProps {
   language: AppLanguage;
@@ -124,14 +125,24 @@ export const DiagnoseModal: React.FC<DiagnoseModalProps> = ({
         const saver =
           plans.find((p) => p.guid.toLowerCase() === "a1841308-3541-4fab-bc81-f71556f20b4a") ||
           plans.find((p) => p.name.toLowerCase().includes("saver") || p.name.toLowerCase().includes("hemat")) ||
-          plans.find((p) => p.guid.toLowerCase() === "381b4222-f694-41f0-9685-ff5bb260df2e");
+          plans.find((p) => p.guid.toLowerCase() === "381b4222-f694-41f0-9685-ff5bb260df2e") ||
+          plans.find(
+            (p) =>
+              p.guid.toLowerCase().includes("power-saver") ||
+              p.guid.toLowerCase().includes("powersave") ||
+              p.guid.toLowerCase() === "balanced"
+          );
         if (saver) {
           const msg = await api.setPowerPlan(saver.guid);
           onToast("success", `${msg} (${saver.name})`);
         } else {
           onToast(
             "info",
-            en
+            IS_LINUX
+              ? en
+                ? "Power Saver profile is not available on this device."
+                : "Profil Power Saver tidak tersedia pada perangkat ini."
+              : en
               ? "Power Saver plan is not exposed on this Modern Standby device."
               : "Power Saver tidak tersedia pada laptop Modern Standby ini."
           );
@@ -173,7 +184,11 @@ export const DiagnoseModal: React.FC<DiagnoseModalProps> = ({
                   : 'Diagnosa Instan: "Kenapa Laptop Lemot / Panas?"'}
               </h3>
               <p className="text-[11px] text-slate-400">
-                {en
+                {IS_LINUX
+                  ? en
+                    ? "Correlates CPU, Thermal, RAM, Disk I/O, Root (/) Space & Startup in < 50 ms (100% local)"
+                    : "Korelasi cepat CPU, Suhu, RAM, Disk I/O, Ruang / & Startup (< 50 ms, 100% lokal)"
+                  : en
                   ? "Correlates CPU, Thermal, RAM, Disk I/O, C: Space & Startup in < 50 ms (100% local)"
                   : "Korelasi cepat CPU, Suhu, RAM, Disk I/O, Ruang C: & Startup (< 50 ms, 100% lokal)"}
               </p>

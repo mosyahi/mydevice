@@ -13,8 +13,10 @@ import type {
 import { Titlebar } from "./components/Titlebar";
 import { Sidebar } from "./components/Sidebar";
 import { ToastContainer } from "./components/Toast";
+import { WindowResizeHandles } from "./components/WindowResizeHandles";
 import { DashboardPage } from "./pages/DashboardPage";
 import { formatBytes } from "./utils/format";
+import { IS_LINUX } from "./utils/platform";
 
 // Lazy-load secondary pages & modals to keep startup JS heap & WebView2 memory lean
 const ProcessesPage = lazy(() =>
@@ -375,16 +377,26 @@ export default function App() {
           } else {
             cpuHighStreakRef.current = 0;
           }
-          const cDrive = snap.disks.find((d) =>
-            d.mountPoint.toUpperCase().startsWith("C:")
-          );
-          if (cDrive) {
-            const freeGb = cDrive.availableSpace / 1073741824;
+          const primaryDisk = IS_LINUX
+            ? snap.disks.find((d) => d.mountPoint === "/")
+            : snap.disks.find((d) => d.mountPoint.toUpperCase().startsWith("C:"));
+          if (primaryDisk) {
+            const freeGb = primaryDisk.availableSpace / 1073741824;
             if (freeGb < cur.diskLowGbThreshold) {
               fireSmartAlert(
                 "disk_c",
-                isEn ? "Drive C: Running Low" : "Storage Drive C: Hampir Penuh",
-                isEn
+                IS_LINUX
+                  ? isEn
+                    ? "Root Disk (/) Running Low"
+                    : "Storage Partisi / Hampir Penuh"
+                  : isEn
+                  ? "Drive C: Running Low"
+                  : "Storage Drive C: Hampir Penuh",
+                IS_LINUX
+                  ? isEn
+                    ? `Only ${freeGb.toFixed(1)} GB free remaining on /.`
+                    : `Sisa ruang partisi / tinggal ${freeGb.toFixed(1)} GB.`
+                  : isEn
                   ? `Only ${freeGb.toFixed(1)} GB free remaining on Drive C:.`
                   : `Sisa ruang C: tinggal ${freeGb.toFixed(1)} GB.`
               );
@@ -522,7 +534,11 @@ export default function App() {
       const isEn = settingsRef.current.language === "en";
       pushToast(
         "info",
-        isEn
+        IS_LINUX
+          ? isEn
+            ? `Auto-Booster ended (${prevApp} closed) — Power Profile & HUD restored.`
+            : `Auto-Booster selesai (${prevApp} ditutup) — Profil daya & HUD dikembalikan.`
+          : isEn
           ? `Auto-Booster ended (${prevApp} closed) — Power Plan & HUD restored.`
           : `Auto-Booster selesai (${prevApp} ditutup) — Power Plan & HUD dikembalikan.`
       );
@@ -570,7 +586,12 @@ export default function App() {
               const high =
                 plans.find((p) => p.guid.toLowerCase() === "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c") ||
                 plans.find((p) => p.guid.toLowerCase() === "e9a42b02-d5df-448d-aa00-03f14749eb61") ||
-                plans.find((p) => p.name.toLowerCase().includes("high"));
+                plans.find((p) => p.name.toLowerCase().includes("high")) ||
+                plans.find(
+                  (p) =>
+                    p.guid.toLowerCase() === "performance" ||
+                    p.name.toLowerCase().includes("performance")
+                );
               if (high && !high.isActive) {
                 await api.setPowerPlan(high.guid).catch(() => {});
                 if (!active) return;
@@ -667,7 +688,12 @@ export default function App() {
         const high =
           plans.find((p) => p.guid.toLowerCase() === "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c") ||
           plans.find((p) => p.guid.toLowerCase() === "e9a42b02-d5df-448d-aa00-03f14749eb61") ||
-          plans.find((p) => p.name.toLowerCase().includes("high"));
+          plans.find((p) => p.name.toLowerCase().includes("high")) ||
+          plans.find(
+            (p) =>
+              p.guid.toLowerCase() === "performance" ||
+              p.name.toLowerCase().includes("performance")
+          );
         let switchedHigh = false;
         if (high) {
           await api
@@ -685,6 +711,10 @@ export default function App() {
             ? isEn
               ? "Focus / Gaming Mode enabled: High Performance, Mini HUD open, non-critical alerts muted."
               : "Focus / Gaming Mode aktif: High Performance, Mini HUD terbuka, alert non-kritis diredam."
+            : IS_LINUX
+            ? isEn
+              ? "Focus / Gaming Mode enabled: Mini HUD open & non-critical alerts muted (High Performance power profile not available on this device)."
+              : "Focus / Gaming Mode aktif: Mini HUD terbuka & alert non-kritis diredam (profil daya High Performance tidak tersedia di perangkat ini)."
             : isEn
             ? "Focus / Gaming Mode enabled: Mini HUD open & non-critical alerts muted (High Performance plan not available on this device)."
             : "Focus / Gaming Mode aktif: Mini HUD terbuka & alert non-kritis diredam (Power Plan High Performance tidak tersedia di perangkat ini)."
@@ -700,7 +730,11 @@ export default function App() {
         setFocusMode(false);
         pushToast(
           "info",
-          isEn
+          IS_LINUX
+            ? isEn
+              ? "Focus / Gaming Mode disabled; power profile & Mini HUD restored."
+              : "Focus / Gaming Mode dimatikan, profil daya & Mini HUD dikembalikan."
+            : isEn
             ? "Focus / Gaming Mode disabled; Power Plan & Mini HUD restored."
             : "Focus / Gaming Mode dimatikan, Power Plan & Mini HUD dikembalikan."
         );
@@ -780,13 +814,17 @@ export default function App() {
     if (hoursSinceLast < 24) return;
 
     const intervalDue = hoursSinceLast >= settings.autoCleanIntervalDays * 24;
-    const cDrive = snapshot.disks.find((d) => d.mountPoint.toUpperCase().startsWith("C:"));
-    const freeGb = cDrive ? cDrive.availableSpace / 1_073_741_824 : 999;
+    const primaryDisk = IS_LINUX
+      ? snapshot.disks.find((d) => d.mountPoint === "/")
+      : snapshot.disks.find((d) => d.mountPoint.toUpperCase().startsWith("C:"));
+    const freeGb = primaryDisk ? primaryDisk.availableSpace / 1_073_741_824 : 999;
     const lowDiskDue = freeGb < settings.autoCleanLowDiskGb;
 
     if (intervalDue || lowDiskDue) {
       const reason = lowDiskDue
-        ? `Drive C: < ${settings.autoCleanLowDiskGb} GB`
+        ? IS_LINUX
+          ? `Disk / < ${settings.autoCleanLowDiskGb} GB`
+          : `Drive C: < ${settings.autoCleanLowDiskGb} GB`
         : settings.language === "en"
         ? "scheduled"
         : "terjadwal";
@@ -805,6 +843,7 @@ export default function App() {
 
   return (
     <div className="h-screen w-screen flex flex-col bg-slate-950 text-slate-100 overflow-hidden border border-slate-800/80">
+      {IS_LINUX && <WindowResizeHandles />}
       <Titlebar
         language={settings.language}
         onToggleLanguage={() =>

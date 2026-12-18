@@ -1,8 +1,10 @@
 import React, { useEffect, useState } from "react";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Minus, Square, Copy, X, Search, Flame, ShieldCheck, Globe, Zap } from "lucide-react";
 import type { AppLanguage } from "../types";
 import { t } from "../utils/i18n";
+import { IS_LINUX } from "../utils/platform";
 
 interface TitlebarProps {
   language: AppLanguage;
@@ -26,16 +28,24 @@ export const Titlebar: React.FC<TitlebarProps> = ({
   const [maximized, setMaximized] = useState(false);
 
   useEffect(() => {
+    let disposed = false;
     const win = getCurrentWebviewWindow();
-    win.isMaximized().then(setMaximized).catch(() => {});
+    win
+      .isMaximized()
+      .then((v) => {
+        if (!disposed) setMaximized(v);
+      })
+      .catch(() => {});
     const unlistenPromise = win.onResized(async () => {
       try {
-        setMaximized(await win.isMaximized());
+        const isMax = await win.isMaximized();
+        if (!disposed) setMaximized(isMax);
       } catch {
         // ignore
       }
     });
     return () => {
+      disposed = true;
       unlistenPromise.then((fn) => fn()).catch(() => {});
     };
   }, []);
@@ -46,11 +56,20 @@ export const Titlebar: React.FC<TitlebarProps> = ({
     await win.toggleMaximize().catch(() => {});
     setMaximized(await win.isMaximized().catch(() => false));
   };
+  const handleTitlebarDoubleClick = async (e: React.MouseEvent<HTMLElement>) => {
+    if (!IS_LINUX) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest("button, input, a, [role='button']")) return;
+    const win = getCurrentWindow();
+    await win.toggleMaximize().catch(() => {});
+    setMaximized(await win.isMaximized().catch(() => false));
+  };
   const handleClose = () => getCurrentWebviewWindow().close().catch(() => {});
 
   return (
     <header
       data-tauri-drag-region
+      onDoubleClick={handleTitlebarDoubleClick}
       className="h-9 shrink-0 bg-slate-900 border-b border-slate-800 flex items-center justify-between px-3 select-none"
     >
       {/* Left: App Brand */}
