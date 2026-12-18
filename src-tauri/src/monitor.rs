@@ -111,9 +111,9 @@ impl MonitorState {
             self.networks.refresh(true);
             self.components.refresh(true);
 
-            self.cached_hostname = System::host_name().unwrap_or_else(|| "Windows-PC".to_string());
+            self.cached_hostname = System::host_name().unwrap_or_else(|| "Linux-PC".to_string());
             self.cached_os_version =
-                System::long_os_version().unwrap_or_else(|| "Windows".to_string());
+                System::long_os_version().unwrap_or_else(|| "Linux".to_string());
             self.cached_kernel_version =
                 System::kernel_version().unwrap_or_else(|| "-".to_string());
             self.cached_username = std::env::var("USERNAME")
@@ -140,7 +140,7 @@ impl MonitorState {
                     memory_used_mb: None,
                     memory_total_mb: *total_mb,
                     temperature_c: None,
-                    source: "DirectX / WDDM".into(),
+                    source: if cfg!(windows) { "DirectX / WDDM" } else { "GPU (sysfs)" }.into(),
                 })
             });
             self.cached_disk_io = (0, 0);
@@ -161,6 +161,12 @@ impl MonitorState {
 
 pub fn check_is_admin() -> bool {
     is_process_elevated_native()
+}
+
+/// sysinfo on Linux exposes every thread as a task entry; MyDevice lists real
+/// processes (thread group leaders) only so counts and RAM totals stay accurate.
+pub fn is_real_process(proc_: &sysinfo::Process) -> bool {
+    proc_.thread_kind().is_none()
 }
 
 pub fn sanitize_ps_error(raw: &str) -> String {
@@ -477,7 +483,7 @@ pub fn capture_snapshot(state: &Mutex<MonitorState>) -> Result<SystemSnapshot, S
                         memory_used_mb: sample.gpu_vram_used_mb.or(prev_used),
                         memory_total_mb: *total_mb,
                         temperature_c: None,
-                        source: "DirectX / WDDM".into(),
+                        source: if cfg!(windows) { "DirectX / WDDM" } else { "GPU (sysfs)" }.into(),
                     });
                 }
             }
@@ -518,6 +524,9 @@ pub fn capture_snapshot(state: &Mutex<MonitorState>) -> Result<SystemSnapshot, S
     // Aggregate top resource-consuming apps (grouped by exe name) for Dashboard summary
     let mut app_agg: std::collections::HashMap<String, ProcessEntry> = std::collections::HashMap::new();
     for (pid, proc_) in guard.sys.processes() {
+        if !is_real_process(proc_) {
+            continue;
+        }
         let name = proc_.name().to_string_lossy().to_string();
         let key = name.to_lowercase();
         let cpu = (proc_.cpu_usage() / logical_cpus).min(100.0);
@@ -637,7 +646,12 @@ pub fn capture_snapshot(state: &Mutex<MonitorState>) -> Result<SystemSnapshot, S
         net_tx_bytes_per_sec,
         net_total_rx: total_rx,
         net_total_tx: total_tx,
-        process_count: guard.sys.processes().len(),
+        process_count: guard
+            .sys
+            .processes()
+            .values()
+            .filter(|p| is_real_process(p))
+            .count(),
         battery: guard.cached_battery.clone(),
         gpu: guard.cached_gpu.clone(),
         temperatures,
@@ -666,6 +680,7 @@ pub fn list_processes(state: &Mutex<MonitorState>) -> Result<Vec<ProcessEntry>, 
         .sys
         .processes()
         .iter()
+        .filter(|(_, proc_)| is_real_process(proc_))
         .map(|(pid, proc_)| {
             let disk = proc_.disk_usage();
             ProcessEntry {
@@ -690,6 +705,7 @@ pub fn list_processes(state: &Mutex<MonitorState>) -> Result<Vec<ProcessEntry>, 
 }
 
 const PROTECTED_SYSTEM_PROCS: &[&str] = &[
+    // Windows
     "system",
     "registry",
     "smss.exe",
@@ -702,6 +718,36 @@ const PROTECTED_SYSTEM_PROCS: &[&str] = &[
     "svchost.exe",
     "explorer.exe",
     "mydevice.exe",
+    // Linux
+    "init",
+    "systemd",
+    "systemd-journal",
+    "systemd-logind",
+    "systemd-udevd",
+    "udevd",
+    "kthreadd",
+    "kworker",
+    "ksoftirqd",
+    "dbus-daemon",
+    "dbus-broker",
+    "polkitd",
+    "xorg",
+    "xwayland",
+    "cinnamon",
+    "gnome-shell",
+    "mate-session",
+    "xfwm4",
+    "lightdm",
+    "sddm",
+    "gdm",
+    "pipewire",
+    "wireplumber",
+    "networkmanager",
+    "cron",
+    "crond",
+    "snapd",
+    "mydevice",
+    "mydevice-linux",
 ];
 
 fn is_protected_system_proc(name: &str) -> bool {
@@ -710,7 +756,10 @@ fn is_protected_system_proc(name: &str) -> bool {
 }
 
 fn is_shared_webview_runtime(name: &str) -> bool {
-    name.trim().eq_ignore_ascii_case("msedgewebview2.exe")
+    let n = name.trim();
+    n.eq_ignore_ascii_case("msedgewebview2.exe")
+        || n.eq_ignore_ascii_case("WebKitWebProcess")
+        || n.eq_ignore_ascii_case("WebKitNetworkProcess")
 }
 
 /// Returns true if `pid` is MyDevice itself or any child/descendant process (e.g. its own WebView2 renderer).
@@ -795,6 +844,73 @@ pub fn kill_process_by_pid(state: &Mutex<MonitorState>, pid: u32, kill_tree: boo
     }
 
     if kill_tree {
+        #[cfg(target_os = "linux")]
+        {
+            let mut guard = state
+                .lock()
+                .map_err(|_| "Gagal mengunci state monitor".to_string())?;
+            guard.ensure_initialized();
+            guard.sys.refresh_processes_specifics(
+                ProcessesToUpdate::All,
+                true,
+                ProcessRefreshKind::nothing().with_memory(),
+            );
+            let mut descendants: Vec<u32> = Vec::new();
+            let mut frontier: Vec<u32> = vec![pid];
+            while let Some(cur) = frontier.pop() {
+                for (p, proc_) in guard.sys.processes() {
+                    if !is_real_process(proc_) {
+                        continue;
+                    }
+                    if proc_.parent().map(|pp| pp.as_u32()) == Some(cur) {
+                        let child = p.as_u32();
+                        if child != pid && !descendants.contains(&child) {
+                            descendants.push(child);
+                            frontier.push(child);
+                        }
+                    }
+                }
+            }
+            let mut killed = 0usize;
+            for child in descendants.iter().rev() {
+                if let Some(proc_) = guard.sys.process(Pid::from_u32(*child)) {
+                    if proc_.kill() {
+                        killed += 1;
+                    }
+                }
+            }
+            let target_name = guard
+                .sys
+                .process(Pid::from_u32(pid))
+                .map(|p| p.name().to_string_lossy().to_string());
+            let target_killed = guard
+                .sys
+                .process(Pid::from_u32(pid))
+                .map(|p| p.kill())
+                .unwrap_or(false);
+            if target_killed || killed > 0 {
+                return Ok(if is_en() {
+                    format!(
+                        "Process '{}' (PID {}) and {} child process(es) terminated.",
+                        target_name.unwrap_or_else(|| "unknown".into()),
+                        pid,
+                        killed
+                    )
+                } else {
+                    format!(
+                        "Proses '{}' (PID {}) dan {} sub-proses berhasil dihentikan.",
+                        target_name.unwrap_or_else(|| "tidak diketahui".into()),
+                        pid,
+                        killed
+                    )
+                });
+            }
+            return Err(if is_en() {
+                format!("Failed to terminate PID {}. Administrator privileges may be required.", pid)
+            } else {
+                format!("Gagal menghentikan PID {}. Mungkin memerlukan hak Administrator.", pid)
+            });
+        }
         let mut cmd = Command::new("taskkill");
         cmd.args(["/F", "/T", "/PID", &pid.to_string()]);
         #[cfg(windows)]
@@ -890,6 +1006,51 @@ pub fn kill_all_processes_by_name(state: &Mutex<MonitorState>, name: &str) -> Re
         });
     }
 
+    #[cfg(target_os = "linux")]
+    {
+        let mut guard = state
+            .lock()
+            .map_err(|_| tr("Gagal mengunci state monitor", "Failed to lock monitor state").to_string())?;
+        guard.ensure_initialized();
+        guard.sys.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            ProcessRefreshKind::nothing().with_memory(),
+        );
+        let mut killed = 0usize;
+        let mut targets: Vec<u32> = Vec::new();
+        for (p, proc_) in guard.sys.processes() {
+            if !is_real_process(proc_) {
+                continue;
+            }
+            if proc_.name().to_string_lossy().eq_ignore_ascii_case(trimmed)
+                && !is_self_or_descendant_pid(&guard.sys, p.as_u32())
+            {
+                targets.push(p.as_u32());
+            }
+        }
+        for target in targets {
+            if let Some(proc_) = guard.sys.process(Pid::from_u32(target)) {
+                if proc_.kill() {
+                    killed += 1;
+                }
+            }
+        }
+        if killed > 0 {
+            return Ok(if is_en() {
+                format!("Application '{}' closed ({} processes terminated).", trimmed, killed)
+            } else {
+                format!("Aplikasi '{}' berhasil ditutup ({} proses dihentikan).", trimmed, killed)
+            });
+        }
+        return Err(if is_en() {
+            format!("Failed to close '{}'. Administrator privileges may be required.", trimmed)
+        } else {
+            format!("Gagal menutup '{}'. Mungkin memerlukan hak Administrator.", trimmed)
+        });
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
     let mut cmd = Command::new("taskkill");
     cmd.args(["/F", "/T", "/IM", trimmed]);
     #[cfg(windows)]
@@ -932,6 +1093,9 @@ pub fn kill_all_processes_by_name(state: &Mutex<MonitorState>, name: &str) -> Re
 
     let mut killed = 0usize;
     for proc_ in guard.sys.processes().values() {
+        if !is_real_process(proc_) {
+            continue;
+        }
         if proc_.name().to_string_lossy().eq_ignore_ascii_case(trimmed) && proc_.kill() {
             killed += 1;
         }
@@ -961,6 +1125,7 @@ pub fn kill_all_processes_by_name(state: &Mutex<MonitorState>, name: &str) -> Re
             stderr
         })
     }
+    }
 }
 
 /// Safely trims working sets of accessible user processes using native Win32 K32EmptyWorkingSet.
@@ -973,7 +1138,13 @@ pub fn trim_ram_safe(state: &Mutex<MonitorState>) -> Result<RamTrimResult, Strin
         guard.sys.refresh_memory();
         let total = guard.sys.total_memory().max(1);
         let used = guard.sys.used_memory();
-        let pids: Vec<u32> = guard.sys.processes().keys().map(|p| p.as_u32()).collect();
+        let pids: Vec<u32> = guard
+            .sys
+            .processes()
+            .iter()
+            .filter(|(_, p)| is_real_process(p))
+            .map(|(p, _)| p.as_u32())
+            .collect();
         (used, total, pids)
     };
 
@@ -1039,6 +1210,9 @@ pub fn find_running_matching_app(
     }
 
     for proc_ in guard.sys.processes().values() {
+        if !is_real_process(proc_) {
+            continue;
+        }
         let pname = proc_.name().to_string_lossy().to_lowercase();
         if targets.iter().any(|t| t == &pname) {
             return Ok(Some(proc_.name().to_string_lossy().to_string()));
@@ -1166,7 +1340,7 @@ pub fn sample_tray_live_metric(state: &Mutex<MonitorState>) -> Result<TrayLiveMe
                         memory_used_mb: sample.gpu_vram_used_mb.or(prev_used),
                         memory_total_mb: *total_mb,
                         temperature_c: None,
-                        source: "DirectX / WDDM".into(),
+                        source: if cfg!(windows) { "DirectX / WDDM" } else { "GPU (sysfs)" }.into(),
                     });
                 }
             }

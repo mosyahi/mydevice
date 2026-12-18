@@ -1,12 +1,32 @@
 mod diagnostics;
+#[cfg(target_os = "linux")]
+#[path = "file_lock_linux.rs"]
+mod file_lock;
+#[cfg(not(target_os = "linux"))]
 mod file_lock;
 mod history;
 mod i18n;
 mod models;
 mod monitor;
+#[cfg(target_os = "linux")]
+#[path = "network_shield_linux.rs"]
 mod network_shield;
+#[cfg(not(target_os = "linux"))]
+mod network_shield;
+#[cfg(target_os = "linux")]
+#[path = "security_linux.rs"]
 mod security;
+#[cfg(not(target_os = "linux"))]
+mod security;
+#[cfg(target_os = "linux")]
+#[path = "storage_linux.rs"]
 mod storage;
+#[cfg(not(target_os = "linux"))]
+mod storage;
+#[cfg(target_os = "linux")]
+#[path = "tools_linux.rs"]
+mod tools;
+#[cfg(not(target_os = "linux"))]
 mod tools;
 mod tray_icon;
 mod win_telemetry;

@@ -1015,9 +1015,494 @@ mod imp {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 mod imp {
-    use crate::i18n::{is_en, tr};
+    use crate::models::BatteryQuickInfo;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::process::{Command, Stdio};
+    use std::time::Instant;
+
+    #[derive(Debug, Clone, Default)]
+    pub struct PdhSample {
+        pub disk_read_bytes_per_sec: Option<u64>,
+        pub disk_write_bytes_per_sec: Option<u64>,
+        pub gpu_utilization_percent: Option<f32>,
+        pub gpu_vram_used_mb: Option<u64>,
+        pub thermal_zones_c: Vec<(String, f32)>,
+    }
+
+    pub struct PdhTelemetry {
+        last_disk: (u64, u64),
+        last_at: Instant,
+    }
+
+    impl PdhTelemetry {
+        pub fn new() -> Option<Self> {
+            Some(Self {
+                last_disk: read_disk_bytes(),
+                last_at: Instant::now(),
+            })
+        }
+
+        pub fn sample(&mut self) -> PdhSample {
+            let now = Instant::now();
+            let elapsed = now.duration_since(self.last_at).as_secs_f64().max(0.05);
+            let cur = read_disk_bytes();
+            let dr = cur.0.saturating_sub(self.last_disk.0);
+            let dw = cur.1.saturating_sub(self.last_disk.1);
+            self.last_disk = cur;
+            self.last_at = now;
+            let gpu = read_amd_gpu();
+            PdhSample {
+                disk_read_bytes_per_sec: Some((dr as f64 / elapsed) as u64),
+                disk_write_bytes_per_sec: Some((dw as f64 / elapsed) as u64),
+                gpu_utilization_percent: gpu.as_ref().map(|g| g.0),
+                gpu_vram_used_mb: gpu.as_ref().and_then(|g| g.1),
+                thermal_zones_c: read_thermal_zones(),
+            }
+        }
+    }
+
+    fn read_disk_bytes() -> (u64, u64) {
+        let mut read_total: u64 = 0;
+        let mut write_total: u64 = 0;
+        let Ok(text) = fs::read_to_string("/proc/diskstats") else {
+            return (0, 0);
+        };
+        for line in text.lines() {
+            let f: Vec<&str> = line.split_whitespace().collect();
+            if f.len() < 14 {
+                continue;
+            }
+            let name = f[2];
+            if name.starts_with("loop")
+                || name.starts_with("ram")
+                || name.starts_with("zram")
+                || name.starts_with("dm-")
+                || name.starts_with("md")
+                || name.starts_with("sr")
+            {
+                continue;
+            }
+            // Whole block devices only; partitions live under /sys/block/<disk>/<part>.
+            if !Path::new("/sys/block").join(name).exists() {
+                continue;
+            }
+            read_total = read_total.saturating_add(f[5].parse::<u64>().unwrap_or(0) * 512);
+            write_total = write_total.saturating_add(f[9].parse::<u64>().unwrap_or(0) * 512);
+        }
+        (read_total, write_total)
+    }
+
+    fn read_thermal_zones() -> Vec<(String, f32)> {
+        let mut out: Vec<(String, f32)> = Vec::new();
+        let Ok(dir) = fs::read_dir("/sys/class/hwmon") else {
+            return out;
+        };
+        let mut hwmons: Vec<PathBuf> = dir.flatten().map(|e| e.path()).collect();
+        hwmons.sort();
+        for hw in hwmons {
+            let chip = fs::read_to_string(hw.join("name"))
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            let Ok(entries) = fs::read_dir(&hw) else {
+                continue;
+            };
+            let mut files: Vec<(String, PathBuf)> = entries
+                .flatten()
+                .filter_map(|e| {
+                    let fname = e.file_name().to_string_lossy().to_string();
+                    if fname.starts_with("temp") && fname.ends_with("_input") {
+                        Some((fname, e.path()))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            files.sort_by(|a, b| a.0.cmp(&b.0));
+            for (fname, path) in files {
+                let Some(raw) = fs::read_to_string(&path)
+                    .ok()
+                    .and_then(|s| s.trim().parse::<i64>().ok())
+                else {
+                    continue;
+                };
+                if !(1_000..=125_000).contains(&raw) {
+                    continue;
+                }
+                let idx = fname.trim_start_matches("temp").trim_end_matches("_input");
+                let label = fs::read_to_string(hw.join(format!("temp{}_label", idx)))
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| {
+                        let prefix = if chip.is_empty() { "hwmon" } else { chip.as_str() };
+                        format!("{} temp{}", prefix, idx)
+                    });
+                let celsius = raw as f32 / 1000.0;
+                if out.iter().any(|(l, _)| l == &label) {
+                    continue;
+                }
+                out.push((label, celsius));
+            }
+        }
+        out.truncate(12);
+        out
+    }
+
+    /// AMD GPUs expose utilization and VRAM usage directly through sysfs (no subprocess).
+    fn read_amd_gpu() -> Option<(f32, Option<u64>)> {
+        let dir = fs::read_dir("/sys/class/drm").ok()?;
+        let mut cards: Vec<PathBuf> = dir
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                let n = p
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_string();
+                n.starts_with("card") && !n.contains('-')
+            })
+            .collect();
+        cards.sort();
+        for card in cards {
+            let dev = card.join("device");
+            let Some(busy) = fs::read_to_string(dev.join("gpu_busy_percent"))
+                .ok()
+                .and_then(|s| s.trim().parse::<f32>().ok())
+            else {
+                continue;
+            };
+            let used_mb = fs::read_to_string(dev.join("mem_info_vram_used"))
+                .ok()
+                .and_then(|s| s.trim().parse::<u64>().ok())
+                .map(|b| b / 1_048_576);
+            return Some((busy.clamp(0.0, 100.0), used_mb));
+        }
+        None
+    }
+
+    fn read_amd_vram_total_mb() -> Option<u64> {
+        let dir = fs::read_dir("/sys/class/drm").ok()?;
+        for entry in dir.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if !name.starts_with("card") || name.contains('-') {
+                continue;
+            }
+            if let Some(total) = fs::read_to_string(entry.path().join("device/mem_info_vram_total"))
+                .ok()
+                .and_then(|s| s.trim().parse::<u64>().ok())
+            {
+                return Some(total / 1_048_576);
+            }
+        }
+        None
+    }
+
+    fn read_num(path: &Path) -> Option<u64> {
+        fs::read_to_string(path).ok()?.trim().parse::<u64>().ok()
+    }
+
+    pub fn get_battery_native() -> Option<BatteryQuickInfo> {
+        let dir = fs::read_dir("/sys/class/power_supply").ok()?;
+        for entry in dir.flatten() {
+            let p = entry.path();
+            if fs::read_to_string(p.join("type")).unwrap_or_default().trim() != "Battery" {
+                continue;
+            }
+            let Some(capacity) = read_num(&p.join("capacity")) else {
+                continue;
+            };
+            let status_raw = fs::read_to_string(p.join("status"))
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            let is_charging = status_raw == "Charging";
+            let percent = capacity.min(100) as u8;
+            let status = match status_raw.as_str() {
+                "Charging" => "Charging",
+                "Full" => "Full",
+                "Not charging" => "AC Power",
+                "Discharging" => {
+                    if percent <= 10 {
+                        "Critical"
+                    } else if percent <= 20 {
+                        "Low"
+                    } else {
+                        "Battery"
+                    }
+                }
+                _ => "Battery",
+            };
+            let estimated_minutes = if status_raw == "Discharging" {
+                if let (Some(energy), Some(power)) = (
+                    read_num(&p.join("energy_now")),
+                    read_num(&p.join("power_now")),
+                ) {
+                    if power > 0 {
+                        Some((energy * 60 / power) as u32)
+                    } else {
+                        None
+                    }
+                } else if let (Some(charge), Some(current)) = (
+                    read_num(&p.join("charge_now")),
+                    read_num(&p.join("current_now")),
+                ) {
+                    if current > 0 {
+                        Some((charge * 60 / current) as u32)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            return Some(BatteryQuickInfo {
+                percent,
+                status: status.to_string(),
+                is_charging,
+                estimated_minutes,
+            });
+        }
+        None
+    }
+
+    pub fn get_gpu_adapter_static() -> Option<(String, Option<u64>)> {
+        let out = Command::new("lspci").arg("-mm").arg("-nn").output().ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        let mut gpus: Vec<(u8, String)> = Vec::new();
+        for line in text.lines() {
+            let lower = line.to_lowercase();
+            let prio = if lower.contains("vga compatible controller") {
+                0
+            } else if lower.contains("3d controller") {
+                1
+            } else if lower.contains("display controller") {
+                2
+            } else {
+                continue;
+            };
+            let parts: Vec<&str> = line.split('"').collect();
+            if parts.len() < 6 {
+                continue;
+            }
+            let vendor = parts[3].trim();
+            let device = parts[5].trim();
+            let vendor = if vendor.starts_with("Advanced Micro Devices") {
+                "AMD"
+            } else if vendor.starts_with("Intel") {
+                "Intel"
+            } else if vendor.starts_with("NVIDIA") {
+                "NVIDIA"
+            } else {
+                vendor
+            };
+            gpus.push((prio, format!("{} {}", vendor, device)));
+        }
+        gpus.sort_by_key(|g| g.0);
+        let name = gpus.into_iter().next()?.1;
+        let total_mb = if name.starts_with("NVIDIA") {
+            Command::new("nvidia-smi")
+                .args(["--query-gpu=memory.total", "--format=csv,noheader,nounits"])
+                .output()
+                .ok()
+                .and_then(|o| {
+                    String::from_utf8_lossy(&o.stdout)
+                        .lines()
+                        .next()
+                        .and_then(|s| s.trim().parse::<u64>().ok())
+                })
+        } else if name.starts_with("AMD") {
+            read_amd_vram_total_mb()
+        } else {
+            None
+        };
+        Some((name, total_mb))
+    }
+
+    pub fn trim_working_sets(_pids: &[u32]) -> usize {
+        // Linux does not allow trimming another process' working set. Release free
+        // allocator pages of this process instead (safe, no privileges needed).
+        let trimmed = unsafe { libc::malloc_trim(0) };
+        if trimmed != 0 {
+            1
+        } else {
+            0
+        }
+    }
+
+    pub fn get_process_other_io_bytes(pid: u32) -> Option<u64> {
+        let text = fs::read_to_string(format!("/proc/{}/io", pid)).ok()?;
+        let mut total = 0u64;
+        for line in text.lines() {
+            if let Some(rest) = line.strip_prefix("read_bytes:") {
+                total = total.saturating_add(rest.trim().parse::<u64>().ok()?);
+            } else if let Some(rest) = line.strip_prefix("write_bytes:") {
+                total = total.saturating_add(rest.trim().parse::<u64>().ok()?);
+            }
+        }
+        Some(total)
+    }
+
+    pub fn is_process_elevated_native() -> bool {
+        unsafe { libc::geteuid() == 0 }
+    }
+
+    fn home_dir() -> PathBuf {
+        std::env::var("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from("/"))
+    }
+
+    fn trash_dir() -> PathBuf {
+        let data_home = std::env::var("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| home_dir().join(".local/share"));
+        data_home.join("Trash")
+    }
+
+    fn dir_stats(path: &Path) -> (u64, u64) {
+        let mut bytes = 0u64;
+        let mut count = 0u64;
+        let Ok(rd) = fs::read_dir(path) else {
+            return (0, 0);
+        };
+        for entry in rd.flatten() {
+            let p = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&p) else {
+                continue;
+            };
+            if meta.is_dir() {
+                let (b, c) = dir_stats(&p);
+                bytes = bytes.saturating_add(b);
+                count = count.saturating_add(c);
+            } else if meta.is_file() {
+                bytes = bytes.saturating_add(meta.len());
+                count += 1;
+            }
+        }
+        (bytes, count)
+    }
+
+    pub fn query_recycle_bin_native() -> (u64, u64) {
+        dir_stats(&trash_dir().join("files"))
+    }
+
+    pub fn empty_recycle_bin_native() -> Result<(), String> {
+        let trash = trash_dir();
+        let mut had_error: Option<String> = None;
+        for sub in ["files", "info"] {
+            let dir = trash.join(sub);
+            let Ok(rd) = fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in rd.flatten() {
+                let p = entry.path();
+                let res = match fs::symlink_metadata(&p) {
+                    Ok(meta) if meta.is_dir() => fs::remove_dir_all(&p),
+                    _ => fs::remove_file(&p),
+                };
+                if let Err(e) = res {
+                    had_error = Some(e.to_string());
+                }
+            }
+        }
+        match had_error {
+            Some(e) => Err(format!("Gagal mengosongkan Trash: {e}")),
+            None => Ok(()),
+        }
+    }
+
+    pub fn shell_execute_open(target: &str) -> Result<(), String> {
+        Command::new("xdg-open")
+            .arg(target)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("Gagal membuka {}: {e}", target))?;
+        Ok(())
+    }
+
+    fn split_args(args: Option<&str>) -> Vec<String> {
+        args.unwrap_or("")
+            .split_whitespace()
+            .map(|s| s.to_string())
+            .collect()
+    }
+
+    pub fn shell_execute_open_with_args(target: &str, args: Option<&str>) -> Result<(), String> {
+        Command::new(target)
+            .args(split_args(args))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("Gagal membuka {}: {e}", target))?;
+        Ok(())
+    }
+
+    pub fn shell_execute_runas_with_args(exe_path: &str, args: Option<&str>) -> Result<(), String> {
+        Command::new("pkexec")
+            .arg(exe_path)
+            .args(split_args(args))
+            .spawn()
+            .map_err(|e| format!("Gagal menjalankan {} sebagai admin: {e}", exe_path))?;
+        Ok(())
+    }
+
+    pub fn trim_self_and_webview_memory() -> usize {
+        trim_working_sets(&[])
+    }
+
+    #[derive(Debug, Clone, Default, PartialEq, Eq)]
+    pub struct NvmeSmartFallback {
+        pub temperature_c: Option<i32>,
+        pub wear_percent: Option<u32>,
+        pub power_on_hours: Option<u64>,
+        pub media_errors: Option<u64>,
+    }
+
+    pub fn parse_nvme_health_log_page(log: &[u8]) -> Option<NvmeSmartFallback> {
+        if log.len() < 136 {
+            return None;
+        }
+        let temp_k = u16::from_le_bytes([log[1], log[2]]);
+        let temperature_c = if temp_k > 0 {
+            Some((temp_k as f32 - 273.15).round() as i32)
+        } else {
+            None
+        };
+        let wear_percent = Some(log[5] as u32);
+        let power_on_hours = Some(u64::from_le_bytes(log[128..136].try_into().ok()?));
+        let media_errors = if log.len() >= 144 {
+            Some(u64::from_le_bytes(log[136..144].try_into().ok()?))
+        } else {
+            None
+        };
+        Some(NvmeSmartFallback {
+            temperature_c,
+            wear_percent,
+            power_on_hours,
+            media_errors,
+        })
+    }
+
+    pub fn query_nvme_smart_native(_disk_index: u32) -> Option<NvmeSmartFallback> {
+        None
+    }
+}
+
+#[cfg(all(not(windows), not(target_os = "linux")))]
+mod imp {
     use crate::models::BatteryQuickInfo;
 
     #[derive(Debug, Clone, Default)]
@@ -1065,19 +1550,19 @@ mod imp {
     }
 
     pub fn empty_recycle_bin_native() -> Result<(), String> {
-        Err("Hanya didukung di Windows.".into())
+        Err("Hanya didukung di Linux atau Windows.".into())
     }
 
     pub fn shell_execute_open(_target: &str) -> Result<(), String> {
-        Err("Hanya didukung di Windows.".into())
+        Err("Hanya didukung di Linux atau Windows.".into())
     }
 
     pub fn shell_execute_open_with_args(_target: &str, _args: Option<&str>) -> Result<(), String> {
-        Err("Hanya didukung di Windows.".into())
+        Err("Hanya didukung di Linux atau Windows.".into())
     }
 
     pub fn shell_execute_runas_with_args(_exe_path: &str, _args: Option<&str>) -> Result<(), String> {
-        Err("Hanya didukung di Windows.".into())
+        Err("Hanya didukung di Linux atau Windows.".into())
     }
 
     pub fn trim_self_and_webview_memory() -> usize {
