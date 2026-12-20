@@ -4,6 +4,7 @@ use crate::models::{
     BatteryQuickInfo, DiskEntry, GpuMetric, HistoryPoint, ProcessEntry, RamTrimResult,
     SystemSnapshot, TempReading,
 };
+use crate::sysbin;
 use crate::win_telemetry::{
     get_battery_native, get_gpu_adapter_static, is_process_elevated_native, trim_working_sets,
     PdhTelemetry,
@@ -61,10 +62,10 @@ impl MonitorState {
     pub fn new() -> Self {
         let now = Instant::now();
         Self {
-            sys: System::new(),
-            disks: Disks::new(),
-            networks: Networks::new(),
-            components: Components::new(),
+            sys: System::new().expect("failed to initialize sysinfo System"),
+            disks: Disks::new().expect("failed to initialize sysinfo Disks"),
+            networks: Networks::new().expect("failed to initialize sysinfo Networks"),
+            components: Components::new().expect("failed to initialize sysinfo Components"),
             pdh: None,
             history: TelemetryHistoryStore::load(),
             prev_pid_other_io: HashMap::new(),
@@ -111,11 +112,12 @@ impl MonitorState {
             self.networks.refresh(true);
             self.components.refresh(true);
 
-            self.cached_hostname = System::host_name().unwrap_or_else(|| "Windows-PC".to_string());
+            self.cached_hostname =
+                System::host_name().unwrap_or_else(|_| "Windows-PC".to_string());
             self.cached_os_version =
-                System::long_os_version().unwrap_or_else(|| "Windows".to_string());
+                System::long_os_version().unwrap_or_else(|_| "Windows".to_string());
             self.cached_kernel_version =
-                System::kernel_version().unwrap_or_else(|| "-".to_string());
+                System::kernel_version().unwrap_or_else(|_| "-".to_string());
             self.cached_username = std::env::var("USERNAME")
                 .or_else(|_| std::env::var("USER"))
                 .unwrap_or_else(|_| "User".to_string());
@@ -213,7 +215,7 @@ const PS_UTF8_PREAMBLE: &str =
 
 pub fn run_hidden_powershell(script: &str) -> Result<String, String> {
     let full_script = format!("{PS_UTF8_PREAMBLE}{script}");
-    let mut cmd = Command::new("powershell");
+    let mut cmd = Command::new(sysbin::powershell_exe());
     cmd.args([
         "-NoProfile",
         "-NonInteractive",
@@ -227,7 +229,7 @@ pub fn run_hidden_powershell(script: &str) -> Result<String, String> {
 
     let output = cmd
         .output()
-        .map_err(|e| format!("Gagal menjalankan PowerShell: {e}"))?;
+        .map_err(|e| crate::i18n::err("Gagal menjalankan PowerShell", "Failed to run PowerShell", e))?;
 
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
@@ -278,7 +280,7 @@ pub fn run_hidden_powershell_with_stdin(script: &str, stdin_data: &str) -> Resul
          } else { '' }; \
          $__md_lines = if ($__md_payload.Length -gt 0) { @($__md_payload -split \"`r?`n\") } else { @() }; ";
     let full_script = format!("{PS_UTF8_PREAMBLE}{PAYLOAD_DECODER}{script}");
-    let mut cmd = Command::new("powershell");
+    let mut cmd = Command::new(sysbin::powershell_exe());
     cmd.args([
         "-NoProfile",
         "-NonInteractive",
@@ -295,7 +297,7 @@ pub fn run_hidden_powershell_with_stdin(script: &str, stdin_data: &str) -> Resul
 
     let mut child = cmd
         .spawn()
-        .map_err(|e| format!("Gagal memulai PowerShell: {e}"))?;
+        .map_err(|e| crate::i18n::err("Gagal memulai PowerShell", "Failed to start PowerShell", e))?;
 
     let b64_bytes = base64_encode(stdin_data.as_bytes()).into_bytes();
     let writer_handle = child.stdin.take().map(|mut stdin| {
@@ -307,7 +309,7 @@ pub fn run_hidden_powershell_with_stdin(script: &str, stdin_data: &str) -> Resul
 
     let output = child
         .wait_with_output()
-        .map_err(|e| format!("Gagal menunggu PowerShell: {e}"))?;
+        .map_err(|e| crate::i18n::err("Gagal menunggu PowerShell", "Failed to wait for PowerShell", e))?;
     if let Some(h) = writer_handle {
         let _ = h.join();
     }
@@ -332,7 +334,7 @@ fn fetch_nvidia_gpu_metric(has_nvidia_cache: &mut Option<bool>) -> Option<GpuMet
         return None;
     }
 
-    let mut cmd = Command::new("nvidia-smi");
+    let mut cmd = Command::new(sysbin::nvidia_smi_exe());
     cmd.args([
         "--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu",
         "--format=csv,noheader,nounits",
@@ -499,9 +501,9 @@ pub fn capture_snapshot(state: &Mutex<MonitorState>) -> Result<SystemSnapshot, S
         .map(|c| c.brand().trim().to_string())
         .unwrap_or_else(|| "Unknown CPU".to_string());
     let cpu_frequency_mhz = cpus.first().map(|c| c.frequency()).unwrap_or(0);
-    let cpu_cores: Vec<f32> = cpus.iter().map(|c| c.cpu_usage()).collect();
+    let cpu_cores: Vec<f32> = cpus.iter().map(|c| c.usage()).collect();
     let cpu_usage = guard.sys.global_cpu_usage();
-    let physical_cores = guard.sys.physical_core_count().unwrap_or(cpu_cores.len());
+    let physical_cores = System::physical_core_count().unwrap_or(cpu_cores.len());
 
     let memory_total = guard.sys.total_memory();
     let memory_used = guard.sys.used_memory();
@@ -616,7 +618,7 @@ pub fn capture_snapshot(state: &Mutex<MonitorState>) -> Result<SystemSnapshot, S
         hostname: guard.cached_hostname.clone(),
         os_version: guard.cached_os_version.clone(),
         kernel_version: guard.cached_kernel_version.clone(),
-        uptime_secs: System::uptime(),
+        uptime_secs: System::uptime().unwrap_or(0),
         username: guard.cached_username.clone(),
         is_admin: guard.is_admin,
         cpu_brand,
@@ -795,7 +797,7 @@ pub fn kill_process_by_pid(state: &Mutex<MonitorState>, pid: u32, kill_tree: boo
     }
 
     if kill_tree {
-        let mut cmd = Command::new("taskkill");
+        let mut cmd = Command::new(sysbin::system32_exe("taskkill.exe"));
         cmd.args(["/F", "/T", "/PID", &pid.to_string()]);
         #[cfg(windows)]
         cmd.creation_flags(CREATE_NO_WINDOW);
@@ -803,7 +805,7 @@ pub fn kill_process_by_pid(state: &Mutex<MonitorState>, pid: u32, kill_tree: boo
             if is_en() {
                 format!("Failed to execute taskkill: {e}")
             } else {
-                format!("Gagal menjalankan taskkill: {e}")
+                crate::i18n::err("Gagal menjalankan taskkill", "Failed to run taskkill", e)
             }
         })?;
         if out.status.success() {
@@ -821,7 +823,11 @@ pub fn kill_process_by_pid(state: &Mutex<MonitorState>, pid: u32, kill_tree: boo
                 if is_en() {
                     format!("Failed to terminate PID {} tree. Try running as Administrator.", pid)
                 } else {
-                    format!("Gagal menghentikan tree PID {}. Coba jalankan sebagai Admin.", pid)
+                    if is_en() {
+            format!("Failed to terminate PID tree {}. Try running as Administrator.", pid)
+        } else {
+            format!("Gagal menghentikan tree PID {}. Coba jalankan sebagai Admin.", pid)
+        }
                 }
             } else {
                 err
@@ -890,7 +896,7 @@ pub fn kill_all_processes_by_name(state: &Mutex<MonitorState>, name: &str) -> Re
         });
     }
 
-    let mut cmd = Command::new("taskkill");
+    let mut cmd = Command::new(sysbin::system32_exe("taskkill.exe"));
     cmd.args(["/F", "/T", "/IM", trimmed]);
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
@@ -899,7 +905,7 @@ pub fn kill_all_processes_by_name(state: &Mutex<MonitorState>, name: &str) -> Re
         if is_en() {
             format!("Failed to execute taskkill: {e}")
         } else {
-            format!("Gagal menjalankan taskkill: {e}")
+            crate::i18n::err("Gagal menjalankan taskkill", "Failed to run taskkill", e)
         }
     })?;
 
@@ -1003,8 +1009,30 @@ pub fn trim_ram_safe(state: &Mutex<MonitorState>) -> Result<RamTrimResult, Strin
 pub fn get_telemetry_history(state: &Mutex<MonitorState>, hours: u32) -> Result<Vec<HistoryPoint>, String> {
     let guard = state
         .lock()
-        .map_err(|_| "Gagal mengunci state monitor".to_string())?;
+        .map_err(|_| {
+            crate::i18n::tr(
+                "Gagal mengunci state monitor",
+                "Failed to lock monitor state",
+            )
+            .to_string()
+        })?;
     Ok(guard.history.query_hours(hours))
+}
+
+pub fn clear_telemetry_history(state: &Mutex<MonitorState>) -> Result<String, String> {
+    let mut guard = state.lock().map_err(|_| {
+        crate::i18n::tr(
+            "Gagal mengunci state monitor",
+            "Failed to lock monitor state",
+        )
+        .to_string()
+    })?;
+    guard.history.clear();
+    Ok(crate::i18n::tr(
+        "Riwayat telemetri 24 jam berhasil dihapus.",
+        "24-hour telemetry history cleared.",
+    )
+    .to_string())
 }
 
 /// Zero-overhead (< 0.05 ms) Auto-Booster matcher: scans already-refreshed sysinfo processes

@@ -7,6 +7,8 @@ use crate::models::{
 use crate::monitor::{
     check_is_admin, run_hidden_powershell, run_hidden_powershell_with_stdin, MonitorState,
 };
+use crate::cred_store;
+use crate::sysbin;
 use crate::win_telemetry::get_process_other_io_bytes;
 use chrono::{DateTime, Local, TimeZone, Utc};
 use md5::Md5;
@@ -961,7 +963,11 @@ pub fn remove_startup_item(id: &str) -> Result<String, String> {
             if is_en() {
                 format!("Failed to delete entry '{}': {e}", value_name)
             } else {
-                format!("Gagal menghapus entry '{}': {e}", value_name)
+                if is_en() {
+                    format!("Failed to delete entry '{}': {e}", value_name)
+                } else {
+                    format!("Gagal menghapus entry '{}': {e}", value_name)
+                }
             }
         })?;
         return Ok(if is_en() {
@@ -1047,14 +1053,14 @@ pub fn list_network_connections(state: &Mutex<MonitorState>) -> Result<Vec<Netwo
         }
     }
 
-    let mut cmd = Command::new("netstat");
+    let mut cmd = Command::new(sysbin::system32_exe("netstat.exe"));
     cmd.args(["-ano"]);
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
 
     let output = cmd
         .output()
-        .map_err(|e| format!("Gagal menjalankan netstat: {e}"))?;
+        .map_err(|e| crate::i18n::err("Gagal menjalankan netstat", "Failed to run netstat", e))?;
     let stdout = String::from_utf8_lossy(&output.stdout);
 
     let mut conns: Vec<NetworkConnection> = Vec::new();
@@ -1407,7 +1413,7 @@ if ($null -eq $tasks) { Write-Output "[]" } else { ConvertTo-Json -Compress -Inp
 "#;
     let out = run_hidden_powershell(script)?;
     parse_ps_json_array::<ScheduledTaskItem>(&out)
-        .map_err(|e| format!("Gagal mem-parsing Scheduled Tasks: {e}"))
+        .map_err(|e| crate::i18n::err("Gagal mem-parsing Scheduled Tasks", "Failed to parse Scheduled Tasks", e))
 }
 
 fn filetime_to_unix_secs(ft: u64) -> Option<i64> {
@@ -1504,7 +1510,7 @@ pub fn list_privacy_access(state: &Mutex<MonitorState>) -> Vec<PrivacyAccessEntr
         (names, paths)
     };
 
-    let boot_unix_secs = Utc::now().timestamp() - (sysinfo::System::uptime() as i64);
+    let boot_unix_secs = Utc::now().timestamp() - (sysinfo::System::uptime().unwrap_or(0) as i64);
 
     #[cfg(windows)]
     {
@@ -1633,7 +1639,7 @@ fn parse_ping_latency_ms(text: &str) -> Option<u32> {
 }
 
 fn ping_host_ms(host: &str) -> Option<u32> {
-    let mut cmd = Command::new("ping");
+    let mut cmd = Command::new(sysbin::system32_exe("ping.exe"));
     cmd.args(["-n", "1", "-w", "1500", host]);
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
@@ -1650,7 +1656,7 @@ pub fn get_network_diagnostics() -> NetworkDiagnostics {
     let mut rx_mbps = String::new();
     let mut tx_mbps = String::new();
 
-    let mut wlan_cmd = Command::new("netsh");
+    let mut wlan_cmd = Command::new(sysbin::system32_exe("netsh.exe"));
     wlan_cmd.args(["wlan", "show", "interfaces"]);
     #[cfg(windows)]
     wlan_cmd.creation_flags(CREATE_NO_WINDOW);
@@ -1751,7 +1757,7 @@ if ($null -eq $events) { Write-Output "[]" } else { ConvertTo-Json -Compress -In
 "#;
     let out = run_hidden_powershell(script)?;
     let mut items = parse_ps_json_array::<SystemEventItem>(&out)
-        .map_err(|e| format!("Gagal membaca Event Log Windows: {e}"))?;
+        .map_err(|e| crate::i18n::err("Gagal membaca Event Log Windows", "Failed to read Windows Event Log", e))?;
     // Safely truncate on Unicode scalar boundaries in Rust (never splits UTF-16 surrogate pairs)
     for ev in &mut items {
         if ev.message.is_empty() {
@@ -1764,10 +1770,7 @@ if ($null -eq $events) { Write-Output "[]" } else { ConvertTo-Json -Compress -In
     Ok(items)
 }
 
-pub async fn inspect_file_security(
-    path_str: String,
-    vt_api_key: Option<String>,
-) -> Result<FileSecurityReport, String> {
+pub async fn inspect_file_security(path_str: String) -> Result<FileSecurityReport, String> {
     let path_clone = path_str.trim().trim_matches('"').to_string();
     let base_report = tauri::async_runtime::spawn_blocking(move || -> Result<FileSecurityReport, String> {
         let p = Path::new(&path_clone);
@@ -1782,7 +1785,7 @@ pub async fn inspect_file_security(
             if is_en() {
                 format!("Failed to read file metadata: {e}")
             } else {
-                format!("Gagal membaca metadata file: {e}")
+                crate::i18n::err("Gagal membaca metadata file", "Failed to read file metadata", e)
             }
         })?;
         let size_bytes = meta.len();
@@ -1795,7 +1798,7 @@ pub async fn inspect_file_security(
             if is_en() {
                 format!("Failed to open file: {e}")
             } else {
-                format!("Gagal membuka file: {e}")
+                crate::i18n::err("Gagal membuka file", "Failed to open file", e)
             }
         })?;
         let mut md5_h = Md5::new();
@@ -1809,7 +1812,7 @@ pub async fn inspect_file_security(
                 if is_en() {
                     format!("Failed to read file: {e}")
                 } else {
-                    format!("Gagal membaca file: {e}")
+                    crate::i18n::err("Gagal membaca file", "Failed to read file", e)
                 }
             })?;
             if n == 0 {
@@ -1875,13 +1878,30 @@ if ($p.Length -gt 0) {
 
     let mut report = base_report;
 
-    if let Some(key) = vt_api_key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty()) {
+    if let Some(key) = cred_store::read_vt_api_key() {
         let url = format!("https://www.virustotal.com/api/v3/files/{}", report.sha256);
-        let client = reqwest::Client::builder()
+        let client = match reqwest::Client::builder()
             .https_only(true)
             .timeout(std::time::Duration::from_secs(10))
             .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
+        {
+            Ok(c) => c,
+            Err(e) => {
+                report.vt_result = Some(VirusTotalSummary {
+                    found: false,
+                    malicious: 0,
+                    suspicious: 0,
+                    harmless: 0,
+                    undetected: 0,
+                    message: if is_en() {
+                        format!("Failed to initialize secure HTTPS client for VirusTotal: {e}")
+                    } else {
+                        crate::i18n::err("Gagal menyiapkan klien HTTPS aman untuk VirusTotal", "Failed to initialize secure HTTPS client for VirusTotal", e)
+                    },
+                });
+                return Ok(report);
+            }
+        };
         match client.get(&url).header("x-apikey", key).send().await {
             Ok(resp) => {
                 let status = resp.status().as_u16();
@@ -1957,7 +1977,7 @@ if ($p.Length -gt 0) {
                     message: if is_en() {
                         format!("Failed to contact VirusTotal: {}", e)
                     } else {
-                        format!("Gagal menghubungi VirusTotal: {}", e)
+                        crate::i18n::err("Gagal menghubungi VirusTotal", "Failed to contact VirusTotal", e)
                     },
                 });
             }
@@ -1982,7 +2002,7 @@ if ($null -eq $rules) { Write-Output "[]" } else { ConvertTo-Json -Compress -Inp
 "#;
     let out = run_hidden_powershell(script)?;
     parse_ps_json_array::<FirewallRuleItem>(&out)
-        .map_err(|e| format!("Gagal membaca daftar rule Firewall: {e}"))
+        .map_err(|e| crate::i18n::err("Gagal membaca daftar rule Firewall", "Failed to read Firewall rules", e))
 }
 
 /// Prevents users from accidentally breaking Windows networking, Defender, or Windows Update via Firewall rules.
@@ -2161,13 +2181,13 @@ fn parse_arp_output(text: &str) -> Vec<LanDevice> {
 }
 
 pub fn scan_lan_devices() -> Result<Vec<LanDevice>, String> {
-    let mut cmd = Command::new("arp");
+    let mut cmd = Command::new(sysbin::system32_exe("arp.exe"));
     cmd.arg("-a");
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
     let out = cmd
         .output()
-        .map_err(|e| format!("Gagal menjalankan ARP scan: {e}"))?;
+        .map_err(|e| crate::i18n::err("Gagal menjalankan ARP scan", "Failed to run ARP scan", e))?;
     let text = String::from_utf8_lossy(&out.stdout);
     Ok(parse_arp_output(&text))
 }

@@ -1,4 +1,4 @@
-import type { AppLanguage } from "../types";
+import type { AppLanguage, TempUnit } from "../types";
 
 export function formatBytes(bytes: number, decimals = 1): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
@@ -7,6 +7,16 @@ export function formatBytes(bytes: number, decimals = 1): string {
   const sizes = ["B", "KB", "MB", "GB", "TB", "PB"];
   const i = Math.min(Math.floor(Math.log(bytes) / Math.log(k)), sizes.length - 1);
   return `${(bytes / Math.pow(k, i)).toFixed(dm)} ${sizes[i]}`;
+}
+
+export function formatTemp(
+  celsius: number | null | undefined,
+  unit: TempUnit = "C",
+  decimals = 0
+): string {
+  if (celsius == null || !Number.isFinite(celsius)) return "-";
+  const value = unit === "F" ? (celsius * 9) / 5 + 32 : celsius;
+  return `${value.toFixed(decimals)}°${unit}`;
 }
 
 export function formatSpeed(bytesPerSec: number): string {

@@ -1,7 +1,21 @@
 //! Native Windows Win32 & PDH telemetry — zero PowerShell spawning, sub-millisecond overhead.
 
+#[derive(Debug, Clone, Default)]
+pub struct NativeMemoryCounters {
+    pub total_physical_bytes: u64,
+    pub available_physical_bytes: u64,
+    pub used_physical_bytes: u64,
+    pub standby_cache_bytes: u64,
+    pub free_bytes: u64,
+    pub commit_total_bytes: u64,
+    pub commit_limit_bytes: u64,
+    pub kernel_paged_bytes: u64,
+    pub kernel_nonpaged_bytes: u64,
+}
+
 #[cfg(windows)]
 mod imp {
+    use super::NativeMemoryCounters;
     use crate::i18n::{is_en, tr};
     use crate::models::BatteryQuickInfo;
     use std::collections::HashMap;
@@ -56,11 +70,34 @@ mod imp {
     const PROCESS_SET_QUOTA: u32 = 0x0100;
     const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
 
+    #[repr(C)]
+    #[derive(Default)]
+    struct PerformanceInformation {
+        cb: u32,
+        commit_total: usize,
+        commit_limit: usize,
+        commit_peak: usize,
+        physical_total: usize,
+        physical_available: usize,
+        system_cache: usize,
+        kernel_total: usize,
+        kernel_paged: usize,
+        kernel_nonpaged: usize,
+        page_size: usize,
+        handle_count: u32,
+        process_count: u32,
+        thread_count: u32,
+    }
+
     #[link(name = "kernel32")]
     extern "system" {
         fn GetSystemPowerStatus(lp_system_power_status: *mut SystemPowerStatus) -> i32;
         fn OpenProcess(dw_desired_access: u32, b_inherit_handle: i32, dw_process_id: u32) -> *mut c_void;
         fn K32EmptyWorkingSet(h_process: *mut c_void) -> i32;
+        fn K32GetPerformanceInfo(
+            p_performance_information: *mut PerformanceInformation,
+            cb: u32,
+        ) -> i32;
         fn GetProcessIoCounters(h_process: *mut c_void, lp_io_counters: *mut IoCounters) -> i32;
         fn CreateToolhelp32Snapshot(dw_flags: u32, th32_process_id: u32) -> *mut c_void;
         fn Process32FirstW(h_snapshot: *mut c_void, lppe: *mut ProcessEntry32W) -> i32;
@@ -167,6 +204,39 @@ mod imp {
             CloseHandle(token);
             ok != 0 && elev.token_is_elevated != 0
         }
+    }
+
+    /// Queries physical RAM, standby cache, commit charge, and kernel pool counters natively (< 0.1ms).
+    pub fn get_memory_counters_native() -> Option<NativeMemoryCounters> {
+        let mut info = PerformanceInformation {
+            cb: std::mem::size_of::<PerformanceInformation>() as u32,
+            ..Default::default()
+        };
+        let ok = unsafe { K32GetPerformanceInfo(&mut info, info.cb) };
+        if ok == 0 || info.page_size == 0 {
+            return None;
+        }
+        let ps = info.page_size as u64;
+        let total = (info.physical_total as u64).saturating_mul(ps);
+        let avail = (info.physical_available as u64).saturating_mul(ps);
+        let used = total.saturating_sub(avail);
+        let standby = (info.system_cache as u64).saturating_mul(ps).min(avail);
+        let free = avail.saturating_sub(standby);
+        let commit_total = (info.commit_total as u64).saturating_mul(ps);
+        let commit_limit = (info.commit_limit as u64).saturating_mul(ps);
+        let kernel_paged = (info.kernel_paged as u64).saturating_mul(ps);
+        let kernel_nonpaged = (info.kernel_nonpaged as u64).saturating_mul(ps);
+        Some(NativeMemoryCounters {
+            total_physical_bytes: total,
+            available_physical_bytes: avail,
+            used_physical_bytes: used,
+            standby_cache_bytes: standby,
+            free_bytes: free,
+            commit_total_bytes: commit_total,
+            commit_limit_bytes: commit_limit,
+            kernel_paged_bytes: kernel_paged,
+            kernel_nonpaged_bytes: kernel_nonpaged,
+        })
     }
 
     /// Queries total Recycle Bin size (including recycled folders!) and item count natively (< 1ms, zero PowerShell).
@@ -1056,6 +1126,10 @@ mod imp {
         None
     }
 
+    pub fn get_memory_counters_native() -> Option<super::NativeMemoryCounters> {
+        None
+    }
+
     pub fn is_process_elevated_native() -> bool {
         false
     }
@@ -1103,9 +1177,10 @@ mod imp {
 
 pub use imp::{
     empty_recycle_bin_native, get_battery_native, get_gpu_adapter_static,
-    get_process_other_io_bytes, is_process_elevated_native, query_nvme_smart_native,
-    query_recycle_bin_native, shell_execute_open, shell_execute_open_with_args,
-    shell_execute_runas_with_args, trim_self_and_webview_memory, trim_working_sets, PdhTelemetry,
+    get_memory_counters_native, get_process_other_io_bytes, is_process_elevated_native,
+    query_nvme_smart_native, query_recycle_bin_native, shell_execute_open,
+    shell_execute_open_with_args, shell_execute_runas_with_args, trim_self_and_webview_memory,
+    trim_working_sets, PdhTelemetry,
 };
 #[cfg(test)]
 pub use imp::parse_nvme_health_log_page;
@@ -1128,6 +1203,10 @@ mod tests {
         let sample = pdh.sample();
         println!("PDH Sample: {:?}", sample);
         assert!(sample.disk_read_bytes_per_sec.is_some(), "Should read physical disk I/O");
+
+        let mem = get_memory_counters_native()
+            .expect("get_memory_counters_native should succeed on Windows");
+        assert!(mem.total_physical_bytes > 0 && mem.commit_limit_bytes > 0);
 
         let trimmed = trim_self_and_webview_memory();
         assert!(trimmed >= 1, "Should safely trim at least the current process");

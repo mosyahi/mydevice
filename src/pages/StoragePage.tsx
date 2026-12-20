@@ -42,14 +42,25 @@ import { StorageTreemap } from "../components/Treemap";
 
 interface StoragePageProps {
   language?: AppLanguage;
+  initialSubTab?: StorageTab;
   onToast: (type: "success" | "error" | "info", text: string) => void;
 }
 
 type StorageTab = "cleaner" | "analyzer" | "duplicates" | "devjunk" | "locks" | "apps";
 
-export const StoragePage: React.FC<StoragePageProps> = ({ language = "id", onToast }) => {
+export const StoragePage: React.FC<StoragePageProps> = ({
+  language = "id",
+  initialSubTab,
+  onToast,
+}) => {
   const en = language === "en";
-  const [subTab, setSubTab] = useState<StorageTab>("cleaner");
+  const [subTab, setSubTab] = useState<StorageTab>(initialSubTab ?? "cleaner");
+
+  useEffect(() => {
+    if (initialSubTab) {
+      setSubTab(initialSubTab);
+    }
+  }, [initialSubTab]);
 
   // Cleaner state
   const [categories, setCategories] = useState<CleanerCategory[]>([]);

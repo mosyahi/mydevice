@@ -3,13 +3,14 @@ import {
   Activity,
   Cpu,
   HardDrive,
-  ShieldCheck,
-  Wrench,
+  HeartPulse,
   HelpCircle,
-  ShieldAlert,
   Minimize2,
   PictureInPicture2,
   Settings,
+  ShieldAlert,
+  ShieldCheck,
+  Wrench,
 } from "lucide-react";
 import type { AppLanguage, NavTab } from "../types";
 import { t } from "../utils/i18n";
@@ -49,6 +50,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   }[] = [
     { id: "dashboard", label: t(language, "navOverview"), icon: Activity },
     { id: "processes", label: t(language, "navProcesses"), icon: Cpu },
+    { id: "health", label: t(language, "navHardwareHealth"), icon: HeartPulse },
     { id: "storage", label: t(language, "navStorage"), icon: HardDrive },
     {
       id: "security",
@@ -63,7 +65,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
   return (
     <aside className="w-56 shrink-0 bg-slate-900 border-r border-slate-800 flex flex-col justify-between select-none">
       <div>
-        {/* Navigation */}
         <nav className="p-2.5 space-y-0.5">
           {navItems.map((item) => {
             const Icon = item.icon;
@@ -71,6 +72,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             return (
               <button
                 key={item.id}
+                type="button"
                 onClick={() => onSelect(item.id)}
                 className={`relative w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-left text-[13px] font-medium transition cursor-pointer ${
                   active
@@ -143,9 +145,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
         <button
           onClick={onOpenSettings}
-          className="w-full flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-medium bg-slate-950 hover:bg-slate-800 text-slate-300 border border-slate-800 transition cursor-pointer"
+          className={`relative w-full flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-medium border transition cursor-pointer ${
+            activeTab === "settings"
+              ? "bg-slate-800 text-slate-50 border-slate-600 font-semibold"
+              : "bg-slate-950 hover:bg-slate-800 text-slate-300 border-slate-800"
+          }`}
         >
-          <Settings className="w-3.5 h-3.5 text-slate-400" />
+          {activeTab === "settings" && (
+            <span
+              className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r-full"
+              style={{ backgroundColor: "var(--accent-hex)" }}
+            />
+          )}
+          <Settings
+            className="w-3.5 h-3.5"
+            style={activeTab === "settings" ? { color: "var(--accent-hex)" } : undefined}
+          />
           {t(language, "settingsTitle")}
         </button>
 

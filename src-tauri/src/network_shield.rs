@@ -9,6 +9,7 @@ use crate::models::{
     NetworkAdapterDns,
 };
 use crate::monitor::{check_is_admin, run_hidden_powershell};
+use crate::sysbin;
 use chrono::Local;
 use serde::Deserialize;
 use std::fs;
@@ -285,7 +286,7 @@ pub fn inspect_hosts_file() -> Result<HostsReport, String> {
 }
 
 fn flush_dns_quiet() {
-    let mut cmd = Command::new("ipconfig");
+    let mut cmd = Command::new(sysbin::system32_exe("ipconfig.exe"));
     cmd.arg("/flushdns");
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
@@ -601,7 +602,7 @@ pub fn apply_dns_preset(interface_alias: &str, preset_id: &str) -> Result<Action
     };
 
     if preset.id == "dhcp" {
-        let mut cmd = Command::new("netsh");
+        let mut cmd = Command::new(sysbin::system32_exe("netsh.exe"));
         cmd.args([
             "interface",
             "ip",
@@ -619,7 +620,7 @@ pub fn apply_dns_preset(interface_alias: &str, preset_id: &str) -> Result<Action
             return Err(if !err.is_empty() { err } else { stdout });
         }
     } else {
-        let mut set_cmd = Command::new("netsh");
+        let mut set_cmd = Command::new(sysbin::system32_exe("netsh.exe"));
         set_cmd.args([
             "interface",
             "ip",
@@ -640,7 +641,7 @@ pub fn apply_dns_preset(interface_alias: &str, preset_id: &str) -> Result<Action
         }
 
         if !preset.secondary.is_empty() {
-            let mut add_cmd = Command::new("netsh");
+            let mut add_cmd = Command::new(sysbin::system32_exe("netsh.exe"));
             add_cmd.args([
                 "interface",
                 "ip",

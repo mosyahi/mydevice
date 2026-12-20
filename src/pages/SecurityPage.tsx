@@ -51,6 +51,7 @@ import { formatBytes } from "../utils/format";
 
 interface SecurityPageProps {
   language?: AppLanguage;
+  initialSubTab?: SecurityTab;
   watchdogEvents: WatchdogEvent[];
   onClearWatchdog: () => void;
   onToast: (type: "success" | "error" | "info", text: string) => void;
@@ -71,12 +72,19 @@ type SecurityTab =
 
 export const SecurityPage: React.FC<SecurityPageProps> = ({
   language = "id",
+  initialSubTab,
   watchdogEvents,
   onClearWatchdog,
   onToast,
 }) => {
   const en = language === "en";
-  const [subTab, setSubTab] = useState<SecurityTab>("audit");
+  const [subTab, setSubTab] = useState<SecurityTab>(initialSubTab ?? "audit");
+
+  useEffect(() => {
+    if (initialSubTab) {
+      setSubTab(initialSubTab);
+    }
+  }, [initialSubTab]);
 
   const [firewallRules, setFirewallRules] = useState<FirewallRuleItem[]>([]);
   const [loadingFirewall, setLoadingFirewall] = useState(false);
@@ -134,11 +142,37 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
   const [loadingEvents, setLoadingEvents] = useState(false);
 
   const [filePath, setFilePath] = useState("");
-  const [vtApiKey, setVtApiKey] = useState(
-    () => localStorage.getItem("mydevice_vt_apikey") || ""
-  );
+  const [vtKeyInput, setVtKeyInput] = useState("");
+  const [hasSavedVtKey, setHasSavedVtKey] = useState(false);
+  const [savingVtKey, setSavingVtKey] = useState(false);
   const [scanningFile, setScanningFile] = useState(false);
   const [fileReport, setFileReport] = useState<FileSecurityReport | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const legacyKey = localStorage.getItem("mydevice_vt_apikey");
+        if (legacyKey !== null) {
+          const trimmed = legacyKey.trim();
+          if (trimmed) {
+            await api.saveVtApiKey(trimmed);
+            localStorage.removeItem("mydevice_vt_apikey");
+            if (!cancelled) setHasSavedVtKey(true);
+            return;
+          }
+          localStorage.removeItem("mydevice_vt_apikey");
+        }
+        const exists = await api.hasVtApiKey();
+        if (!cancelled) setHasSavedVtKey(exists);
+      } catch {
+        // Leave state unchanged if credential manager check fails
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const loadAudit = async () => {
     setLoadingAudit(true);
@@ -435,6 +469,56 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
     }
   };
 
+  const handleSaveVtKey = async () => {
+    if (savingVtKey) return;
+    const trimmed = vtKeyInput.trim();
+    if (!trimmed) {
+      onToast(
+        "info",
+        en ? "Enter a VirusTotal API Key first." : "Masukkan API Key VirusTotal terlebih dahulu."
+      );
+      return;
+    }
+    setSavingVtKey(true);
+    try {
+      await api.saveVtApiKey(trimmed);
+      localStorage.removeItem("mydevice_vt_apikey");
+      setVtKeyInput("");
+      setHasSavedVtKey(true);
+      onToast(
+        "success",
+        en
+          ? "API Key saved securely in Windows Credential Manager."
+          : "API Key disimpan aman di Windows Credential Manager."
+      );
+    } catch (e) {
+      onToast("error", String(e));
+    } finally {
+      setSavingVtKey(false);
+    }
+  };
+
+  const handleClearVtKey = async () => {
+    if (savingVtKey) return;
+    setSavingVtKey(true);
+    try {
+      await api.clearVtApiKey();
+      localStorage.removeItem("mydevice_vt_apikey");
+      setVtKeyInput("");
+      setHasSavedVtKey(false);
+      onToast(
+        "info",
+        en
+          ? "VirusTotal API Key removed from Windows Credential Manager."
+          : "API Key VirusTotal dihapus dari Windows Credential Manager."
+      );
+    } catch (e) {
+      onToast("error", String(e));
+    } finally {
+      setSavingVtKey(false);
+    }
+  };
+
   const handleScanFile = async (overridePath?: string) => {
     const p = (overridePath ?? filePath).trim();
     if (!p) {
@@ -443,10 +527,18 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
     }
     const reqId = ++fileScanReqIdRef.current;
     setFilePath(p);
-    localStorage.setItem("mydevice_vt_apikey", vtApiKey);
     setScanningFile(true);
     try {
-      const rep = await api.scanFileSecurity(p, vtApiKey);
+      const pendingKey = vtKeyInput.trim();
+      if (pendingKey) {
+        await api.saveVtApiKey(pendingKey);
+        localStorage.removeItem("mydevice_vt_apikey");
+        if (reqId === fileScanReqIdRef.current) {
+          setVtKeyInput("");
+          setHasSavedVtKey(true);
+        }
+      }
+      const rep = await api.scanFileSecurity(p);
       if (reqId === fileScanReqIdRef.current) {
         setFileReport(rep);
       }
@@ -1430,16 +1522,48 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
               </span>
               <input
                 type="password"
-                value={vtApiKey}
-                onChange={(e) => setVtApiKey(e.target.value)}
+                value={vtKeyInput}
+                onChange={(e) => setVtKeyInput(e.target.value)}
+                autoComplete="off"
                 placeholder={
-                  en
+                  hasSavedVtKey
+                    ? en
+                      ? "Saved — enter a new key to replace..."
+                      : "Tersimpan — isi key baru untuk mengganti..."
+                    : en
                     ? "Paste free API Key from virustotal.com..."
                     : "Tempel API Key gratis dari virustotal.com..."
                 }
-                className="flex-1 min-w-[260px] px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-xs text-slate-200 font-mono focus:outline-none focus:border-cyan-500/60"
+                className="flex-1 min-w-[240px] px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-xs text-slate-200 font-mono focus:outline-none focus:border-cyan-500/60"
               />
+              <button
+                type="button"
+                onClick={handleSaveVtKey}
+                disabled={savingVtKey || !vtKeyInput.trim()}
+                className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-xs font-medium text-slate-200 border border-slate-700/80 cursor-pointer"
+              >
+                {en ? "Save Key" : "Simpan Key"}
+              </button>
+              {hasSavedVtKey && (
+                <button
+                  type="button"
+                  onClick={handleClearVtKey}
+                  disabled={savingVtKey}
+                  className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 disabled:opacity-50 text-xs font-medium text-rose-300 border border-rose-500/35 cursor-pointer"
+                >
+                  <Trash2 className="w-3 h-3" />
+                  {en ? "Clear Key" : "Hapus Key"}
+                </button>
+              )}
             </div>
+            {hasSavedVtKey && (
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/35 text-[11px] font-medium text-emerald-300">
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                {en
+                  ? "API Key stored securely in Windows Credential Manager"
+                  : "API Key tersimpan aman di Windows Credential Manager"}
+              </div>
+            )}
           </div>
 
           {fileReport && (

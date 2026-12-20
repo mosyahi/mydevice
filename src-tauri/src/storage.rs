@@ -4,6 +4,7 @@ use crate::models::{
     DuplicateScanResult, InstalledApp, StorageAnalysis, StorageEntry, WingetOutdatedApp,
     WingetUpgradeList,
 };
+use crate::sysbin;
 use crate::win_telemetry::{
     empty_recycle_bin_native, is_process_elevated_native, query_recycle_bin_native,
     shell_execute_open_with_args,
@@ -538,7 +539,7 @@ fn is_safe_cleaner_root(root: &Path) -> bool {
 
 #[cfg(windows)]
 fn is_windows_service_running(service_name: &str) -> bool {
-    let mut cmd = Command::new("sc");
+    let mut cmd = Command::new(sysbin::system32_exe("sc.exe"));
     cmd.args(["query", service_name]);
     cmd.creation_flags(CREATE_NO_WINDOW);
     match cmd.output() {
@@ -552,7 +553,7 @@ fn is_windows_service_running(service_name: &str) -> bool {
 
 #[cfg(windows)]
 fn is_windows_service_stopped(service_name: &str) -> bool {
-    let mut cmd = Command::new("sc");
+    let mut cmd = Command::new(sysbin::system32_exe("sc.exe"));
     cmd.args(["query", service_name]);
     cmd.creation_flags(CREATE_NO_WINDOW);
     match cmd.output() {
@@ -577,7 +578,7 @@ impl WindowsUpdateServiceGuard {
         {
             for svc in ["wuauserv", "bits"] {
                 if is_windows_service_running(svc) {
-                    let mut cmd = Command::new("sc");
+                    let mut cmd = Command::new(sysbin::system32_exe("sc.exe"));
                     cmd.args(["stop", svc]);
                     cmd.creation_flags(CREATE_NO_WINDOW);
                     let _ = cmd.output();
@@ -605,7 +606,7 @@ impl Drop for WindowsUpdateServiceGuard {
         #[cfg(windows)]
         {
             for svc in &self.stopped_services {
-                let mut cmd = Command::new("sc");
+                let mut cmd = Command::new(sysbin::system32_exe("sc.exe"));
                 cmd.args(["start", svc]);
                 cmd.creation_flags(CREATE_NO_WINDOW);
                 let _ = cmd.output();
@@ -1712,7 +1713,7 @@ pub fn parse_winget_upgrade_output(raw: &str) -> Vec<WingetOutdatedApp> {
 pub fn check_winget_updates() -> WingetUpgradeList {
     let start = Instant::now();
 
-    let mut ver_cmd = Command::new("winget");
+    let mut ver_cmd = Command::new(sysbin::winget_exe());
     ver_cmd.arg("--version");
     #[cfg(windows)]
     ver_cmd.creation_flags(CREATE_NO_WINDOW);
@@ -1736,7 +1737,7 @@ pub fn check_winget_updates() -> WingetUpgradeList {
         }
     };
 
-    let mut cmd = Command::new("winget");
+    let mut cmd = Command::new(sysbin::winget_exe());
     cmd.args([
         "upgrade",
         "--accept-source-agreements",
@@ -1802,7 +1803,7 @@ pub fn upgrade_winget_app(package_id: &str) -> Result<ActionResponse, String> {
         .into());
     }
 
-    let mut cmd = Command::new("winget");
+    let mut cmd = Command::new(sysbin::winget_exe());
     cmd.args([
         "upgrade",
         "--id",

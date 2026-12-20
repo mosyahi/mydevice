@@ -16,6 +16,13 @@ import {
   CornerDownLeft,
   MemoryStick,
   Stethoscope,
+  BatteryCharging,
+  Monitor,
+  Lock,
+  Package,
+  FileSearch,
+  EyeOff,
+  Settings,
 } from "lucide-react";
 import type { AppLanguage, NavTab } from "../types";
 
@@ -31,7 +38,7 @@ export interface PaletteCommand {
 interface CommandPaletteProps {
   language: AppLanguage;
   onClose: () => void;
-  onNavigate: (tab: NavTab) => void;
+  onNavigate: (tab: NavTab, subTab?: string) => void;
   onQuickAction: (action: string) => void;
   onTrimRam: () => void;
   onOpenDiagnose: () => void;
@@ -62,12 +69,25 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     () => [
       { id: "nav_dash", label: en ? "Open System Overview (Dashboard)" : "Buka System Overview (Dashboard)", category: en ? "Navigation" : "Navigasi", keywords: "home dashboard overview cpu ram", icon: Activity, run: () => onNavigate("dashboard") },
       { id: "nav_proc", label: en ? "Open Process Manager & Dev Port Killer" : "Buka Process Manager & Dev Port Killer", category: en ? "Navigation" : "Navigasi", keywords: "task manager kill port 3000 5173 brave chrome ram", icon: Cpu, run: () => onNavigate("processes") },
-      { id: "nav_stor", label: en ? "Open Storage, Cleaner, File Lock & Winget Updater" : "Buka Storage, Cleaner, Pengunci File & Winget Updater", category: en ? "Navigation" : "Navigasi", keywords: "disk cleaner treemap duplicate node_modules apps file lock unlock winget update", icon: HardDrive, run: () => onNavigate("storage") },
-      { id: "nav_sec", label: en ? "Open Security Center, DNS Switcher & Hosts Shield" : "Buka Security Center, DNS Switcher & Hosts Shield", category: en ? "Navigation" : "Navigasi", keywords: "security defender firewall port wifi lan privacy dns cloudflare adguard hosts hijack", icon: ShieldCheck, run: () => onNavigate("security") },
-      { id: "nav_tools", label: en ? "Open System Tools, Auto-Booster, Wattage & Wake-Lock" : "Buka System Tools, Auto-Booster, Daya Watt & Wake-Lock", category: en ? "Navigation" : "Navigasi", keywords: "ssd smart battery watt power plan privacy telemetry auto booster game rules insomnia sleep wake lock", icon: Wrench, run: () => onNavigate("tools") },
+      { id: "nav_bat", label: en ? "Open Battery Health & Live Power" : "Buka Battery Health & Daya Real-Time", category: "Hardware Health", keywords: "battery baterai watt voltage cycle health wake lock sleep power plan", icon: BatteryCharging, run: () => onNavigate("health", "battery") },
+      { id: "nav_ssd", label: en ? "Open SSD / Storage Health (S.M.A.R.T.)" : "Buka SSD / Storage Health (S.M.A.R.T.)", category: "Hardware Health", keywords: "ssd hdd nvme sata smart wear temp suhu disk health", icon: HardDrive, run: () => onNavigate("health", "ssd") },
+      { id: "nav_ram", label: en ? "Open RAM Health & DIMM Slots" : "Buka RAM Health & Detail Slot DIMM", category: "Hardware Health", keywords: "ram memory dimm ddr5 ddr4 commit charge whea mdsched pressure", icon: MemoryStick, run: () => onNavigate("health", "ram") },
+      { id: "nav_therm", label: en ? "Open Thermal, GPU Driver & Refresh Rate" : "Buka Thermal, Driver GPU & Refresh Rate", category: "Hardware Health", keywords: "thermal suhu throttling gpu driver refresh rate hz 60 144 display", icon: Flame, run: () => onNavigate("health", "thermal") },
+      { id: "nav_stab", label: en ? "Open System Stability & Crash History" : "Buka Stabilitas Sistem & Riwayat Crash", category: "Hardware Health", keywords: "stability stabilitas crash hang bsod bugcheck kernel power 41", icon: Shield, run: () => onNavigate("health", "stability") },
+      { id: "nav_specs", label: en ? "Open Device Specifications" : "Buka Spesifikasi Perangkat", category: "Hardware Health", keywords: "specs spesifikasi hardware cpu gpu bios motherboard os", icon: Monitor, run: () => onNavigate("health", "specs") },
+      { id: "nav_stor", label: en ? "Open Safe Cleaner" : "Buka Safe Cleaner", category: "Storage & Clean", keywords: "disk cleaner sampah temp recycle bin", icon: HardDrive, run: () => onNavigate("storage", "cleaner") },
+      { id: "nav_locks", label: en ? "Open File Lock Hunter" : "Buka File Lock Hunter", category: "Storage & Clean", keywords: "file lock unlock pengunci restart manager", icon: Lock, run: () => onNavigate("storage", "locks") },
+      { id: "nav_apps", label: en ? "Open Installed Apps & Winget Updater" : "Buka Installed Apps & Winget Updater", category: "Storage & Clean", keywords: "installed apps uninstall winget update", icon: Package, run: () => onNavigate("storage", "apps") },
+      { id: "nav_sec", label: en ? "Open Security Audit & Watchdog" : "Buka Audit Keamanan & Watchdog", category: "Security", keywords: "security defender audit watchdog threat startup", icon: ShieldCheck, run: () => onNavigate("security", "audit") },
+      { id: "nav_dns", label: en ? "Open DNS Speed Switcher & Hosts Shield" : "Buka DNS Speed Switcher & Hosts Shield", category: "Security", keywords: "dns cloudflare adguard hosts hijack", icon: Globe, run: () => onNavigate("security", "dns") },
+      { id: "nav_scan", label: en ? "Open File Scanner (VirusTotal)" : "Buka File Scanner (VirusTotal)", category: "Security", keywords: "virustotal vt hash sha256 blake3 scanner", icon: FileSearch, run: () => onNavigate("security", "scanner") },
+      { id: "nav_tools", label: en ? "Open Auto-Booster & Quick Actions" : "Buka Auto-Booster & Aksi Cepat", category: "System Tools", keywords: "auto booster game rules power plan quick action", icon: Wrench, run: () => onNavigate("tools", "booster") },
+      { id: "nav_priv", label: en ? "Open Privacy Hardening Tweaker" : "Buka Privacy Hardening Tweaker", category: "System Tools", keywords: "privacy telemetry hardening windows", icon: EyeOff, run: () => onNavigate("tools", "privacy") },
       { id: "nav_help", label: en ? "Open Help, Guide & Tutorial" : "Buka Bantuan, Panduan & Tutorial", category: en ? "Navigation" : "Navigasi", keywords: "help tutorial faq guide shortcut github", icon: HelpCircle, run: () => onNavigate("help") },
+      { id: "nav_settings", label: en ? "Open Application Settings & Widget Studio" : "Buka Pengaturan Aplikasi & Widget Studio", category: en ? "Navigation" : "Navigasi", keywords: "settings pengaturan tema widget hud opacity tray alert startup", icon: Settings, run: () => onNavigate("settings") },
       { id: "act_diag", label: en ? 'Quick Diagnose: "Why Is My Laptop Slow / Hot?"' : 'Diagnosa Cepat: "Kenapa Laptop Lemot / Panas?"', category: en ? "Quick Action" : "Aksi Cepat", keywords: "diagnose diagnosa lemot panas slow hot lag bottleneck", icon: Stethoscope, run: onOpenDiagnose },
       { id: "act_ram", label: en ? "Safe RAM Trim (Free Idle Working Sets)" : "Trim RAM Aman (Bebaskan Memori Mengendap)", category: en ? "Quick Action" : "Aksi Cepat", keywords: "ram trim memory free clean boost working set", icon: MemoryStick, run: onTrimRam },
+      { id: "act_mdsched", label: en ? "Open Windows Memory Diagnostic (mdsched)" : "Buka Windows Memory Diagnostic (mdsched)", category: en ? "Quick Action" : "Aksi Cepat", keywords: "mdsched memory test tes ram diagnostic bsod", icon: MemoryStick, run: () => onQuickAction("open_memory_diagnostic") },
       { id: "act_focus", label: en ? "Toggle Focus / Gaming Mode" : "Toggle Focus / Gaming Mode", category: en ? "Quick Action" : "Aksi Cepat", keywords: "focus gaming high performance hud", icon: Flame, run: onToggleFocus },
       { id: "act_widget", label: en ? "Toggle Mini Floating HUD Widget" : "Toggle Mini Floating HUD Widget", category: en ? "Quick Action" : "Aksi Cepat", keywords: "widget hud overlay floating", icon: PictureInPicture2, run: onToggleWidget },
       { id: "act_dns", label: en ? "Flush Windows DNS Cache" : "Flush DNS Cache Windows", category: en ? "Quick Action" : "Aksi Cepat", keywords: "dns flush internet jaringan network", icon: Globe, run: () => onQuickAction("flush_dns") },

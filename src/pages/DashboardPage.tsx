@@ -41,8 +41,9 @@ import type {
   PrivacyAccessEntry,
   SecurityAuditReport,
   SystemSnapshot,
+  TempUnit,
 } from "../types";
-import { formatBytes, formatSpeed, formatUptime } from "../utils/format";
+import { formatBytes, formatSpeed, formatTemp, formatUptime } from "../utils/format";
 import { ACCENT_HEX_MAP, t } from "../utils/i18n";
 import { Sparkline } from "../components/Sparkline";
 
@@ -50,13 +51,14 @@ interface DashboardPageProps {
   snapshot: SystemSnapshot | null;
   accentTheme: AccentTheme;
   language: AppLanguage;
+  tempUnit?: TempUnit;
   focusMode: boolean;
   cpuHistory: number[];
   ramHistory: number[];
   gpuHistory: number[];
   netDownHistory: number[];
   netUpHistory: number[];
-  onNavigate: (tab: NavTab) => void;
+  onNavigate: (tab: NavTab, subTab?: string) => void;
   onToggleFocusMode: () => void;
   onTrimRam: () => void;
   onOpenDiagnose: () => void;
@@ -78,12 +80,14 @@ interface SecondaryCacheData {
 }
 
 let dashboardSecondaryCache: SecondaryCacheData | null = null;
+let dashboardSecondaryCacheLang: AppLanguage | null = null;
 const SECONDARY_CACHE_TTL_MS = 120_000;
 
 export const DashboardPage: React.FC<DashboardPageProps> = ({
   snapshot,
   accentTheme,
   language,
+  tempUnit = "C",
   focusMode,
   cpuHistory,
   ramHistory,
@@ -132,6 +136,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     if (
       !force &&
       dashboardSecondaryCache &&
+      dashboardSecondaryCacheLang === language &&
       Date.now() - dashboardSecondaryCache.ts < SECONDARY_CACHE_TTL_MS
     ) {
       return;
@@ -167,6 +172,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         cleanableBytes: quickJunk,
         startupCount: startups.length,
       };
+      dashboardSecondaryCacheLang = language;
     } finally {
       setLoadingSecondary(false);
     }
@@ -182,20 +188,16 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       });
   }, []);
 
-  // Re-fetch localized security audit summary when language changes
+  // Re-fetch localized secondary cache when language changes
   const prevLangRef = React.useRef<AppLanguage>(language);
   useEffect(() => {
     if (prevLangRef.current === language) return;
     prevLangRef.current = language;
+    dashboardSecondaryCache = null;
+    dashboardSecondaryCacheLang = null;
     api
       .setAppLanguage(language)
-      .then(() => api.runSecurityAudit())
-      .then((sec) => {
-        setSecurityAudit(sec);
-        if (dashboardSecondaryCache) {
-          dashboardSecondaryCache = { ...dashboardSecondaryCache, securityAudit: sec };
-        }
-      })
+      .then(() => loadSecondaryTelemetry(true))
       .catch(() => {});
   }, [language]);
 
@@ -320,7 +322,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           </button>
           {snapshot.battery && (
             <button
-              onClick={() => onNavigate("tools")}
+              onClick={() => onNavigate("health", "battery")}
               className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-xs text-slate-300 transition cursor-pointer"
             >
               {snapshot.battery.isCharging ? (
@@ -558,7 +560,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               </div>
               <div>
                 {snapshot.gpu?.temperatureC != null
-                  ? `${snapshot.gpu.temperatureC.toFixed(0)}°C`
+                  ? formatTemp(snapshot.gpu.temperatureC, tempUnit)
                   : snapshot.gpu?.source || "-"}
               </div>
             </div>
@@ -777,7 +779,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                       <span className="font-medium text-slate-200">{dh.friendlyName}</span>
                       <span className="text-slate-500 ml-1.5">
                         {dh.mediaType}
-                        {dh.temperatureC != null ? ` • ${dh.temperatureC}°C` : ""}
+                        {dh.temperatureC != null ? ` • ${formatTemp(dh.temperatureC, tempUnit)}` : ""}
                       </span>
                     </div>
                     <span
@@ -955,7 +957,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                   key={idx}
                   className="px-2 py-0.5 rounded bg-slate-950 border border-slate-800 text-[11px] font-mono text-slate-300"
                 >
-                  {tItem.label}: <strong className="text-amber-400">{tItem.celsius.toFixed(0)}°C</strong>
+                  {tItem.label}: <strong className="text-amber-400">{formatTemp(tItem.celsius, tempUnit)}</strong>
                 </span>
               ))}
             </div>
@@ -1008,7 +1010,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           </div>
 
           <button
-            onClick={() => onNavigate("tools")}
+            onClick={() => onNavigate("health", "specs")}
             className="pt-2.5 border-t border-slate-800 flex items-center justify-between text-[11px] font-medium text-slate-400 hover:text-slate-100 cursor-pointer"
           >
             <span>
