@@ -456,6 +456,18 @@ pub struct DiskHealthInfo {
     pub power_on_hours: Option<u64>,
     pub read_errors: Option<u64>,
     pub write_errors: Option<u64>,
+    #[serde(default)]
+    pub total_bytes_written: Option<u64>,
+    #[serde(default)]
+    pub total_bytes_read: Option<u64>,
+    #[serde(default)]
+    pub available_spare_percent: Option<u8>,
+    #[serde(default)]
+    pub unsafe_shutdowns: Option<u64>,
+    #[serde(default)]
+    pub media_errors: Option<u64>,
+    #[serde(default)]
+    pub trim_enabled: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -464,6 +476,53 @@ pub struct PowerPlanInfo {
     pub guid: String,
     pub name: String,
     pub is_active: bool,
+    #[serde(default)]
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OemThermalOption {
+    pub id: u32,
+    pub label: String,
+    pub subtitle: String,
+    pub accent: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OemThermalState {
+    pub vendor: String,
+    pub model_hint: String,
+    pub active_mode_id: u32,
+    pub requires_admin: bool,
+    pub modes: Vec<OemThermalOption>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatteryWearPoint {
+    pub date: String,
+    pub health_percent: f32,
+    pub full_charge_mwh: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceDriverIssue {
+    pub name: String,
+    pub device_class: String,
+    pub manufacturer: String,
+    pub error_code: u32,
+    pub error_summary: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceDriverHealthReport {
+    pub total_devices: usize,
+    pub error_count: usize,
+    pub issues: Vec<DeviceDriverIssue>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -490,6 +549,8 @@ pub struct BatteryHealthReport {
     pub power_watts: Option<f32>,
     #[serde(default)]
     pub drain_level: String,
+    #[serde(default)]
+    pub wear_history: Vec<BatteryWearPoint>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -526,6 +587,8 @@ pub struct PrivacyTweakItem {
     pub description: String,
     pub is_hardened: bool,
     pub status_label: String,
+    #[serde(default)]
+    pub category: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -825,4 +888,41 @@ pub struct WakeLockReport {
     pub elapsed_ms: u128,
     pub message: String,
     pub entries: Vec<WakeLockEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActiveShieldConfig {
+    pub lolbins_guard: bool,
+    pub outbound_c2_guard: bool,
+    pub hosts_persistence_guard: bool,
+    pub arp_mitm_guard: bool,
+    #[serde(default)]
+    pub whitelist: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActiveShieldAlert {
+    pub fingerprint: String,
+    pub sensor: String,
+    pub severity: String,
+    pub title: String,
+    pub detail: String,
+    pub pid: Option<u32>,
+    pub process_name: Option<String>,
+    pub exe_path: Option<String>,
+    pub remote_addr: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActiveShieldScanResult {
+    pub alerts: Vec<ActiveShieldAlert>,
+    pub gateway_ip: Option<String>,
+    pub gateway_mac: Option<String>,
+    pub hosts_hash: String,
+    pub scanned_processes: usize,
+    pub scanned_connections: usize,
+    pub scan_duration_ms: u64,
 }

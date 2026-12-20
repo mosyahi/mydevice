@@ -2,6 +2,34 @@
 
 All notable changes to **MyDevice** are documented here.
 
+## [3.2.0] - 2026-12-20
+
+### Added
+- **Signed Auto-Updater (`Restart to Update`):** Integrated official Tauri v2 `tauri-plugin-updater` and `tauri-plugin-process` with Ed25519 signature verification against GitHub Releases (`latest.json` + `.sig`, zero API rate limits). Clicking **Restart to Update** in the Titlebar downloads, verifies, installs passively, and relaunches automatically.
+- **Post-Update "What's New" Banner & Modal:** Shows a dismissible update banner after upgrading so users can review release notes in one click (without bothering first-time installs).
+- **Active Shield (Real-Time Local Protection):** Added dedicated `active_shield.rs` engine with 5 toggleable sensors complementing Windows Defender — *LOLBins & Temp/Downloads execution*, *Outbound C2 / suspicious port monitor* (`iphlpapi.dll`), *Hosts `BLAKE3` integrity & Startup persistence*, *Wi-Fi ARP / MITM gateway MAC guard* (`GetIpForwardTable` + `GetIpNetTable`), and *Camera/Mic privacy log* — plus 1-click containment (*Block Firewall*, *End Process*, *Check Hash*, *Allow/Whitelist*).
+- **Titlebar Alert Center:** Added a unified notification bell popover combining Active Shield detections and system warnings (CPU/RAM/Temp/Battery) with read/clear actions.
+- **Adaptive Power Mode & OEM Thermal Control:** Added dynamic `powrprof.dll` **Windows Power Mode Overlays** (*Best Efficiency* / *Balanced* / *Best Performance*) for Modern Standby laptops (classic `powercfg` plans remain automatic on desktops), plus auto-detected **Lenovo LOQ/Legion OEM Thermal Mode** (`Quiet` / `Balance` / `Performance`) via `LENOVO_GAMEZONE_DATA` WMI.
+- **Redesigned System Tools & Privacy Hardening (14 Tweaks):** Grouped quick actions (including **Restart Explorer**), streamlined Auto-Booster Command Center, and expanded reversible HKCU privacy controls from 4 to 14 tweaks across 3 categories (including *Show File Extensions*, *Block Silent Bloatware*, *Clipboard Cloud Sync*, and *Windows Recall Guard*) with live Privacy Score and 1-click *Apply All Safe*.
+- **Hardware Health+ & 1-Click `Optimize Now`:** Added a Unified Device Health Score (`0–100`) banner with clickable status pills, **NVMe Deep S.M.A.R.T.** (TBW, Total Read, Media Errors, Unsafe Shutdowns, Available Spare %, NTFS TRIM status), local **Battery Wear History** sparkline, **Session Peak Thermal & Throttling** tracker, **Device Manager Driver Error Checker** (`ConfigManagerErrorCode != 0`), and a safe 1-click **Optimize Now** button on Overview (*Trim RAM* + *24h-protected Temp clean* + *Flush DNS*).
+- **Optional Periodic Support Prompt:** Respectful Saweria modal shown at most once every 30 days after 5+ opens (paused during Focus/Auto-Booster, with permanent opt-out).
+
+### Performance
+- **Native Win32 Migrations:** Replaced periodic PowerShell battery polling with `powrprof.dll::CallNtPowerInformation`, migrated Storage/Cleaner/Duplicate directory walking to parallel Win32 `FindFirstFileExW` (`FindExInfoBasic` + `FIND_FIRST_EX_LARGE_FETCH` + Rayon) with 256 KB BLAKE3 buffers, and switched TCP/UDP connection listing to native `iphlpapi.dll` (`GetExtendedTcpTable` / `GetExtendedUdpTable`).
+- **Caching & Parallelism:** Added 750 ms `MonitorState` snapshot cache, 45 s Security Audit TTL cache, 60 s driver check cache, 30-minute community stats cache, and parallelized Network Diagnostics via `std::thread::scope`.
+- **Frontend Efficiency:** Memoized 24-hour chart calculations (`useMemo`), lazy-loaded Storage & Security sub-tabs, wrapped `Titlebar`/`Sidebar` in `React.memo`, added `isVisible` hide-to-tray polling guards, and moved `jwalk` to non-Windows targets.
+
+### Fixed
+- **Native Flush DNS on Windows 11 24H2+/25H2:** Switched DNS flushing to native `dnsapi.dll::DnsFlushResolverCache()` so **Flush DNS** works instantly without elevation (falling back to `ipconfig /flushdns` with clear error reporting).
+- **AC Bypass / Conservation Mode Badge:** Battery Health and Mini HUD now accurately show `AC Bypass / Conservation Mode` when plugged in at `0.0 W` instead of mislabeling as charging.
+- **Anti-403 GitHub Updates & Community Stats:** Added non-API `releases/latest` redirect fallback for update checks and disk cache + CDN `img.shields.io` JSON fallback so Download & Star badges remain visible under API rate limits.
+- **Mini HUD, Settings & Specs Polish:** Fixed Light Mode text contrast across all 4 HUD presets, true frameless transparency, System Tray *Unlock Mini HUD Click-Through*, 64-bit GPU VRAM in Specs, dynamic `getVersion()` label in Help, and simplified Settings Tab 5 (*Auto-Clean & Reset*).
+
+### Security
+- **Main-Window IPC Gate:** Enforced `ensure_main_window` across 25 privileged backend Tauri commands.
+- **Hardened Execution & Path Validation:** Removed relative binary fallbacks in `sysbin.rs`, qualified `powercfg.exe` and `manage-bde.exe`, added strict Startup Registry/folder allowlists and Registry-verified uninstaller launch, enforced UNC/control-char/reparse-point/cloud-only guards across file/storage/firewall/lock paths, moved battery reports to `%LOCALAPPDATA%\MyDevice\reports`, and required printable ASCII for stored API keys.
+- **Dynamic System32 DLL Loading:** Loaded optional Win32 APIs (`PowerGetEffectiveOverlayScheme`, `PowerSetActiveOverlayScheme`, `DnsFlushResolverCache`) strictly from System32 using `LOAD_LIBRARY_SEARCH_SYSTEM32`.
+
 ## [3.1.0] - 2026-12-20
 
 ### Added

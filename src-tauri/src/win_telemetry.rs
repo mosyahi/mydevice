@@ -13,6 +13,24 @@ pub struct NativeMemoryCounters {
     pub kernel_nonpaged_bytes: u64,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct NativeBatteryLiveState {
+    pub ac_on_line: bool,
+    pub battery_present: bool,
+    pub charging: bool,
+    pub discharging: bool,
+    pub max_capacity_mwh: u64,
+    pub remaining_capacity_mwh: u64,
+    pub rate_mw: i32,
+    pub charge_percent: u8,
+}
+
+#[derive(Debug, Clone)]
+pub struct NativeWalkFile {
+    pub path: std::path::PathBuf,
+    pub size: u64,
+}
+
 #[cfg(windows)]
 mod imp {
     use super::NativeMemoryCounters;
@@ -587,6 +605,50 @@ mod imp {
         Some((best_name, vram_mb))
     }
 
+    pub fn get_all_gpu_registry_vram_mb() -> std::collections::HashMap<String, u64> {
+        let mut map = std::collections::HashMap::new();
+        let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+        let Ok(class_key) = hklm
+            .open_subkey(r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}")
+        else {
+            return map;
+        };
+
+        for sub_name in class_key.enum_keys().flatten() {
+            if !sub_name.starts_with("00") {
+                continue;
+            }
+            let Ok(sub) = class_key.open_subkey(&sub_name) else {
+                continue;
+            };
+            let Ok(desc): Result<String, _> = sub.get_value("DriverDesc") else {
+                continue;
+            };
+            let desc_key = desc.trim().to_ascii_lowercase();
+            if desc_key.is_empty() {
+                continue;
+            }
+            let mem_bytes = sub
+                .get_raw_value("HardwareInformation.qwMemorySize")
+                .ok()
+                .and_then(|v| parse_reg_u64(&v.bytes))
+                .or_else(|| {
+                    sub.get_raw_value("HardwareInformation.MemorySize")
+                        .ok()
+                        .and_then(|v| parse_reg_u64(&v.bytes))
+                })
+                .unwrap_or(0);
+            if mem_bytes > 0 {
+                let vram_mb = mem_bytes.saturating_add(524_288) / 1_048_576;
+                let entry = map.entry(desc_key).or_insert(0);
+                if vram_mb > *entry {
+                    *entry = vram_mb;
+                }
+            }
+        }
+        map
+    }
+
     // -------------------------------------------------------------------------
     // 3. Persistent Native PDH Query (pdh.dll) for Physical Disk I/O & GPU
     // -------------------------------------------------------------------------
@@ -923,6 +985,10 @@ mod imp {
         pub wear_percent: Option<u32>,
         pub power_on_hours: Option<u64>,
         pub media_errors: Option<u64>,
+        pub available_spare_percent: Option<u8>,
+        pub data_units_read: Option<u64>,
+        pub data_units_written: Option<u64>,
+        pub unsafe_shutdowns: Option<u64>,
     }
 
     #[repr(C)]
@@ -958,15 +1024,25 @@ mod imp {
         } else {
             None
         };
+        let available_spare_percent = if log[3] <= 100 { Some(log[3]) } else { None };
+        let data_units_read = Some(u64::from_le_bytes([
+            log[32], log[33], log[34], log[35], log[36], log[37], log[38], log[39],
+        ]));
+        let data_units_written = Some(u64::from_le_bytes([
+            log[48], log[49], log[50], log[51], log[52], log[53], log[54], log[55],
+        ]));
         let wear_percent = Some(log[5] as u32);
         let poh = u64::from_le_bytes([
             log[128], log[129], log[130], log[131], log[132], log[133], log[134], log[135],
         ]);
         let power_on_hours = if poh > 0 { Some(poh) } else { None };
+        let unsafe_shutdowns = Some(u64::from_le_bytes([
+            log[144], log[145], log[146], log[147], log[148], log[149], log[150], log[151],
+        ]));
         let media_errors = Some(u64::from_le_bytes([
             log[160], log[161], log[162], log[163], log[164], log[165], log[166], log[167],
         ]));
-        if temperature_c.is_none() && power_on_hours.is_none() {
+        if temperature_c.is_none() && power_on_hours.is_none() && data_units_written == Some(0) {
             return None;
         }
         Some(NvmeSmartFallback {
@@ -974,6 +1050,10 @@ mod imp {
             wear_percent,
             power_on_hours,
             media_errors,
+            available_spare_percent,
+            data_units_read,
+            data_units_written,
+            unsafe_shutdowns,
         })
     }
 
@@ -1083,6 +1163,917 @@ mod imp {
         }
         result
     }
+
+    // -------------------------------------------------------------------------
+    // 4. Native Battery Live State via powrprof.dll!CallNtPowerInformation
+    //    (Zero PowerShell, < 0.2ms per poll!)
+    // -------------------------------------------------------------------------
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct SystemBatteryStateRaw {
+        ac_on_line: u8,
+        battery_present: u8,
+        charging: u8,
+        discharging: u8,
+        spare1: [u8; 3],
+        tag: u8,
+        max_capacity: u32,
+        remaining_capacity: u32,
+        rate: i32,
+        estimated_time: u32,
+        default_alert1: u32,
+        default_alert2: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+    pub struct WinGuid {
+        data1: u32,
+        data2: u16,
+        data3: u16,
+        data4: [u8; 8],
+    }
+
+    pub fn parse_guid_str(s: &str) -> Option<WinGuid> {
+        let clean = s.trim();
+        let parts: Vec<&str> = clean.split('-').collect();
+        if parts.len() != 5
+            || parts[0].len() != 8
+            || parts[1].len() != 4
+            || parts[2].len() != 4
+            || parts[3].len() != 4
+            || parts[4].len() != 12
+        {
+            return None;
+        }
+        let data1 = u32::from_str_radix(parts[0], 16).ok()?;
+        let data2 = u16::from_str_radix(parts[1], 16).ok()?;
+        let data3 = u16::from_str_radix(parts[2], 16).ok()?;
+        let mut data4 = [0u8; 8];
+        for i in 0..2 {
+            data4[i] = u8::from_str_radix(&parts[3][i * 2..i * 2 + 2], 16).ok()?;
+        }
+        for i in 0..6 {
+            data4[2 + i] = u8::from_str_radix(&parts[4][i * 2..i * 2 + 2], 16).ok()?;
+        }
+        Some(WinGuid {
+            data1,
+            data2,
+            data3,
+            data4,
+        })
+    }
+
+    pub fn format_guid_str(g: &WinGuid) -> String {
+        format!(
+            "{:08x}-{:04x}-{:04x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+            g.data1,
+            g.data2,
+            g.data3,
+            g.data4[0],
+            g.data4[1],
+            g.data4[2],
+            g.data4[3],
+            g.data4[4],
+            g.data4[5],
+            g.data4[6],
+            g.data4[7],
+        )
+    }
+
+    #[link(name = "powrprof")]
+    extern "system" {
+        fn CallNtPowerInformation(
+            information_level: u32,
+            input_buffer: *const c_void,
+            input_buffer_length: u32,
+            output_buffer: *mut c_void,
+            output_buffer_length: u32,
+        ) -> i32;
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetModuleHandleW(lp_module_name: *const u16) -> *mut c_void;
+        fn LoadLibraryExW(
+            lp_lib_file_name: *const u16,
+            h_file: *mut c_void,
+            dw_flags: u32,
+        ) -> *mut c_void;
+        fn GetProcAddress(h_module: *mut c_void, lp_proc_name: *const u8) -> *const c_void;
+    }
+
+    const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x0000_0800;
+
+    type GetOverlayFn = unsafe extern "system" fn(*mut WinGuid) -> u32;
+    type SetOverlayFn = unsafe extern "system" fn(*const WinGuid) -> u32;
+
+    static POWER_OVERLAY_FNS: std::sync::OnceLock<(Option<GetOverlayFn>, Option<SetOverlayFn>)> =
+        std::sync::OnceLock::new();
+
+    fn power_overlay_fns() -> (Option<GetOverlayFn>, Option<SetOverlayFn>) {
+        *POWER_OVERLAY_FNS.get_or_init(|| {
+            let dll: Vec<u16> = "powrprof.dll\0".encode_utf16().collect();
+            let hmod = unsafe {
+                let h = GetModuleHandleW(dll.as_ptr());
+                if !h.is_null() {
+                    h
+                } else {
+                    LoadLibraryExW(dll.as_ptr(), ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32)
+                }
+            };
+            if hmod.is_null() {
+                return (None, None);
+            }
+            let get_ptr =
+                unsafe { GetProcAddress(hmod, b"PowerGetEffectiveOverlayScheme\0".as_ptr()) };
+            let set_ptr =
+                unsafe { GetProcAddress(hmod, b"PowerSetActiveOverlayScheme\0".as_ptr()) };
+            let get_fn = if !get_ptr.is_null() {
+                Some(unsafe { std::mem::transmute::<*const c_void, GetOverlayFn>(get_ptr) })
+            } else {
+                None
+            };
+            let set_fn = if !set_ptr.is_null() {
+                Some(unsafe { std::mem::transmute::<*const c_void, SetOverlayFn>(set_ptr) })
+            } else {
+                None
+            };
+            (get_fn, set_fn)
+        })
+    }
+
+    pub fn get_power_overlay_scheme() -> Option<String> {
+        let (get_fn, _) = power_overlay_fns();
+        let f = get_fn?;
+        let mut guid = WinGuid::default();
+        let rc = unsafe { f(&mut guid) };
+        if rc == 0 {
+            Some(format_guid_str(&guid))
+        } else {
+            None
+        }
+    }
+
+    pub fn set_power_overlay_scheme(guid_str: &str) -> Result<(), String> {
+        let (_, set_fn) = power_overlay_fns();
+        let f = set_fn.ok_or_else(|| "Overlay API unavailable".to_string())?;
+        let guid = parse_guid_str(guid_str)
+            .ok_or_else(|| "Invalid overlay GUID".to_string())?;
+        let rc = unsafe { f(&guid) };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(format!("PowerSetActiveOverlayScheme failed (code {rc})"))
+        }
+    }
+
+    type DnsFlushFn = unsafe extern "system" fn() -> i32;
+    static DNS_FLUSH_FN: std::sync::OnceLock<Option<DnsFlushFn>> = std::sync::OnceLock::new();
+
+    /// Flushes Windows DNS Resolver Cache natively via `dnsapi.dll!DnsFlushResolverCache`.
+    /// Works without elevation on Windows 11 24H2+/25H2 where `ipconfig /flushdns` requires Admin.
+    pub fn flush_dns_resolver_cache_native() -> bool {
+        let f_opt = *DNS_FLUSH_FN.get_or_init(|| {
+            let dll: Vec<u16> = "dnsapi.dll\0".encode_utf16().collect();
+            let hmod = unsafe {
+                let h = GetModuleHandleW(dll.as_ptr());
+                if !h.is_null() {
+                    h
+                } else {
+                    LoadLibraryExW(dll.as_ptr(), ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32)
+                }
+            };
+            if hmod.is_null() {
+                return None;
+            }
+            let ptr_fn = unsafe { GetProcAddress(hmod, b"DnsFlushResolverCache\0".as_ptr()) };
+            if ptr_fn.is_null() {
+                None
+            } else {
+                Some(unsafe { std::mem::transmute::<*const c_void, DnsFlushFn>(ptr_fn) })
+            }
+        });
+        match f_opt {
+            Some(f) => unsafe { f() != 0 },
+            None => false,
+        }
+    }
+
+    pub fn get_battery_live_state_native() -> Option<super::NativeBatteryLiveState> {
+        let mut raw = SystemBatteryStateRaw::default();
+        let status = unsafe {
+            CallNtPowerInformation(
+                5, // SystemBatteryState
+                ptr::null(),
+                0,
+                &mut raw as *mut _ as *mut c_void,
+                std::mem::size_of::<SystemBatteryStateRaw>() as u32,
+            )
+        };
+        if status != 0 {
+            return None;
+        }
+        let mut sps = SystemPowerStatus::default();
+        let pct = unsafe {
+            if GetSystemPowerStatus(&mut sps) != 0 && sps.battery_life_percent <= 100 {
+                sps.battery_life_percent
+            } else if raw.max_capacity > 0 {
+                ((raw.remaining_capacity as f64 / raw.max_capacity as f64) * 100.0)
+                    .round()
+                    .clamp(0.0, 100.0) as u8
+            } else {
+                0
+            }
+        };
+        Some(super::NativeBatteryLiveState {
+            ac_on_line: raw.ac_on_line != 0,
+            battery_present: raw.battery_present != 0,
+            charging: raw.charging != 0,
+            discharging: raw.discharging != 0,
+            max_capacity_mwh: raw.max_capacity as u64,
+            remaining_capacity_mwh: raw.remaining_capacity as u64,
+            rate_mw: raw.rate,
+            charge_percent: pct,
+        })
+    }
+
+    // -------------------------------------------------------------------------
+    // 5. Native Fast Directory Walker via kernel32!FindFirstFileExW
+    //    (FindExInfoBasic + FIND_FIRST_EX_LARGE_FETCH, ZERO per-file stat syscalls!)
+    // -------------------------------------------------------------------------
+
+    #[repr(C)]
+    #[derive(Copy, Clone)]
+    struct FileTimeW {
+        dw_low_date_time: u32,
+        dw_high_date_time: u32,
+    }
+
+    #[repr(C)]
+    struct Win32FindDataW {
+        dw_file_attributes: u32,
+        ft_creation_time: FileTimeW,
+        ft_last_access_time: FileTimeW,
+        ft_last_write_time: FileTimeW,
+        n_file_size_high: u32,
+        n_file_size_low: u32,
+        dw_reserved0: u32,
+        dw_reserved1: u32,
+        c_file_name: [u16; 260],
+        c_alternate_file_name: [u16; 14],
+    }
+
+    const FILE_ATTRIBUTE_DIRECTORY_W: u32 = 0x10;
+    const FILE_ATTRIBUTE_REPARSE_POINT_W: u32 = 0x0400;
+    const FILE_ATTRIBUTE_CLOUD_MASK_W: u32 = 0x0000_1000 | 0x0004_0000 | 0x0040_0000;
+    const FIND_EX_INFO_BASIC: u32 = 1;
+    const FIND_EX_SEARCH_NAME_MATCH: u32 = 0;
+    const FIND_FIRST_EX_LARGE_FETCH: u32 = 2;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn FindFirstFileExW(
+            lp_file_name: *const u16,
+            f_info_level_id: u32,
+            lp_find_file_data: *mut Win32FindDataW,
+            f_search_op: u32,
+            lp_search_filter: *mut c_void,
+            dw_additional_flags: u32,
+        ) -> *mut c_void;
+        fn FindNextFileW(h_find_file: *mut c_void, lp_find_file_data: *mut Win32FindDataW) -> i32;
+        fn FindClose(h_find_file: *mut c_void) -> i32;
+    }
+
+    #[inline]
+    fn filetime_to_unix_secs(ft: FileTimeW) -> u64 {
+        let ticks = ((ft.dw_high_date_time as u64) << 32) | (ft.dw_low_date_time as u64);
+        const WINDOWS_TO_UNIX_EPOCH_SECS: u64 = 11_644_473_600;
+        let secs = ticks / 10_000_000;
+        secs.saturating_sub(WINDOWS_TO_UNIX_EPOCH_SECS)
+    }
+
+    #[inline]
+    fn find_name_to_os_string(buf: &[u16; 260]) -> std::ffi::OsString {
+        use std::os::windows::ffi::OsStringExt;
+        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        std::ffi::OsString::from_wide(&buf[..len])
+    }
+
+    #[inline]
+    fn is_dot_or_dotdot(buf: &[u16; 260]) -> bool {
+        (buf[0] == b'.' as u16 && buf[1] == 0)
+            || (buf[0] == b'.' as u16 && buf[1] == b'.' as u16 && buf[2] == 0)
+    }
+
+    fn make_search_pattern(dir: &std::path::Path) -> Vec<u16> {
+        use std::os::windows::ffi::OsStrExt;
+        let mut s = dir.as_os_str().to_os_string();
+        let bytes = dir.to_string_lossy();
+        if !bytes.ends_with('\\') && !bytes.ends_with('/') {
+            s.push("\\");
+        }
+        s.push("*");
+        let mut wide: Vec<u16> = s.encode_wide().collect();
+        wide.push(0);
+        wide
+    }
+
+    pub fn scan_dir_stats_native(root: &std::path::Path, min_age_secs: u64) -> (u64, usize) {
+        if !root.exists() {
+            return (0, 0);
+        }
+        let now_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let cutoff_secs = if min_age_secs > 0 {
+            now_secs.saturating_sub(min_age_secs)
+        } else {
+            u64::MAX
+        };
+
+        let mut total_bytes: u64 = 0;
+        let mut count: usize = 0;
+        let mut stack: Vec<std::path::PathBuf> = vec![root.to_path_buf()];
+
+        while let Some(dir) = stack.pop() {
+            let pattern = make_search_pattern(&dir);
+            let mut data: Win32FindDataW = unsafe { std::mem::zeroed() };
+            let handle = unsafe {
+                FindFirstFileExW(
+                    pattern.as_ptr(),
+                    FIND_EX_INFO_BASIC,
+                    &mut data,
+                    FIND_EX_SEARCH_NAME_MATCH,
+                    ptr::null_mut(),
+                    FIND_FIRST_EX_LARGE_FETCH,
+                )
+            };
+            if handle == INVALID_HANDLE_VALUE || handle.is_null() {
+                continue;
+            }
+            loop {
+                if !is_dot_or_dotdot(&data.c_file_name) {
+                    let attrs = data.dw_file_attributes;
+                    if (attrs & FILE_ATTRIBUTE_REPARSE_POINT_W) == 0 {
+                        if (attrs & FILE_ATTRIBUTE_DIRECTORY_W) != 0 {
+                            stack.push(dir.join(find_name_to_os_string(&data.c_file_name)));
+                        } else if (attrs & FILE_ATTRIBUTE_CLOUD_MASK_W) == 0 {
+                            let mod_secs = filetime_to_unix_secs(data.ft_last_write_time);
+                            if mod_secs <= cutoff_secs {
+                                let size = ((data.n_file_size_high as u64) << 32)
+                                    | (data.n_file_size_low as u64);
+                                total_bytes = total_bytes.saturating_add(size);
+                                count += 1;
+                            }
+                        }
+                    }
+                }
+                if unsafe { FindNextFileW(handle, &mut data) } == 0 {
+                    break;
+                }
+            }
+            unsafe {
+                FindClose(handle);
+            }
+        }
+        (total_bytes, count)
+    }
+
+    pub fn walk_local_files_native(
+        root: &std::path::Path,
+        skip_dir_fn: &(dyn Fn(&std::path::Path) -> bool + Sync),
+    ) -> (Vec<super::NativeWalkFile>, usize) {
+        use rayon::prelude::*;
+        let mut files: Vec<super::NativeWalkFile> = Vec::new();
+        let mut dir_count: usize = 0;
+        let mut subdirs: Vec<std::path::PathBuf> = Vec::new();
+
+        // Walk root level first so we can fan out top-level subdirectories across Rayon workers
+        let pattern = make_search_pattern(root);
+        let mut data: Win32FindDataW = unsafe { std::mem::zeroed() };
+        let handle = unsafe {
+            FindFirstFileExW(
+                pattern.as_ptr(),
+                FIND_EX_INFO_BASIC,
+                &mut data,
+                FIND_EX_SEARCH_NAME_MATCH,
+                ptr::null_mut(),
+                FIND_FIRST_EX_LARGE_FETCH,
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE || handle.is_null() {
+            return (files, 0);
+        }
+        loop {
+            if !is_dot_or_dotdot(&data.c_file_name) {
+                let attrs = data.dw_file_attributes;
+                if (attrs & FILE_ATTRIBUTE_REPARSE_POINT_W) == 0 {
+                    let child = root.join(find_name_to_os_string(&data.c_file_name));
+                    if (attrs & FILE_ATTRIBUTE_DIRECTORY_W) != 0 {
+                        if !skip_dir_fn(&child) {
+                            dir_count += 1;
+                            subdirs.push(child);
+                        }
+                    } else if (attrs & FILE_ATTRIBUTE_CLOUD_MASK_W) == 0 {
+                        let size = ((data.n_file_size_high as u64) << 32)
+                            | (data.n_file_size_low as u64);
+                        files.push(super::NativeWalkFile {
+                            path: child,
+                            size,
+                        });
+                    }
+                }
+            }
+            if unsafe { FindNextFileW(handle, &mut data) } == 0 {
+                break;
+            }
+        }
+        unsafe {
+            FindClose(handle);
+        }
+
+        let sub_results: Vec<(Vec<super::NativeWalkFile>, usize)> = subdirs
+            .into_par_iter()
+            .map(|start_dir| {
+                let mut local_files = Vec::new();
+                let mut local_dirs = 0usize;
+                let mut stack = vec![start_dir];
+                while let Some(dir) = stack.pop() {
+                    let pat = make_search_pattern(&dir);
+                    let mut fd: Win32FindDataW = unsafe { std::mem::zeroed() };
+                    let h = unsafe {
+                        FindFirstFileExW(
+                            pat.as_ptr(),
+                            FIND_EX_INFO_BASIC,
+                            &mut fd,
+                            FIND_EX_SEARCH_NAME_MATCH,
+                            ptr::null_mut(),
+                            FIND_FIRST_EX_LARGE_FETCH,
+                        )
+                    };
+                    if h == INVALID_HANDLE_VALUE || h.is_null() {
+                        continue;
+                    }
+                    loop {
+                        if !is_dot_or_dotdot(&fd.c_file_name) {
+                            let attrs = fd.dw_file_attributes;
+                            if (attrs & FILE_ATTRIBUTE_REPARSE_POINT_W) == 0 {
+                                let child = dir.join(find_name_to_os_string(&fd.c_file_name));
+                                if (attrs & FILE_ATTRIBUTE_DIRECTORY_W) != 0 {
+                                    if !skip_dir_fn(&child) {
+                                        local_dirs += 1;
+                                        stack.push(child);
+                                    }
+                                } else if (attrs & FILE_ATTRIBUTE_CLOUD_MASK_W) == 0 {
+                                    let size = ((fd.n_file_size_high as u64) << 32)
+                                        | (fd.n_file_size_low as u64);
+                                    local_files.push(super::NativeWalkFile {
+                                        path: child,
+                                        size,
+                                    });
+                                }
+                            }
+                        }
+                        if unsafe { FindNextFileW(h, &mut fd) } == 0 {
+                            break;
+                        }
+                    }
+                    unsafe {
+                        FindClose(h);
+                    }
+                }
+                (local_files, local_dirs)
+            })
+            .collect();
+
+        for (mut lf, ld) in sub_results {
+            files.append(&mut lf);
+            dir_count += ld;
+        }
+        (files, dir_count)
+    }
+
+    // -------------------------------------------------------------------------
+    // 6. Native Network Connections via iphlpapi.dll (GetExtendedTcpTable/UdpTable)
+    //    (Zero netstat.exe spawning, locale-independent, < 0.3ms!)
+    // -------------------------------------------------------------------------
+
+    #[repr(C)]
+    #[derive(Copy, Clone)]
+    struct MibTcpRowOwnerPid {
+        dw_state: u32,
+        dw_local_addr: u32,
+        dw_local_port: u32,
+        dw_remote_addr: u32,
+        dw_remote_port: u32,
+        dw_owning_pid: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Copy, Clone)]
+    struct MibTcp6RowOwnerPid {
+        uc_local_addr: [u8; 16],
+        dw_local_scope_id: u32,
+        dw_local_port: u32,
+        uc_remote_addr: [u8; 16],
+        dw_remote_scope_id: u32,
+        dw_remote_port: u32,
+        dw_state: u32,
+        dw_owning_pid: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Copy, Clone)]
+    struct MibUdpRowOwnerPid {
+        dw_local_addr: u32,
+        dw_local_port: u32,
+        dw_owning_pid: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Copy, Clone)]
+    struct MibUdp6RowOwnerPid {
+        uc_local_addr: [u8; 16],
+        dw_local_scope_id: u32,
+        dw_local_port: u32,
+        dw_owning_pid: u32,
+    }
+
+    #[link(name = "iphlpapi")]
+    extern "system" {
+        fn GetExtendedTcpTable(
+            p_tcp_table: *mut c_void,
+            pdw_size: *mut u32,
+            b_order: i32,
+            ul_af: u32,
+            table_class: u32,
+            reserved: u32,
+        ) -> u32;
+        fn GetExtendedUdpTable(
+            p_udp_table: *mut c_void,
+            pdw_size: *mut u32,
+            b_order: i32,
+            ul_af: u32,
+            table_class: u32,
+            reserved: u32,
+        ) -> u32;
+        fn GetIpForwardTable(
+            p_ip_forward_table: *mut c_void,
+            pdw_size: *mut u32,
+            b_order: i32,
+        ) -> u32;
+        fn GetIpNetTable(
+            p_ip_net_table: *mut c_void,
+            pdw_size: *mut u32,
+            b_order: i32,
+        ) -> u32;
+    }
+
+    #[repr(C)]
+    #[derive(Copy, Clone)]
+    struct MibIpForwardRow {
+        dw_forward_dest: u32,
+        dw_forward_mask: u32,
+        dw_forward_policy: u32,
+        dw_forward_next_hop: u32,
+        dw_forward_if_index: u32,
+        dw_forward_type: u32,
+        dw_forward_proto: u32,
+        dw_forward_age: u32,
+        dw_forward_next_hop_as: u32,
+        dw_forward_metric1: u32,
+        dw_forward_metric2: u32,
+        dw_forward_metric3: u32,
+        dw_forward_metric4: u32,
+        dw_forward_metric5: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Copy, Clone)]
+    struct MibIpNetRow {
+        dw_index: u32,
+        dw_phys_addr_len: u32,
+        b_phys_addr: [u8; 8],
+        dw_addr: u32,
+        dw_type: u32,
+    }
+
+    pub fn get_default_gateway_arp_native() -> Option<(String, String)> {
+        // 1. Find default IPv4 gateway route with lowest metric1
+        let mut fwd_size: u32 = 0;
+        let rc = unsafe { GetIpForwardTable(ptr::null_mut(), &mut fwd_size, 0) };
+        if rc != 122 && rc != 0 {
+            return None;
+        }
+        let mut fwd_buf = vec![0u8; fwd_size.max(64) as usize];
+        if unsafe { GetIpForwardTable(fwd_buf.as_mut_ptr() as *mut c_void, &mut fwd_size, 0) } != 0 {
+            return None;
+        }
+        let num_entries =
+            u32::from_ne_bytes(fwd_buf.get(0..4)?.try_into().ok()?) as usize;
+        let row_size = std::mem::size_of::<MibIpForwardRow>();
+        let mut best_gw: Option<(u32, u32, u32)> = None; // (metric, ip, if_index)
+        for i in 0..num_entries {
+            let off = 4 + i * row_size;
+            if off + row_size > fwd_buf.len() {
+                break;
+            }
+            let row = unsafe { ptr::read_unaligned(fwd_buf.as_ptr().add(off) as *const MibIpForwardRow) };
+            if row.dw_forward_dest == 0 && row.dw_forward_mask == 0 && row.dw_forward_next_hop != 0 {
+                let candidate = (row.dw_forward_metric1, row.dw_forward_next_hop, row.dw_forward_if_index);
+                if best_gw.map(|b| candidate.0 < b.0).unwrap_or(true) {
+                    best_gw = Some(candidate);
+                }
+            }
+        }
+        let (_, gw_ip_u32, gw_if_index) = best_gw?;
+
+        // 2. Look up gateway MAC in ARP cache via GetIpNetTable
+        let mut net_size: u32 = 0;
+        let rc2 = unsafe { GetIpNetTable(ptr::null_mut(), &mut net_size, 0) };
+        if rc2 != 122 && rc2 != 0 {
+            return None;
+        }
+        let mut net_buf = vec![0u8; net_size.max(64) as usize];
+        if unsafe { GetIpNetTable(net_buf.as_mut_ptr() as *mut c_void, &mut net_size, 0) } != 0 {
+            return None;
+        }
+        let net_entries =
+            u32::from_ne_bytes(net_buf.get(0..4)?.try_into().ok()?) as usize;
+        let net_row_size = std::mem::size_of::<MibIpNetRow>();
+        let mut fallback_mac: Option<[u8; 6]> = None;
+        let mut exact_mac: Option<[u8; 6]> = None;
+
+        for i in 0..net_entries {
+            let off = 4 + i * net_row_size;
+            if off + net_row_size > net_buf.len() {
+                break;
+            }
+            let row = unsafe { ptr::read_unaligned(net_buf.as_ptr().add(off) as *const MibIpNetRow) };
+            if row.dw_addr == gw_ip_u32
+                && row.dw_phys_addr_len == 6
+                && (row.dw_type == 3 || row.dw_type == 4)
+            {
+                let mac = [
+                    row.b_phys_addr[0],
+                    row.b_phys_addr[1],
+                    row.b_phys_addr[2],
+                    row.b_phys_addr[3],
+                    row.b_phys_addr[4],
+                    row.b_phys_addr[5],
+                ];
+                if mac == [0u8; 6] || mac == [0xffu8; 6] {
+                    continue;
+                }
+                if row.dw_index == gw_if_index {
+                    exact_mac = Some(mac);
+                    break;
+                }
+                fallback_mac = Some(mac);
+            }
+        }
+        let mac = exact_mac.or(fallback_mac)?;
+        let gw_ip = std::net::Ipv4Addr::from(gw_ip_u32.to_le_bytes()).to_string();
+        let gw_mac = format!(
+            "{:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}",
+            mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]
+        );
+        Some((gw_ip, gw_mac))
+    }
+
+    #[inline]
+    fn net_port_to_host(raw: u32) -> u16 {
+        u16::from_be((raw & 0xFFFF) as u16)
+    }
+
+    #[inline]
+    fn tcp_state_name(state: u32) -> &'static str {
+        match state {
+            1 => "CLOSED",
+            2 => "LISTENING",
+            3 => "SYN_SENT",
+            4 => "SYN_RCVD",
+            5 => "ESTABLISHED",
+            6 => "FIN_WAIT1",
+            7 => "FIN_WAIT2",
+            8 => "CLOSE_WAIT",
+            9 => "CLOSING",
+            10 => "LAST_ACK",
+            11 => "TIME_WAIT",
+            12 => "DELETE_TCB",
+            _ => "UNKNOWN",
+        }
+    }
+
+    #[inline]
+    fn ipv4_str(addr_le: u32) -> String {
+        std::net::Ipv4Addr::from(addr_le.to_ne_bytes()).to_string()
+    }
+
+    #[inline]
+    fn ipv6_str(bytes: [u8; 16]) -> String {
+        format!("[{}]", std::net::Ipv6Addr::from(bytes))
+    }
+
+    pub fn get_network_connections_native(
+        pid_map: &HashMap<u32, String>,
+    ) -> Option<Vec<crate::models::NetworkConnection>> {
+        const AF_INET: u32 = 2;
+        const AF_INET6: u32 = 23;
+        const TCP_TABLE_OWNER_PID_ALL: u32 = 5;
+        const UDP_TABLE_OWNER_PID: u32 = 1;
+        const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
+
+        let proc_name = |pid: u32| -> String {
+            pid_map
+                .get(&pid)
+                .cloned()
+                .unwrap_or_else(|| if pid == 0 { "System Idle".into() } else { format!("PID {}", pid) })
+        };
+
+        let mut conns = Vec::with_capacity(256);
+
+        // TCP IPv4
+        let mut size: u32 = 0;
+        let rc = unsafe {
+            GetExtendedTcpTable(ptr::null_mut(), &mut size, 1, AF_INET, TCP_TABLE_OWNER_PID_ALL, 0)
+        };
+        if (rc == ERROR_INSUFFICIENT_BUFFER || rc == 0) && size >= 4 {
+            let mut buf = vec![0u8; size.saturating_add(4096) as usize];
+            let mut cap = buf.len() as u32;
+            if unsafe {
+                GetExtendedTcpTable(
+                    buf.as_mut_ptr() as *mut c_void,
+                    &mut cap,
+                    1,
+                    AF_INET,
+                    TCP_TABLE_OWNER_PID_ALL,
+                    0,
+                )
+            } == 0
+            {
+                let count = unsafe { ptr::read_unaligned(buf.as_ptr() as *const u32) } as usize;
+                let row_sz = std::mem::size_of::<MibTcpRowOwnerPid>();
+                let base = 4usize;
+                for i in 0..count {
+                    let off = base + i * row_sz;
+                    if off + row_sz > buf.len() {
+                        break;
+                    }
+                    let row = unsafe {
+                        ptr::read_unaligned(buf.as_ptr().add(off) as *const MibTcpRowOwnerPid)
+                    };
+                    conns.push(crate::models::NetworkConnection {
+                        protocol: "TCP".into(),
+                        local_address: ipv4_str(row.dw_local_addr),
+                        local_port: net_port_to_host(row.dw_local_port).to_string(),
+                        remote_address: ipv4_str(row.dw_remote_addr),
+                        remote_port: net_port_to_host(row.dw_remote_port).to_string(),
+                        state: tcp_state_name(row.dw_state).into(),
+                        pid: row.dw_owning_pid,
+                        process_name: proc_name(row.dw_owning_pid),
+                    });
+                }
+            }
+        }
+
+        // TCP IPv6
+        let mut size6: u32 = 0;
+        let rc6 = unsafe {
+            GetExtendedTcpTable(ptr::null_mut(), &mut size6, 1, AF_INET6, TCP_TABLE_OWNER_PID_ALL, 0)
+        };
+        if (rc6 == ERROR_INSUFFICIENT_BUFFER || rc6 == 0) && size6 >= 4 {
+            let mut buf = vec![0u8; size6.saturating_add(4096) as usize];
+            let mut cap = buf.len() as u32;
+            if unsafe {
+                GetExtendedTcpTable(
+                    buf.as_mut_ptr() as *mut c_void,
+                    &mut cap,
+                    1,
+                    AF_INET6,
+                    TCP_TABLE_OWNER_PID_ALL,
+                    0,
+                )
+            } == 0
+            {
+                let count = unsafe { ptr::read_unaligned(buf.as_ptr() as *const u32) } as usize;
+                let row_sz = std::mem::size_of::<MibTcp6RowOwnerPid>();
+                let base = 4usize;
+                for i in 0..count {
+                    let off = base + i * row_sz;
+                    if off + row_sz > buf.len() {
+                        break;
+                    }
+                    let row = unsafe {
+                        ptr::read_unaligned(buf.as_ptr().add(off) as *const MibTcp6RowOwnerPid)
+                    };
+                    conns.push(crate::models::NetworkConnection {
+                        protocol: "TCP".into(),
+                        local_address: ipv6_str(row.uc_local_addr),
+                        local_port: net_port_to_host(row.dw_local_port).to_string(),
+                        remote_address: ipv6_str(row.uc_remote_addr),
+                        remote_port: net_port_to_host(row.dw_remote_port).to_string(),
+                        state: tcp_state_name(row.dw_state).into(),
+                        pid: row.dw_owning_pid,
+                        process_name: proc_name(row.dw_owning_pid),
+                    });
+                }
+            }
+        }
+
+        // UDP IPv4
+        let mut usize4: u32 = 0;
+        let urc4 = unsafe {
+            GetExtendedUdpTable(ptr::null_mut(), &mut usize4, 1, AF_INET, UDP_TABLE_OWNER_PID, 0)
+        };
+        if (urc4 == ERROR_INSUFFICIENT_BUFFER || urc4 == 0) && usize4 >= 4 {
+            let mut buf = vec![0u8; usize4.saturating_add(4096) as usize];
+            let mut cap = buf.len() as u32;
+            if unsafe {
+                GetExtendedUdpTable(
+                    buf.as_mut_ptr() as *mut c_void,
+                    &mut cap,
+                    1,
+                    AF_INET,
+                    UDP_TABLE_OWNER_PID,
+                    0,
+                )
+            } == 0
+            {
+                let count = unsafe { ptr::read_unaligned(buf.as_ptr() as *const u32) } as usize;
+                let row_sz = std::mem::size_of::<MibUdpRowOwnerPid>();
+                let base = 4usize;
+                for i in 0..count {
+                    let off = base + i * row_sz;
+                    if off + row_sz > buf.len() {
+                        break;
+                    }
+                    let row = unsafe {
+                        ptr::read_unaligned(buf.as_ptr().add(off) as *const MibUdpRowOwnerPid)
+                    };
+                    conns.push(crate::models::NetworkConnection {
+                        protocol: "UDP".into(),
+                        local_address: ipv4_str(row.dw_local_addr),
+                        local_port: net_port_to_host(row.dw_local_port).to_string(),
+                        remote_address: "*".into(),
+                        remote_port: "*".into(),
+                        state: "LISTENING".into(),
+                        pid: row.dw_owning_pid,
+                        process_name: proc_name(row.dw_owning_pid),
+                    });
+                }
+            }
+        }
+
+        // UDP IPv6
+        let mut usize6: u32 = 0;
+        let urc6 = unsafe {
+            GetExtendedUdpTable(ptr::null_mut(), &mut usize6, 1, AF_INET6, UDP_TABLE_OWNER_PID, 0)
+        };
+        if (urc6 == ERROR_INSUFFICIENT_BUFFER || urc6 == 0) && usize6 >= 4 {
+            let mut buf = vec![0u8; usize6.saturating_add(4096) as usize];
+            let mut cap = buf.len() as u32;
+            if unsafe {
+                GetExtendedUdpTable(
+                    buf.as_mut_ptr() as *mut c_void,
+                    &mut cap,
+                    1,
+                    AF_INET6,
+                    UDP_TABLE_OWNER_PID,
+                    0,
+                )
+            } == 0
+            {
+                let count = unsafe { ptr::read_unaligned(buf.as_ptr() as *const u32) } as usize;
+                let row_sz = std::mem::size_of::<MibUdp6RowOwnerPid>();
+                let base = 4usize;
+                for i in 0..count {
+                    let off = base + i * row_sz;
+                    if off + row_sz > buf.len() {
+                        break;
+                    }
+                    let row = unsafe {
+                        ptr::read_unaligned(buf.as_ptr().add(off) as *const MibUdp6RowOwnerPid)
+                    };
+                    conns.push(crate::models::NetworkConnection {
+                        protocol: "UDP".into(),
+                        local_address: ipv6_str(row.uc_local_addr),
+                        local_port: net_port_to_host(row.dw_local_port).to_string(),
+                        remote_address: "*".into(),
+                        remote_port: "*".into(),
+                        state: "LISTENING".into(),
+                        pid: row.dw_owning_pid,
+                        process_name: proc_name(row.dw_owning_pid),
+                    });
+                }
+            }
+        }
+
+        Some(conns)
+    }
 }
 
 #[cfg(not(windows))]
@@ -1116,6 +2107,10 @@ mod imp {
 
     pub fn get_gpu_adapter_static() -> Option<(String, Option<u64>)> {
         None
+    }
+
+    pub fn get_all_gpu_registry_vram_mb() -> std::collections::HashMap<String, u64> {
+        std::collections::HashMap::new()
     }
 
     pub fn trim_working_sets(_pids: &[u32]) -> usize {
@@ -1164,6 +2159,10 @@ mod imp {
         pub wear_percent: Option<u32>,
         pub power_on_hours: Option<u64>,
         pub media_errors: Option<u64>,
+        pub available_spare_percent: Option<u8>,
+        pub data_units_read: Option<u64>,
+        pub data_units_written: Option<u64>,
+        pub unsafe_shutdowns: Option<u64>,
     }
 
     pub fn parse_nvme_health_log_page(_log: &[u8]) -> Option<NvmeSmartFallback> {
@@ -1173,17 +2172,56 @@ mod imp {
     pub fn query_nvme_smart_native(_disk_index: u32) -> Option<NvmeSmartFallback> {
         None
     }
+
+    pub fn get_battery_live_state_native() -> Option<super::NativeBatteryLiveState> {
+        None
+    }
+
+    pub fn scan_dir_stats_native(_root: &std::path::Path, _min_age_secs: u64) -> (u64, usize) {
+        (0, 0)
+    }
+
+    pub fn walk_local_files_native(
+        _root: &std::path::Path,
+        _skip_dir_fn: &(dyn Fn(&std::path::Path) -> bool + Sync),
+    ) -> (Vec<super::NativeWalkFile>, usize) {
+        (Vec::new(), 0)
+    }
+
+    pub fn get_network_connections_native(
+        _pid_map: &std::collections::HashMap<u32, String>,
+    ) -> Option<Vec<crate::models::NetworkConnection>> {
+        None
+    }
+
+    pub fn get_power_overlay_scheme() -> Option<String> {
+        None
+    }
+
+    pub fn set_power_overlay_scheme(_guid_str: &str) -> Result<(), String> {
+        Err("Windows only".into())
+    }
+
+    pub fn get_default_gateway_arp_native() -> Option<(String, String)> {
+        None
+    }
+
+    pub fn flush_dns_resolver_cache_native() -> bool {
+        false
+    }
 }
 
 pub use imp::{
-    empty_recycle_bin_native, get_battery_native, get_gpu_adapter_static,
-    get_memory_counters_native, get_process_other_io_bytes, is_process_elevated_native,
-    query_nvme_smart_native, query_recycle_bin_native, shell_execute_open,
-    shell_execute_open_with_args, shell_execute_runas_with_args, trim_self_and_webview_memory,
-    trim_working_sets, PdhTelemetry,
+    empty_recycle_bin_native, flush_dns_resolver_cache_native, get_all_gpu_registry_vram_mb, get_battery_live_state_native,
+    get_battery_native, get_default_gateway_arp_native, get_gpu_adapter_static,
+    get_memory_counters_native, get_network_connections_native, get_power_overlay_scheme,
+    get_process_other_io_bytes, is_process_elevated_native, query_nvme_smart_native,
+    query_recycle_bin_native, scan_dir_stats_native, set_power_overlay_scheme,
+    shell_execute_open, shell_execute_open_with_args, shell_execute_runas_with_args,
+    trim_self_and_webview_memory, trim_working_sets, walk_local_files_native, PdhTelemetry,
 };
 #[cfg(test)]
-pub use imp::parse_nvme_health_log_page;
+pub use imp::{format_guid_str, parse_guid_str, parse_nvme_health_log_page};
 
 #[cfg(all(test, windows))]
 mod tests {
@@ -1210,6 +2248,25 @@ mod tests {
 
         let trimmed = trim_self_and_webview_memory();
         assert!(trimmed >= 1, "Should safely trim at least the current process");
+
+        let bat_live = get_battery_live_state_native();
+        assert!(bat_live.is_some(), "CallNtPowerInformation should succeed on Windows");
+
+        let conns = get_network_connections_native(&std::collections::HashMap::new());
+        assert!(conns.is_some(), "GetExtendedTcpTable/UdpTable should succeed on Windows");
+
+        let tmp = std::env::temp_dir().join(format!("mydevice-walk-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(tmp.join("sub")).unwrap();
+        std::fs::write(tmp.join("a.bin"), vec![0u8; 1024]).unwrap();
+        std::fs::write(tmp.join("sub").join("b.bin"), vec![0u8; 2048]).unwrap();
+        let (bytes, files) = scan_dir_stats_native(&tmp, 0);
+        assert_eq!(bytes, 3072);
+        assert_eq!(files, 2);
+        let (walked, dirs) = walk_local_files_native(&tmp, &|_| false);
+        assert_eq!(walked.len(), 2);
+        assert_eq!(dirs, 1);
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -1218,16 +2275,53 @@ mod tests {
         // Composite temperature = 322 K (49°C)
         let temp_k: u16 = 322;
         log[1..3].copy_from_slice(&temp_k.to_le_bytes());
+        // Available spare = 98%
+        log[3] = 98;
         // Percentage used = 3%
         log[5] = 3;
+        // Data units read / written
+        let dur: u64 = 37_500_000;
+        let duw: u64 = 28_900_000;
+        log[32..40].copy_from_slice(&dur.to_le_bytes());
+        log[48..56].copy_from_slice(&duw.to_le_bytes());
         // Power On Hours = 1482 hours
         let poh: u64 = 1482;
         log[128..136].copy_from_slice(&poh.to_le_bytes());
+        // Unsafe shutdowns = 3
+        let us: u64 = 3;
+        log[144..152].copy_from_slice(&us.to_le_bytes());
         // Media errors = 0
         let parsed = parse_nvme_health_log_page(&log).expect("should parse NVMe health log");
         assert_eq!(parsed.temperature_c, Some(49));
+        assert_eq!(parsed.available_spare_percent, Some(98));
         assert_eq!(parsed.wear_percent, Some(3));
+        assert_eq!(parsed.data_units_read, Some(dur));
+        assert_eq!(parsed.data_units_written, Some(duw));
         assert_eq!(parsed.power_on_hours, Some(1482));
+        assert_eq!(parsed.unsafe_shutdowns, Some(3));
         assert_eq!(parsed.media_errors, Some(0));
+    }
+
+    #[test]
+    fn power_overlay_guid_roundtrips_and_queries_natively() {
+        for raw in [
+            "961cc777-2547-4f9d-8174-7d86181b8a7a",
+            "00000000-0000-0000-0000-000000000000",
+            "ded574b5-45a0-4f42-8737-46345c09c238",
+        ] {
+            let parsed = parse_guid_str(raw).expect("valid overlay guid");
+            assert_eq!(format_guid_str(&parsed), raw);
+        }
+        assert!(parse_guid_str("not-a-guid").is_none());
+        let active = get_power_overlay_scheme();
+        assert!(active.is_some(), "PowerGetEffectiveOverlayScheme should succeed on Windows");
+    }
+
+    #[test]
+    fn flushes_dns_resolver_cache_natively_without_elevation() {
+        assert!(
+            flush_dns_resolver_cache_native(),
+            "dnsapi.dll!DnsFlushResolverCache should succeed without elevation"
+        );
     }
 }

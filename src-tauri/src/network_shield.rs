@@ -286,6 +286,9 @@ pub fn inspect_hosts_file() -> Result<HostsReport, String> {
 }
 
 fn flush_dns_quiet() {
+    if crate::win_telemetry::flush_dns_resolver_cache_native() {
+        return;
+    }
     let mut cmd = Command::new(sysbin::system32_exe("ipconfig.exe"));
     cmd.arg("/flushdns");
     #[cfg(windows)]

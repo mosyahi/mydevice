@@ -29,6 +29,7 @@ import { api } from "../api";
 import type {
   AppLanguage,
   BatteryHealthReport,
+  DeviceDriverHealthReport,
   DiskHealthInfo,
   HardwareSpec,
   PowerPlanInfo,
@@ -109,6 +110,16 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
   const [stability, setStability] = useState<StabilityHealthReport | null>(null);
   const [loadingStability, setLoadingStability] = useState(false);
 
+  // Device Manager Driver Checker state
+  const [driverHealth, setDriverHealth] = useState<DeviceDriverHealthReport | null>(null);
+  const [loadingDrivers, setLoadingDrivers] = useState(false);
+
+  // Session Peak Thermal & Throttling tracker
+  const [peakCpuTempC, setPeakCpuTempC] = useState<number | null>(null);
+  const [peakGpuTempC, setPeakGpuTempC] = useState<number | null>(null);
+  const [throttleHits, setThrottleHits] = useState(0);
+  const lastThrottleRef = useRef(0);
+
   // Specs state
   const [hw, setHw] = useState<HardwareSpec | null>(null);
   const [loadingSpecs, setLoadingSpecs] = useState(false);
@@ -180,21 +191,26 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
     [onToast]
   );
 
-  const loadThermalGpu = useCallback(async () => {
-    setLoadingThermalGpu(true);
-    try {
-      const [tg, dh] = await Promise.all([
-        api.getThermalGpuHealth(),
-        disksHealth.length === 0 ? api.getDiskHealth().catch(() => []) : Promise.resolve(disksHealth),
-      ]);
-      setThermalGpu(tg);
-      if (disksHealth.length === 0 && dh.length > 0) setDisksHealth(dh);
-    } catch (e) {
-      onToast("error", String(e));
-    } finally {
-      setLoadingThermalGpu(false);
-    }
-  }, [disksHealth, onToast]);
+  const loadThermalGpu = useCallback(
+    async (force = false) => {
+      setLoadingThermalGpu(true);
+      try {
+        const [tg, dh] = await Promise.all([
+          api.getThermalGpuHealth(),
+          force || disksHealth.length === 0
+            ? api.getDiskHealth().catch(() => [])
+            : Promise.resolve(disksHealth),
+        ]);
+        setThermalGpu(tg);
+        if ((force || disksHealth.length === 0) && dh.length > 0) setDisksHealth(dh);
+      } catch (e) {
+        onToast("error", String(e));
+      } finally {
+        setLoadingThermalGpu(false);
+      }
+    },
+    [disksHealth, onToast]
+  );
 
   const loadStability = useCallback(async () => {
     setLoadingStability(true);
@@ -207,42 +223,94 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
     }
   }, [onToast]);
 
-  const loadSpecs = useCallback(async () => {
-    setLoadingSpecs(true);
+  const loadDrivers = useCallback(async (force = false) => {
+    setLoadingDrivers(true);
     try {
-      const [specRes, tgRes, dhRes, rhRes] = await Promise.all([
-        api.getHardwareSpec(),
-        thermalGpu ? Promise.resolve(thermalGpu) : api.getThermalGpuHealth().catch(() => null),
-        disksHealth.length > 0 ? Promise.resolve(disksHealth) : api.getDiskHealth().catch(() => []),
-        ramReport ? Promise.resolve(ramReport) : api.getRamHealth(false).catch(() => null),
-      ]);
-      setHw(specRes);
-      if (!thermalGpu && tgRes) setThermalGpu(tgRes);
-      if (disksHealth.length === 0 && dhRes.length > 0) setDisksHealth(dhRes);
-      if (!ramReport && rhRes) setRamReport(rhRes);
-    } catch (e) {
-      onToast("error", String(e));
+      setDriverHealth(await api.getDeviceDriverHealth(force));
+    } catch {
+      // silent
     } finally {
-      setLoadingSpecs(false);
+      setLoadingDrivers(false);
     }
-  }, [thermalGpu, disksHealth, ramReport, onToast]);
+  }, []);
 
-  // Refresh already-scanned wake-lock text when language switches
+  useEffect(() => {
+    if (!isVisible) return;
+    if (!driverHealth && !loadingDrivers) {
+      loadDrivers(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isVisible]);
+
+  useEffect(() => {
+    if (!snapshot) return;
+    const cpuTemp = snapshot.temperatures?.[0]?.celsius ?? null;
+    if (cpuTemp != null && cpuTemp > 0) {
+      setPeakCpuTempC((prev) => (prev == null || cpuTemp > prev ? cpuTemp : prev));
+      if (cpuTemp >= 92 && Date.now() - lastThrottleRef.current > 15000) {
+        lastThrottleRef.current = Date.now();
+        setThrottleHits((n) => n + 1);
+      }
+    }
+    const gpuTemp =
+      snapshot.gpu?.temperatureC != null && snapshot.gpu.temperatureC > 0
+        ? snapshot.gpu.temperatureC
+        : null;
+    if (gpuTemp != null) {
+      setPeakGpuTempC((prev) => (prev == null || gpuTemp > prev ? gpuTemp : prev));
+    }
+  }, [snapshot]);
+
+  const loadSpecs = useCallback(
+    async (force = false) => {
+      setLoadingSpecs(true);
+      try {
+        const [specRes, tgRes, dhRes, rhRes] = await Promise.all([
+          api.getHardwareSpec(),
+          force || !thermalGpu
+            ? api.getThermalGpuHealth().catch(() => null)
+            : Promise.resolve(thermalGpu),
+          force || disksHealth.length === 0
+            ? api.getDiskHealth().catch(() => [])
+            : Promise.resolve(disksHealth),
+          force || !ramReport
+            ? api.getRamHealth(force).catch(() => null)
+            : Promise.resolve(ramReport),
+        ]);
+        setHw(specRes);
+        if ((force || !thermalGpu) && tgRes) setThermalGpu(tgRes);
+        if ((force || disksHealth.length === 0) && dhRes.length > 0) setDisksHealth(dhRes);
+        if ((force || !ramReport) && rhRes) setRamReport(rhRes);
+      } catch (e) {
+        onToast("error", String(e));
+      } finally {
+        setLoadingSpecs(false);
+      }
+    },
+    [thermalGpu, disksHealth, ramReport, onToast]
+  );
+
+  // Refresh already-scanned wake-lock text after backend language sync
   const prevLangRef = useRef<AppLanguage>(language);
   useEffect(() => {
     if (prevLangRef.current !== language) {
       prevLangRef.current = language;
       if (wakeLocks) {
-        api.getWakeLocks().then(setWakeLocks).catch(() => {});
+        api
+          .setAppLanguage(language)
+          .then(() => api.getWakeLocks())
+          .then(setWakeLocks)
+          .catch(() => {});
       }
     }
   }, [language, wakeLocks]);
 
   useEffect(() => {
+    // Do not fire PowerShell probes when hidden/minimized to tray
+    if (!isVisible) return;
     if (activeTab === "battery") {
       loadBattery(false, !battery);
       loadPowerPlans();
-      if (!isVisible) return;
       const timer = window.setInterval(() => {
         loadBattery(false, false);
       }, 3000);
@@ -254,14 +322,13 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
     }
     if (activeTab === "ram") {
       loadRam(false, !ramReport);
-      if (!isVisible) return;
       const timer = window.setInterval(() => {
         loadRam(false, false);
       }, 2000);
       return () => window.clearInterval(timer);
     }
     if (activeTab === "thermal") {
-      loadThermalGpu();
+      loadThermalGpu(false);
       return;
     }
     if (activeTab === "stability") {
@@ -269,7 +336,7 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
       return;
     }
     if (activeTab === "specs") {
-      loadSpecs();
+      loadSpecs(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTab, isVisible]);
@@ -495,8 +562,106 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
     { id: "specs", label: en ? "Specs" : "Spesifikasi", icon: Monitor },
   ];
 
+  // ==================== UNIFIED HEALTH SCORE ====================
+  const computeUnifiedHealth = () => {
+    let score = 100;
+    const pills: { label: string; tab: HardwareTab; tone: "emerald" | "amber" | "rose" | "slate" }[] = [];
+
+    if (battery?.hasBattery && battery.healthPercent != null) {
+      const hp = battery.healthPercent;
+      if (hp < 60) score -= 22;
+      else if (hp < 80) score -= 10;
+      pills.push({
+        label: `${en ? "Battery" : "Baterai"} ${hp.toFixed(0)}%`,
+        tab: "battery",
+        tone: hp >= 80 ? "emerald" : hp >= 60 ? "amber" : "rose",
+      });
+    }
+
+    if (disksHealth.length > 0) {
+      const badDisk = disksHealth.some(
+        (d) =>
+          !d.healthStatus.toLowerCase().includes("health") ||
+          (d.mediaErrors != null && d.mediaErrors > 0)
+      );
+      const highWear = disksHealth.some((d) => (d.wearPercent ?? 0) >= 80);
+      if (badDisk) score -= 20;
+      else if (highWear) score -= 10;
+      const firstWear = disksHealth[0]?.wearPercent;
+      pills.push({
+        label: badDisk
+          ? en
+            ? "SSD Alert"
+            : "SSD Peringatan"
+          : firstWear != null
+          ? `SSD ${Math.max(0, 100 - firstWear)}%`
+          : en
+          ? "SSD Healthy"
+          : "SSD Sehat",
+        tab: "ssd",
+        tone: badDisk ? "rose" : highWear ? "amber" : "emerald",
+      });
+    }
+
+    const ramPct = snapshot?.memoryPercent ?? null;
+    if (ramPct != null) {
+      if (ramPct >= 92) score -= 10;
+      pills.push({
+        label: `RAM ${ramPct.toFixed(0)}%`,
+        tab: "ram",
+        tone: ramPct >= 92 ? "amber" : "emerald",
+      });
+    }
+
+    const liveTemp = snapshot?.temperatures?.[0]?.celsius ?? null;
+    if (liveTemp != null) {
+      if (liveTemp >= 95) score -= 18;
+      else if (liveTemp >= 85) score -= 8;
+      pills.push({
+        label: `Thermal ${formatTemp(liveTemp, tempUnit)}`,
+        tab: "thermal",
+        tone: liveTemp >= 90 ? "rose" : liveTemp >= 80 ? "amber" : "emerald",
+      });
+    }
+
+    if (driverHealth) {
+      if (driverHealth.errorCount > 0) {
+        score -= Math.min(15, driverHealth.errorCount * 5);
+      }
+      pills.push({
+        label:
+          driverHealth.errorCount > 0
+            ? `Driver: ${driverHealth.errorCount} Error`
+            : en
+            ? "Drivers OK"
+            : "Driver OK",
+        tab: "stability",
+        tone: driverHealth.errorCount > 0 ? "amber" : "emerald",
+      });
+    }
+
+    const finalScore = Math.max(0, Math.min(100, Math.round(score)));
+    const verdict =
+      finalScore >= 85
+        ? en
+          ? "Excellent"
+          : "Sangat Baik"
+        : finalScore >= 65
+        ? en
+          ? "Good"
+          : "Baik"
+        : en
+        ? "Needs Attention"
+        : "Perlu Perhatian";
+    return { finalScore, verdict, pills };
+  };
+
   // ==================== HEADER + TAB STRIP ====================
-  const renderTabBar = () => (
+  const renderTabBar = () => {
+    const unified = computeUnifiedHealth();
+    const scoreHex =
+      unified.finalScore >= 85 ? "#10b981" : unified.finalScore >= 65 ? "#f59e0b" : "#ef4444";
+    return (
     <div className="space-y-3">
       <div>
         <h1 className="text-xl font-bold text-slate-50 tracking-tight">Hardware Health</h1>
@@ -506,6 +671,60 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
             : "Diagnostik lengkap baterai, SSD/HDD, RAM, suhu & GPU/layar, stabilitas sistem, dan spesifikasi."}
         </p>
       </div>
+
+      {/* Unified Hardware Health Score Banner */}
+      <div className="rounded-2xl bg-gradient-to-br from-blue-500/10 via-slate-900 to-emerald-500/10 border border-blue-500/25 p-3.5 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3 min-w-[200px]">
+          <div
+            className="w-12 h-12 rounded-full flex items-center justify-center shrink-0"
+            style={{
+              background: `conic-gradient(${scoreHex} 0% ${unified.finalScore}%, rgba(30,41,59,0.7) ${unified.finalScore}% 100%)`,
+            }}
+          >
+            <div className="w-9 h-9 rounded-full bg-slate-950 flex items-center justify-center text-sm font-bold text-slate-100 tabular-nums">
+              {unified.finalScore}
+            </div>
+          </div>
+          <div>
+            <div className="text-xs font-bold text-slate-100">
+              {en ? "Device Health Score:" : "Skor Kesehatan Perangkat:"}{" "}
+              <span style={{ color: scoreHex }}>{unified.verdict}</span>
+            </div>
+            <p className="text-[10.5px] text-slate-400 mt-0.5">
+              {driverHealth && driverHealth.errorCount > 0
+                ? en
+                  ? `${driverHealth.errorCount} device driver error(s) found in Device Manager.`
+                  : `Ditemukan ${driverHealth.errorCount} error driver perangkat di Device Manager.`
+                : en
+                ? "Click any status pill to jump straight to its diagnostic panel."
+                : "Klik pill status di samping untuk langsung membuka panel diagnostiknya."}
+            </p>
+          </div>
+        </div>
+        <div className="flex flex-wrap gap-1.5">
+          {unified.pills.map((pill) => {
+            const cls =
+              pill.tone === "emerald"
+                ? "bg-emerald-500/12 text-emerald-400 border-emerald-500/30"
+                : pill.tone === "amber"
+                ? "bg-amber-500/12 text-amber-300 border-amber-500/30"
+                : pill.tone === "rose"
+                ? "bg-rose-500/12 text-rose-300 border-rose-500/30"
+                : "bg-slate-950 text-slate-300 border-slate-800";
+            return (
+              <button
+                key={pill.label}
+                type="button"
+                onClick={() => setActiveTab(pill.tab)}
+                className={`px-2.5 py-1 rounded-full text-[10.5px] font-semibold border cursor-pointer hover:brightness-110 transition ${cls}`}
+              >
+                {pill.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
       <div className="flex flex-wrap gap-1.5 p-1 rounded-xl bg-slate-900 border border-slate-800">
         {tabs.map((tab) => {
           const Icon = tab.icon;
@@ -531,15 +750,19 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
         })}
       </div>
     </div>
-  );
+    );
+  };
 
   // ==================== 1. BATTERY ====================
   const renderBatteryTab = () => {
-    const isCharging =
-      battery?.drainLevel === "charging" || snapshot?.battery?.isCharging === true;
     const drainWatts = battery?.powerWatts;
-    const isAcBypass =
-      battery?.hasBattery && battery.drainLevel === "ac" && (drainWatts ?? 0) <= 0.01;
+    const isAcBypass = Boolean(
+      battery?.hasBattery && battery.drainLevel === "ac" && drainWatts != null && drainWatts <= 0.01
+    );
+    const isCharging =
+      !isAcBypass &&
+      (battery?.drainLevel === "charging" ||
+        (battery == null && snapshot?.battery?.isCharging === true));
     const wearPct =
       battery?.healthPercent != null ? Math.max(0, 100 - battery.healthPercent) : null;
     const estMins = (() => {
@@ -580,21 +803,21 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
             {battery?.hasBattery && (
               <span
                 className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold border ${
-                  isCharging
-                    ? "bg-emerald-500/15 text-emerald-400 border-emerald-500/35"
-                    : isAcBypass
+                  isAcBypass
                     ? "bg-cyan-500/15 text-cyan-300 border-cyan-500/35"
+                    : isCharging
+                    ? "bg-emerald-500/15 text-emerald-400 border-emerald-500/35"
                     : "bg-amber-500/15 text-amber-400 border-amber-500/35"
                 }`}
               >
-                {isCharging
-                  ? en
-                    ? "Charging (AC)"
-                    : "Mengisi Daya (AC)"
-                  : isAcBypass
+                {isAcBypass
                   ? en
                     ? "AC Bypass / Conservation"
                     : "AC Bypass / Conservation"
+                  : isCharging
+                  ? en
+                    ? "Charging (AC)"
+                    : "Mengisi Daya (AC)"
                   : en
                   ? "On Battery"
                   : "Mode Baterai"}
@@ -914,6 +1137,56 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
             )}
           </div>
         </div>
+
+        {/* Battery Wear History */}
+        {battery?.hasBattery && battery.wearHistory && battery.wearHistory.length > 0 && (() => {
+          const hist = battery.wearHistory;
+          const first = hist[0];
+          const last = hist[hist.length - 1];
+          const delta = Number((last.healthPercent - first.healthPercent).toFixed(1));
+          const w = 520;
+          const h = 64;
+          const minHp = Math.max(0, Math.min(...hist.map((p) => p.healthPercent)) - 5);
+          const maxHp = Math.min(100, Math.max(...hist.map((p) => p.healthPercent)) + 2);
+          const span = Math.max(5, maxHp - minHp);
+          const pts = (hist.length === 1 ? [hist[0], hist[0]] : hist).map((p, i, arr) => {
+            const x = 10 + (i / Math.max(1, arr.length - 1)) * (w - 20);
+            const y = h - 10 - ((p.healthPercent - minHp) / span) * (h - 20);
+            return `${x.toFixed(1)},${y.toFixed(1)}`;
+          });
+          return (
+            <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-4 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-xs font-bold text-slate-100">
+                    {en ? "Battery Wear History (Local)" : "Riwayat Kesehatan Baterai (Lokal)"}
+                  </h3>
+                  <p className="text-[11px] text-slate-400">
+                    {hist.length === 1
+                      ? en
+                        ? `Baseline recorded on ${first.date} (${first.healthPercent.toFixed(1)}%).`
+                        : `Data awal tercatat pada ${first.date} (${first.healthPercent.toFixed(1)}%).`
+                      : `${first.date} → ${last.date} · ${hist.length} ${en ? "day(s)" : "hari"}`}
+                  </p>
+                </div>
+                <span className="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-emerald-500/12 border border-emerald-500/30 text-emerald-400 tabular-nums">
+                  {last.healthPercent.toFixed(1)}%
+                  {hist.length > 1 ? ` (${delta >= 0 ? "+" : ""}${delta}%)` : ""}
+                </span>
+              </div>
+              <svg viewBox={`0 0 ${w} ${h}`} className="w-full h-16 rounded-lg bg-slate-950/70 border border-slate-800/80">
+                <polyline
+                  fill="none"
+                  stroke="#10b981"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  points={pts.join(" ")}
+                />
+              </svg>
+            </div>
+          );
+        })()}
       </div>
     );
   };
@@ -1070,6 +1343,69 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
                     </div>
                     <div className="h-2 rounded-full bg-slate-900 overflow-hidden">
                       <div className={`h-full rounded-full ${tempBarBg}`} style={{ width: `${tempPct}%` }} />
+                    </div>
+                  </div>
+                )}
+
+                {/* NVMe Deep S.M.A.R.T. Panel */}
+                {(d.totalBytesWritten != null ||
+                  d.totalBytesRead != null ||
+                  d.availableSparePercent != null ||
+                  d.unsafeShutdowns != null ||
+                  d.mediaErrors != null ||
+                  d.trimEnabled != null) && (
+                  <div className="rounded-xl bg-slate-950/70 border border-slate-800/80 p-3 space-y-2">
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <span className="font-semibold text-slate-200">
+                        {en ? "Deep S.M.A.R.T. (Native Win32)" : "Deep S.M.A.R.T. (Native Win32)"}
+                      </span>
+                      {d.trimEnabled != null && (
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
+                            d.trimEnabled
+                              ? "bg-emerald-500/12 text-emerald-400 border-emerald-500/30"
+                              : "bg-amber-500/12 text-amber-300 border-amber-500/30"
+                          }`}
+                        >
+                          TRIM: {d.trimEnabled ? (en ? "Active" : "Aktif") : en ? "Off" : "Nonaktif"}
+                        </span>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-[11px]">
+                      <div>
+                        <span className="text-slate-500 block">TBW (Written)</span>
+                        <span className="font-mono font-semibold text-cyan-300">
+                          {d.totalBytesWritten != null ? formatBytes(d.totalBytesWritten) : "-"}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500 block">{en ? "Total Read" : "Total Baca"}</span>
+                        <span className="font-mono font-semibold text-slate-200">
+                          {d.totalBytesRead != null ? formatBytes(d.totalBytesRead) : "-"}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500 block">{en ? "Media Errors" : "Media Errors"}</span>
+                        <span
+                          className={`font-mono font-semibold ${
+                            (d.mediaErrors ?? 0) === 0 ? "text-emerald-400" : "text-rose-400"
+                          }`}
+                        >
+                          {d.mediaErrors != null ? d.mediaErrors : "-"}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500 block">{en ? "Unsafe Shutdown" : "Mati Mendadak"}</span>
+                        <span className="font-mono font-semibold text-amber-300">
+                          {d.unsafeShutdowns != null ? d.unsafeShutdowns : "-"}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500 block">{en ? "Avail. Spare" : "Cadangan Sel"}</span>
+                        <span className="font-mono font-semibold text-emerald-400">
+                          {d.availableSparePercent != null ? `${d.availableSparePercent}%` : "-"}
+                        </span>
+                      </div>
                     </div>
                   </div>
                 )}
@@ -1465,7 +1801,7 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
       <div className="space-y-4">
         <div className="flex justify-end">
           <button
-            onClick={loadThermalGpu}
+            onClick={() => loadThermalGpu(true)}
             disabled={loadingThermalGpu}
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-xs font-medium text-slate-200 cursor-pointer"
           >
@@ -1663,6 +1999,44 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
             )}
           </div>
         </div>
+
+        {/* Session Peak Thermal & Throttling Tracker */}
+        <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div>
+            <h3 className="font-bold text-slate-100">
+              {en ? "Session Thermal Peak & Throttling" : "Puncak Suhu & Throttling Sesi Ini"}
+            </h3>
+            <p className="text-[11px] text-slate-400 mt-0.5">
+              {en
+                ? "Tracks maximum CPU/GPU temperatures observed while MyDevice is running."
+                : "Mencatat suhu tertinggi CPU/GPU selama MyDevice berjalan di sesi ini."}
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <div className="px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800">
+              <span className="text-[10px] text-slate-400 block">Peak CPU</span>
+              <span className="font-bold text-cyan-300 tabular-nums">
+                {peakCpuTempC != null ? formatTemp(peakCpuTempC, tempUnit) : "-"}
+              </span>
+            </div>
+            <div className="px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800">
+              <span className="text-[10px] text-slate-400 block">Peak GPU</span>
+              <span className="font-bold text-indigo-300 tabular-nums">
+                {peakGpuTempC != null ? formatTemp(peakGpuTempC, tempUnit) : "-"}
+              </span>
+            </div>
+            <div className="px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800">
+              <span className="text-[10px] text-slate-400 block">Throttle (&ge;92&deg;C)</span>
+              <span
+                className={`font-bold tabular-nums ${
+                  throttleHits === 0 ? "text-emerald-400" : "text-amber-300"
+                }`}
+              >
+                {throttleHits} {en ? "event(s)" : "kejadian"}
+              </span>
+            </div>
+          </div>
+        </div>
       </div>
     );
   };
@@ -1850,6 +2224,67 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
             </div>
           </div>
         )}
+
+        {/* Device Manager Driver Error Checker */}
+        <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-bold text-slate-100">
+                {en ? "Device Manager Driver Checker" : "Pengecekan Driver Perangkat (Device Manager)"}
+              </h2>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                {en
+                  ? "Detects hardware reporting Windows ConfigManagerErrorCode != 0."
+                  : "Mendeteksi perangkat bermasalah atau driver error (ConfigManagerErrorCode != 0)."}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => loadDrivers(true)}
+              disabled={loadingDrivers}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loadingDrivers ? "animate-spin" : ""}`} />
+              Refresh
+            </button>
+          </div>
+          {!driverHealth ? (
+            <div className="text-xs text-slate-500 flex items-center gap-2">
+              {loadingDrivers && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              {loadingDrivers
+                ? en
+                  ? "Scanning PnP devices..."
+                  : "Memindai perangkat PnP..."
+                : "-"}
+            </div>
+          ) : driverHealth.errorCount === 0 ? (
+            <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/30 p-3 text-xs text-emerald-400 flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              {en
+                ? `All ${driverHealth.totalDevices} PnP devices are running normally with zero driver errors.`
+                : `Semua ${driverHealth.totalDevices} perangkat berjalan normal tanpa error driver.`}
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {driverHealth.issues.map((it, idx) => (
+                <div
+                  key={`${it.name}-${idx}`}
+                  className="rounded-xl bg-amber-500/8 border border-amber-500/35 p-3 flex flex-wrap items-center justify-between gap-2 text-xs"
+                >
+                  <div className="min-w-0">
+                    <div className="font-semibold text-slate-100">{it.name}</div>
+                    <div className="text-[11px] text-slate-400 mt-0.5">
+                      {it.deviceClass} · {it.manufacturer} — {it.errorSummary}
+                    </div>
+                  </div>
+                  <span className="px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/35 text-amber-300 font-mono text-[10.5px] font-bold shrink-0">
+                    Code {it.errorCode}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
       </div>
     );
   };
@@ -1968,7 +2403,7 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
             </button>
             <button
               type="button"
-              onClick={loadSpecs}
+              onClick={() => loadSpecs(true)}
               disabled={loadingSpecs}
               className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-950/70 hover:bg-slate-800 border border-slate-700/80 text-xs font-medium text-slate-200 cursor-pointer"
             >

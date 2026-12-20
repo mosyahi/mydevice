@@ -1,25 +1,21 @@
 import React, { useEffect, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import {
   Bell,
   Cpu,
-  Database,
-  Download,
   EyeOff,
   Flame,
   Gauge,
   Keyboard,
   LayoutGrid,
-  Loader2,
   Lock,
   Palette,
   PictureInPicture2,
   Power,
-  RefreshCw,
   RotateCcw,
   Shield,
   Sparkles,
   Sun,
-  Trash2,
   Zap,
 } from "lucide-react";
 import { api } from "../api";
@@ -30,7 +26,6 @@ import type {
   SystemSnapshot,
   TempUnit,
   TrayIconMode,
-  UpdateCheckResult,
   WidgetMetricsConfig,
   WidgetStyle,
 } from "../types";
@@ -52,7 +47,7 @@ const ACCENT_OPTIONS: { id: AccentTheme; label: string; hex: string }[] = [
   { id: "cyan", label: "Ocean Blue", hex: "#3b82f6" },
   { id: "emerald", label: "Emerald", hex: "#10b981" },
   { id: "amber", label: "Amber", hex: "#f59e0b" },
-  { id: "violet", label: "Violet", hex: "#8b5cf6" },
+  { id: "violet", label: "Violet", hex: "#6366f1" },
 ];
 
 const WIDGET_STYLE_OPTIONS: {
@@ -121,9 +116,6 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const [autostart, setAutostart] = useState(false);
   const [savingAuto, setSavingAuto] = useState(false);
   const [widgetOpen, setWidgetOpen] = useState(false);
-  const [clearingHistory, setClearingHistory] = useState(false);
-  const [checkingUpdate, setCheckingUpdate] = useState(false);
-  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
 
   const [ramDraft, setRamDraft] = useState(String(settings.ramAlertThreshold));
@@ -154,6 +146,20 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   useEffect(() => {
     api.getAutostart().then(setAutostart).catch(() => {});
     api.isWidgetVisible().then(setWidgetOpen).catch(() => {});
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    listen<boolean>("mydevice://widget-visibility", (event) => {
+      if (!disposed) setWidgetOpen(Boolean(event.payload));
+    })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      if (unlisten) unlisten();
+    };
   }, []);
 
   const commitClamped = (
@@ -208,55 +214,6 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     }, 350);
   };
 
-  const handleExportJson = () => {
-    try {
-      const blob = new Blob([JSON.stringify(settings, null, 2)], {
-        type: "application/json",
-      });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `mydevice-settings-${new Date().toISOString().slice(0, 10)}.json`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-      onToast(
-        "success",
-        en ? "Settings exported as JSON file." : "Pengaturan diekspor sebagai file JSON."
-      );
-    } catch (e) {
-      onToast("error", String(e));
-    }
-  };
-
-  const handleClearHistory = async () => {
-    if (clearingHistory) return;
-    setClearingHistory(true);
-    try {
-      const msg = await api.clearTelemetryHistory();
-      onToast("success", msg);
-    } catch (e) {
-      onToast("error", String(e));
-    } finally {
-      setClearingHistory(false);
-    }
-  };
-
-  const handleCheckUpdates = async () => {
-    if (checkingUpdate) return;
-    setCheckingUpdate(true);
-    try {
-      const res = await api.checkGithubUpdates();
-      setUpdateInfo(res);
-      onToast(res.hasUpdate ? "info" : "success", res.message);
-    } catch (e) {
-      onToast("error", String(e));
-    } finally {
-      setCheckingUpdate(false);
-    }
-  };
-
   const tabs: {
     id: SettingsTab;
     label: string;
@@ -266,7 +223,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     { id: "startup", label: en ? "Startup & Tray" : "Startup & Tray", icon: Power },
     { id: "widget", label: en ? "Widget & Mini HUD" : "Widget & Mini HUD", icon: PictureInPicture2 },
     { id: "alerts", label: en ? "Monitoring & Alerts" : "Pemantauan & Alert", icon: Bell },
-    { id: "data", label: en ? "Auto-Clean & Data" : "Auto-Clean & Data", icon: Database },
+    { id: "data", label: en ? "Auto-Clean & Reset" : "Auto-Clean & Reset", icon: Sparkles },
   ];
 
   const ToggleSwitch: React.FC<{ checked: boolean; onToggle: () => void; disabled?: boolean }> = ({
@@ -281,7 +238,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       role="switch"
       aria-checked={checked}
       className={`w-10 h-5.5 rounded-full transition relative shrink-0 cursor-pointer disabled:opacity-50 ${
-        checked ? "" : "bg-slate-700"
+        checked ? "" : "bg-slate-600"
       }`}
       style={checked ? { backgroundColor: "var(--accent-hex)" } : undefined}
     >
@@ -861,7 +818,13 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   : "Buka Mini HUD"}
               </button>
             </div>
-            <div className="rounded-xl bg-[radial-gradient(circle_at_top,#1e293b_0%,#020617_75%)] border border-slate-800/80 min-h-[150px] p-5 flex items-center justify-center">
+            <div
+              className={`rounded-xl border border-slate-800/80 min-h-[150px] p-5 flex items-center justify-center ${
+                settings.lightMode
+                  ? "bg-[radial-gradient(circle_at_top,#e2e8f0_0%,#cbd5e1_100%)]"
+                  : "bg-[radial-gradient(circle_at_top,#1e293b_0%,#020617_75%)]"
+              }`}
+            >
               {renderWidgetPreview()}
             </div>
           </div>
@@ -1264,109 +1227,50 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
           <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-5 space-y-4">
             <h2 className="text-sm font-bold text-slate-100 flex items-center gap-2">
-              <Database className="w-4 h-4 text-emerald-400" />
-              {en ? "Data, Backup & Updates" : "Data, Cadangan & Pembaruan"}
+              <RotateCcw className="w-4 h-4 text-cyan-400" />
+              {en ? "App Preferences" : "Preferensi Aplikasi"}
             </h2>
+            <p className="text-xs text-slate-400 leading-relaxed">
+              {en
+                ? "This only resets MyDevice display and alert preferences (theme, language, widget style, thresholds). Your Windows files, apps, and saved API keys are never touched."
+                : "Opsi ini hanya mengembalikan pengaturan tampilan & alert milik MyDevice (tema, bahasa, gaya widget, batas notifikasi). File Windows, aplikasi lain, dan API key kamu tetap aman tidak tersentuh."}
+            </p>
 
-            <div className="space-y-2">
-              <button
-                type="button"
-                onClick={handleExportJson}
-                className="w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-slate-950/70 hover:bg-slate-800 border border-slate-800 text-xs font-semibold text-slate-200 cursor-pointer"
-              >
-                <span className="flex items-center gap-2">
-                  <Download className="w-4 h-4 text-cyan-400" />
-                  {en ? "Export Settings (JSON)" : "Ekspor Pengaturan (JSON)"}
+            {confirmReset ? (
+              <div className="rounded-xl bg-rose-500/10 border border-rose-500/35 p-3 flex items-center justify-between gap-2 text-xs">
+                <span className="text-rose-300 font-medium">
+                  {en ? "Reset MyDevice preferences to defaults?" : "Kembalikan preferensi MyDevice ke bawaan?"}
                 </span>
-                <span className="text-[10px] font-mono text-slate-500">.json</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={handleClearHistory}
-                disabled={clearingHistory}
-                className="w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-slate-950/70 hover:bg-slate-800 disabled:opacity-50 border border-slate-800 text-xs font-semibold text-slate-200 cursor-pointer"
-              >
-                <span className="flex items-center gap-2">
-                  {clearingHistory ? (
-                    <Loader2 className="w-4 h-4 animate-spin text-amber-400" />
-                  ) : (
-                    <Trash2 className="w-4 h-4 text-amber-400" />
-                  )}
-                  {en ? "Clear 24h Telemetry History" : "Hapus Riwayat Telemetri 24 Jam"}
-                </span>
-                <span className="text-[10px] text-slate-500">telemetry_24h.json</span>
-              </button>
-
-              {confirmReset ? (
-                <div className="rounded-xl bg-rose-500/10 border border-rose-500/35 p-3 flex items-center justify-between gap-2 text-xs">
-                  <span className="text-rose-300 font-medium">
-                    {en ? "Reset all settings to defaults?" : "Reset semua pengaturan ke bawaan?"}
-                  </span>
-                  <div className="flex gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => setConfirmReset(false)}
-                      className="px-2.5 py-1 rounded-lg bg-slate-800 text-slate-200 cursor-pointer"
-                    >
-                      {en ? "Cancel" : "Batal"}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onResetDefaults();
-                        setConfirmReset(false);
-                      }}
-                      className="px-2.5 py-1 rounded-lg bg-rose-600 text-white font-semibold cursor-pointer"
-                    >
-                      Reset
-                    </button>
-                  </div>
+                <div className="flex gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setConfirmReset(false)}
+                    className="px-2.5 py-1 rounded-lg bg-slate-800 text-slate-200 cursor-pointer"
+                  >
+                    {en ? "Cancel" : "Batal"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onResetDefaults();
+                      setConfirmReset(false);
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-rose-600 text-white font-semibold cursor-pointer"
+                  >
+                    Reset
+                  </button>
                 </div>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setConfirmReset(true)}
-                  className="w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-slate-950/70 hover:bg-rose-500/10 border border-slate-800 hover:border-rose-500/30 text-xs font-semibold text-rose-300 cursor-pointer"
-                >
-                  <span className="flex items-center gap-2">
-                    <RotateCcw className="w-4 h-4" />
-                    {en ? "Reset Default Settings" : "Kembalikan Pengaturan Bawaan"}
-                  </span>
-                </button>
-              )}
-            </div>
-
-            <div className="rounded-xl bg-slate-950/70 border border-slate-800 p-3.5 space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-slate-100">
-                  {en ? "Check GitHub Updates" : "Cek Pembaruan GitHub"}
-                </span>
-                <button
-                  type="button"
-                  onClick={handleCheckUpdates}
-                  disabled={checkingUpdate}
-                  className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 cursor-pointer"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? "animate-spin" : ""}`} />
-                  {en ? "Check" : "Cek"}
-                </button>
               </div>
-              {updateInfo && (
-                <div className="text-[11px] text-slate-400 space-y-1">
-                  <p>{updateInfo.message}</p>
-                  {updateInfo.hasUpdate && updateInfo.releaseUrl && (
-                    <button
-                      type="button"
-                      onClick={() => api.openExternalUrl(updateInfo.releaseUrl).catch(() => {})}
-                      className="text-cyan-400 font-semibold hover:underline cursor-pointer"
-                    >
-                      {en ? "Open Release Page →" : "Buka Halaman Rilis →"}
-                    </button>
-                  )}
-                </div>
-              )}
-            </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmReset(true)}
+                className="w-full flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl bg-slate-950/70 hover:bg-slate-800 border border-slate-800 text-xs font-semibold text-slate-200 cursor-pointer"
+              >
+                <RotateCcw className="w-4 h-4 text-slate-400" />
+                {en ? "Reset App Preferences" : "Kembalikan Pengaturan Bawaan"}
+              </button>
+            )}
           </div>
         </div>
       )}

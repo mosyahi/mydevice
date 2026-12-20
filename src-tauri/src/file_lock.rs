@@ -350,6 +350,13 @@ pub fn find_file_locks(target_path: &str) -> Result<FileLockReport, String> {
         )
         .into());
     }
+    if crate::sysbin::is_unsafe_unc_or_control_path(trimmed) {
+        return Err(tr(
+            "Path jaringan (UNC) atau karakter kontrol tidak diizinkan.",
+            "Network (UNC) or control-character paths are not allowed.",
+        )
+        .into());
+    }
 
     let path = PathBuf::from(trimmed);
     if !path.exists() {

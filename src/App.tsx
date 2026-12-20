@@ -1,8 +1,15 @@
 import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
+import { getVersion } from "@tauri-apps/api/app";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+import { relaunch } from "@tauri-apps/plugin-process";
+import { check, type Update } from "@tauri-apps/plugin-updater";
+import { Sparkles, X } from "lucide-react";
 import { api } from "./api";
 import type {
+  ActiveShieldConfig,
+  ActiveShieldMeta,
+  AlertHistoryItem,
   AppSettings,
   AutoBoosterConfig,
   NavTab,
@@ -13,6 +20,8 @@ import type {
 import { Titlebar } from "./components/Titlebar";
 import { Sidebar } from "./components/Sidebar";
 import { ToastContainer } from "./components/Toast";
+import { WhatsNewModal } from "./components/WhatsNewModal";
+import { SaweriaPromptModal } from "./components/SaweriaPromptModal";
 import { DashboardPage } from "./pages/DashboardPage";
 import { formatBytes, formatTemp } from "./utils/format";
 
@@ -217,12 +226,101 @@ export default function App() {
   const [netUpHistory, setNetUpHistory] = useState<number[]>([]);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [watchdogEvents, setWatchdogEvents] = useState<WatchdogEvent[]>([]);
+  const [alertHistory, setAlertHistory] = useState<AlertHistoryItem[]>([]);
+  const [shieldConfig, setShieldConfig] = useState<ActiveShieldConfig>(() => {
+    try {
+      const raw = localStorage.getItem("mydevice_active_shield_v1");
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<ActiveShieldConfig>;
+        return {
+          lolbinsGuard: parsed.lolbinsGuard ?? true,
+          outboundC2Guard: parsed.outboundC2Guard ?? true,
+          hostsPersistenceGuard: parsed.hostsPersistenceGuard ?? true,
+          arpMitmGuard: parsed.arpMitmGuard ?? true,
+          privacyGuard: parsed.privacyGuard ?? true,
+          whitelist: Array.isArray(parsed.whitelist) ? parsed.whitelist : [],
+        };
+      }
+    } catch {
+      // ignore
+    }
+    return {
+      lolbinsGuard: true,
+      outboundC2Guard: true,
+      hostsPersistenceGuard: true,
+      arpMitmGuard: true,
+      privacyGuard: true,
+      whitelist: [],
+    };
+  });
+  const [shieldMeta, setShieldMeta] = useState<ActiveShieldMeta>({
+    gatewayIp: null,
+    gatewayMac: null,
+    hostsHash: "",
+    scannedProcesses: 0,
+    scannedConnections: 0,
+    scanDurationMs: 0,
+    lastScanTime: null,
+  });
+  const [shieldScanning, setShieldScanning] = useState(false);
+
+  // Official Tauri v2 Auto-Updater state
+  const pendingUpdateRef = useRef<Update | null>(null);
+  const [updateAvailableVersion, setUpdateAvailableVersion] = useState<string | null>(null);
+  const [updateStage, setUpdateStage] = useState<
+    "idle" | "available" | "downloading" | "installing"
+  >("idle");
+  const [updateProgressPct, setUpdateProgressPct] = useState(0);
+
+  // Post-Update "What's New" Banner & Modal state
+  const [appVersion, setAppVersion] = useState("3.2.0");
+  const [postUpdateNotes, setPostUpdateNotes] = useState("");
+  const [showPostUpdateBanner, setShowPostUpdateBanner] = useState(false);
+  const [showWhatsNewModal, setShowWhatsNewModal] = useState(false);
+
+  // Occasional Saweria Support Prompt state
+  const [showSaweriaPrompt, setShowSaweriaPrompt] = useState(false);
 
   const toastIdRef = useRef(1);
   const watchdogIdRef = useRef(1);
+  const alertHistoryIdRef = useRef(1);
+  const shieldConfigRef = useRef<ActiveShieldConfig>(shieldConfig);
+  shieldConfigRef.current = shieldConfig;
   const alertCooldownRef = useRef<Record<string, number>>({});
   const knownStartupsRef = useRef<Set<string> | null>(null);
   const knownActivePrivacyRef = useRef<Set<string> | null>(null);
+
+  const updateShieldConfig = useCallback(
+    (updater: ActiveShieldConfig | ((prev: ActiveShieldConfig) => ActiveShieldConfig)) => {
+      setShieldConfig((prev) => {
+        const next = typeof updater === "function" ? updater(prev) : updater;
+        try {
+          localStorage.setItem("mydevice_active_shield_v1", JSON.stringify(next));
+        } catch {
+          // ignore
+        }
+        return next;
+      });
+    },
+    []
+  );
+
+  const pushAlertHistory = useCallback(
+    (
+      severity: "high" | "warning" | "info",
+      source: "shield" | "system",
+      title: string,
+      detail: string
+    ) => {
+      const isEn = settingsRef.current.language === "en";
+      const time = new Date().toLocaleTimeString(isEn ? "en-US" : "id-ID", { hour12: false });
+      setAlertHistory((prev) => [
+        { id: alertHistoryIdRef.current++, time, severity, source, title, detail, read: false },
+        ...prev.slice(0, 39),
+      ]);
+    },
+    []
+  );
 
   const updateSettings = useCallback(
     (updater: AppSettings | ((prev: AppSettings) => AppSettings)) => {
@@ -296,10 +394,26 @@ export default function App() {
     settings.widgetMetrics,
   ]);
 
-  // Auto-show Mini HUD widget on startup when enabled
+  // Auto-show Mini HUD widget on startup when enabled (configure first to avoid default-config race)
   useEffect(() => {
-    if (settingsRef.current.widgetAutoShow) {
-      api.setWidgetVisible(true).catch(() => {});
+    const cur = settingsRef.current;
+    if (cur.widgetAutoShow) {
+      api
+        .configureWidget({
+          style: cur.widgetStyle,
+          opacity: cur.widgetOpacity,
+          alwaysOnTop: cur.widgetAlwaysOnTop,
+          clickThrough: cur.widgetClickThrough,
+          tempUnit: cur.tempUnit,
+          theme: cur.theme,
+          lightMode: cur.lightMode,
+          language: cur.language,
+          metrics: cur.widgetMetrics,
+        })
+        .catch(() => {})
+        .finally(() => {
+          api.setWidgetVisible(true).catch(() => {});
+        });
     }
   }, []);
 
@@ -309,10 +423,11 @@ export default function App() {
     api.setAppLanguage(settings.language).catch(() => {});
   }, [settings.language]);
 
-  // Stay in sync when user toggles Core Temp mode from System Tray right-click menu
+  // Stay in sync when user toggles Core Temp mode or unlocks Widget Click-Through from System Tray menu
   useEffect(() => {
     let disposed = false;
     let unlisten: (() => void) | null = null;
+    let unlistenUnlock: (() => void) | null = null;
     listen<boolean>("mydevice://tray-temp-changed", (event) => {
       if (disposed) return;
       const enabled = Boolean(event.payload);
@@ -327,9 +442,22 @@ export default function App() {
         else unlisten = fn;
       })
       .catch(() => {});
+    listen<boolean>("mydevice://widget-clickthrough-changed", (event) => {
+      if (disposed) return;
+      const locked = Boolean(event.payload);
+      updateSettings((prev) =>
+        prev.widgetClickThrough === locked ? prev : { ...prev, widgetClickThrough: locked }
+      );
+    })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlistenUnlock = fn;
+      })
+      .catch(() => {});
     return () => {
       disposed = true;
       if (unlisten) unlisten();
+      if (unlistenUnlock) unlistenUnlock();
     };
   }, [updateSettings]);
 
@@ -357,6 +485,178 @@ export default function App() {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
+  const dismissPostUpdateBanner = useCallback(() => {
+    setShowPostUpdateBanner(false);
+    try {
+      localStorage.removeItem("mydevice_post_update_v1");
+      localStorage.setItem("mydevice_last_seen_version", appVersion);
+    } catch {
+      // ignore
+    }
+  }, [appVersion]);
+
+  const handleTriggerUpdate = useCallback(async () => {
+    const upd = pendingUpdateRef.current;
+    if (!upd || updateStage === "downloading" || updateStage === "installing") return;
+    const isEn = settingsRef.current.language === "en";
+    setUpdateStage("downloading");
+    setUpdateProgressPct(0);
+    let totalBytes = 0;
+    let downloadedBytes = 0;
+    try {
+      try {
+        localStorage.setItem(
+          "mydevice_post_update_v1",
+          JSON.stringify({
+            version: upd.version,
+            notes: upd.body || "",
+            updatedAt: Date.now(),
+          })
+        );
+      } catch {
+        // ignore
+      }
+      await upd.downloadAndInstall((event) => {
+        if (event.event === "Started") {
+          totalBytes = event.data.contentLength ?? 0;
+          downloadedBytes = 0;
+          setUpdateProgressPct(0);
+        } else if (event.event === "Progress") {
+          downloadedBytes += event.data.chunkLength;
+          if (totalBytes > 0) {
+            setUpdateProgressPct(Math.min(100, Math.round((downloadedBytes / totalBytes) * 100)));
+          }
+        } else if (event.event === "Finished") {
+          setUpdateProgressPct(100);
+          setUpdateStage("installing");
+        }
+      });
+      setUpdateStage("installing");
+      await relaunch();
+    } catch (e) {
+      setUpdateStage("available");
+      pushToast(
+        "error",
+        isEn ? `Auto-update failed: ${String(e)}` : `Gagal mengunduh/memasang update: ${String(e)}`
+      );
+    }
+  }, [updateStage, pushToast]);
+
+  // Post-Update "What's New" detection + occasional Saweria support prompt
+  useEffect(() => {
+    let active = true;
+    let saweriaTimer: number | null = null;
+
+    getVersion()
+      .then((ver) => {
+        if (!active || !ver) return;
+        setAppVersion(ver);
+        try {
+          const postRaw = localStorage.getItem("mydevice_post_update_v1");
+          const lastSeen = localStorage.getItem("mydevice_last_seen_version");
+          if (postRaw) {
+            const parsed = JSON.parse(postRaw) as { version?: string; notes?: string };
+            if (parsed.version === ver) {
+              setPostUpdateNotes(parsed.notes || "");
+              setShowPostUpdateBanner(true);
+              return;
+            }
+          }
+          if (lastSeen && lastSeen !== ver) {
+            setShowPostUpdateBanner(true);
+          } else if (!lastSeen) {
+            localStorage.setItem("mydevice_last_seen_version", ver);
+          }
+        } catch {
+          // ignore
+        }
+      })
+      .catch(() => {});
+
+    // Track opens & show respectful Saweria popup at most once every 30 days after 5+ opens
+    try {
+      const key = "mydevice_saweria_prompt_v1";
+      const raw = localStorage.getItem(key);
+      const data = raw
+        ? (JSON.parse(raw) as { openCount?: number; lastShownAt?: number; dismissedForever?: boolean })
+        : {};
+      const nextCount = (data.openCount ?? 0) + 1;
+      localStorage.setItem(
+        key,
+        JSON.stringify({
+          openCount: nextCount,
+          lastShownAt: data.lastShownAt ?? 0,
+          dismissedForever: Boolean(data.dismissedForever),
+        })
+      );
+      const thirtyDays = 30 * 24 * 60 * 60 * 1000;
+      const eligible =
+        !data.dismissedForever &&
+        nextCount >= 5 &&
+        (!data.lastShownAt || Date.now() - data.lastShownAt >= thirtyDays);
+      if (eligible) {
+        saweriaTimer = window.setTimeout(() => {
+          if (!active) return;
+          if (activeBoostAppRef.current) return;
+          setShowSaweriaPrompt(true);
+          try {
+            localStorage.setItem(
+              key,
+              JSON.stringify({
+                openCount: nextCount,
+                lastShownAt: Date.now(),
+                dismissedForever: false,
+              })
+            );
+          } catch {
+            // ignore
+          }
+        }, 25000);
+      }
+    } catch {
+      // ignore
+    }
+
+    return () => {
+      active = false;
+      if (saweriaTimer != null) window.clearTimeout(saweriaTimer);
+    };
+  }, []);
+
+  // Signed Tauri v2 Auto-Updater background check (6s after startup, then every 6 hours)
+  useEffect(() => {
+    let active = true;
+    const checkForUpdates = async () => {
+      try {
+        const upd = await check();
+        if (!active) return;
+        if (upd) {
+          pendingUpdateRef.current = upd;
+          setUpdateAvailableVersion(upd.version);
+          setUpdateStage((prev) => (prev === "idle" ? "available" : prev));
+          const isEn = settingsRef.current.language === "en";
+          pushAlertHistory(
+            "info",
+            "system",
+            isEn ? `Update Available: v${upd.version}` : `Pembaruan Tersedia: v${upd.version}`,
+            isEn
+              ? "Click 'Restart to Update' in the Titlebar to install and restart automatically."
+              : "Klik 'Restart untuk Update' di Titlebar untuk memasang dan restart otomatis."
+          );
+        }
+      } catch {
+        // Offline, dev build, or endpoint unavailable — fail silently
+      }
+    };
+    const startTimer = window.setTimeout(checkForUpdates, 6000);
+    const intervalTimer = window.setInterval(checkForUpdates, 6 * 60 * 60 * 1000);
+    return () => {
+      active = false;
+      window.clearTimeout(startTimer);
+      window.clearInterval(intervalTimer);
+    };
+  }, [pushAlertHistory]);
+
   const fireSmartAlert = useCallback(
     (key: string, title: string, body: string) => {
       if (focusMode || (activeBoostAppRef.current && boosterConfigRef.current.muteAlerts)) return;
@@ -365,9 +665,10 @@ export default function App() {
       if (now - last < 5 * 60 * 1000) return;
       alertCooldownRef.current[key] = now;
       pushToast("error", `${title}: ${body}`);
+      pushAlertHistory("warning", "system", title, body);
       api.sendNotification(title, body).catch(() => {});
     },
-    [pushToast, focusMode]
+    [pushToast, pushAlertHistory, focusMode]
   );
 
   // Track window visibility & Tray quick-diagnose trigger
@@ -554,7 +855,74 @@ export default function App() {
     };
   }, [settings.pollIntervalMs, settings.alertsEnabled, settings.autoCleanEnabled, fireSmartAlert, windowVisible]);
 
-  // Live Security & Privacy Watchdog (20s interval)
+  const runShieldScanNow = useCallback(
+    async (manual = true) => {
+      const cfg = shieldConfigRef.current;
+      const isEn = settingsRef.current.language === "en";
+      const nowTime = new Date().toLocaleTimeString(isEn ? "en-US" : "id-ID", { hour12: false });
+      if (manual) setShieldScanning(true);
+      try {
+        const res = await api.runActiveShieldScan(cfg, manual);
+        setShieldMeta({
+          gatewayIp: res.gatewayIp,
+          gatewayMac: res.gatewayMac,
+          hostsHash: res.hostsHash,
+          scannedProcesses: res.scannedProcesses,
+          scannedConnections: res.scannedConnections,
+          scanDurationMs: res.scanDurationMs,
+          lastScanTime: nowTime,
+        });
+        if (res.alerts.length > 0) {
+          const mapped: WatchdogEvent[] = res.alerts.map((a) => ({
+            id: watchdogIdRef.current++,
+            time: nowTime,
+            severity: a.severity,
+            title: a.title,
+            detail: a.detail,
+            sensor: (a.sensor as WatchdogEvent["sensor"]) ?? "system",
+            pid: a.pid ?? undefined,
+            processName: a.processName ?? undefined,
+            exePath: a.exePath ?? undefined,
+            remoteAddr: a.remoteAddr ?? undefined,
+            fingerprint: a.fingerprint,
+          }));
+          setWatchdogEvents((prev) => {
+            const existingFps = new Set(prev.map((p) => p.fingerprint).filter(Boolean));
+            const fresh = mapped.filter((m) => !m.fingerprint || !existingFps.has(m.fingerprint));
+            return fresh.length > 0 ? [...fresh, ...prev].slice(0, 40) : prev;
+          });
+          for (const a of res.alerts) {
+            if (!manual || a.severity === "high") {
+              pushAlertHistory(a.severity, "shield", a.title, a.detail);
+              pushToast(a.severity === "high" ? "error" : "info", `${a.title}`);
+              if (a.severity === "high") {
+                api.sendNotification(a.title, a.detail).catch(() => {});
+              }
+            }
+          }
+        }
+        if (manual) {
+          pushToast(
+            res.alerts.some((a) => a.severity === "high") ? "error" : "success",
+            res.alerts.length > 0
+              ? isEn
+                ? `Active Shield scan complete (${res.scanDurationMs} ms): ${res.alerts.length} finding(s).`
+                : `Pindai Active Shield selesai (${res.scanDurationMs} ms): ${res.alerts.length} temuan.`
+              : isEn
+              ? `Active Shield scan clean (${res.scanDurationMs} ms, ${res.scannedProcesses} procs).`
+              : `Pindai Active Shield aman (${res.scanDurationMs} ms, ${res.scannedProcesses} proses).`
+          );
+        }
+      } catch (e) {
+        if (manual) pushToast("error", String(e));
+      } finally {
+        if (manual) setShieldScanning(false);
+      }
+    },
+    [pushAlertHistory, pushToast]
+  );
+
+  // Live Active Shield & Privacy Watchdog (20s interval)
   useEffect(() => {
     if (!settings.watchdogEnabled) {
       knownActivePrivacyRef.current = null;
@@ -562,12 +930,17 @@ export default function App() {
       return;
     }
     let active = true;
+    let inFlight = false;
 
     const tickWatchdog = async () => {
+      if (inFlight) return;
+      inFlight = true;
       try {
+        const cfg = shieldConfigRef.current;
         const [priv, startups] = await Promise.all([
-          api.getPrivacyAccess().catch(() => null),
-          api.getStartupItems().catch(() => null),
+          cfg.privacyGuard !== false ? api.getPrivacyAccess().catch(() => null) : Promise.resolve(null),
+          cfg.hostsPersistenceGuard ? api.getStartupItems().catch(() => null) : Promise.resolve(null),
+          runShieldScanNow(false),
         ]);
         if (!active) return;
 
@@ -585,14 +958,22 @@ export default function App() {
                 const sep = key.indexOf(":");
                 const dev = sep >= 0 ? key.slice(0, sep) : key;
                 const appName = sep >= 0 ? key.slice(sep + 1) : key;
-                const title = isEn ? `Watchdog: ${dev} Activated` : `Watchdog: ${dev} Diaktifkan`;
+                const title = isEn ? `Active Shield: ${dev} Activated` : `Active Shield: ${dev} Diaktifkan`;
                 const detail = isEn
                   ? `Application ${appName} just started using ${dev}.`
                   : `Aplikasi ${appName} baru saja mulai menggunakan ${dev}.`;
                 setWatchdogEvents((prev) => [
-                  { id: watchdogIdRef.current++, time: nowTime, severity: "warning", title, detail },
-                  ...prev.slice(0, 29),
+                  {
+                    id: watchdogIdRef.current++,
+                    time: nowTime,
+                    severity: "warning",
+                    sensor: "privacy",
+                    title,
+                    detail,
+                  },
+                  ...prev.slice(0, 39),
                 ]);
+                pushAlertHistory("warning", "shield", title, detail);
                 pushToast("info", `${title} — ${appName}`);
                 api.sendNotification(title, detail).catch(() => {});
               }
@@ -611,15 +992,23 @@ export default function App() {
               const k = `${s.name}|${s.command}`;
               if (!knownStartupsRef.current.has(k)) {
                 const title = isEn
-                  ? "Watchdog: New Startup Item Detected"
-                  : "Watchdog: Item Startup Baru Terdeteksi";
+                  ? "Active Shield: New Startup Item"
+                  : "Active Shield: Item Startup Baru";
                 const detail = isEn
                   ? `${s.name} (${s.scope}) was added to ${s.location}`
                   : `${s.name} (${s.scope}) ditambahkan ke ${s.location}`;
                 setWatchdogEvents((prev) => [
-                  { id: watchdogIdRef.current++, time: nowTime, severity: "warning", title, detail },
-                  ...prev.slice(0, 29),
+                  {
+                    id: watchdogIdRef.current++,
+                    time: nowTime,
+                    severity: "warning",
+                    sensor: "startup",
+                    title,
+                    detail,
+                  },
+                  ...prev.slice(0, 39),
                 ]);
+                pushAlertHistory("warning", "shield", title, detail);
                 pushToast("error", `${title}: ${s.name}`);
                 api.sendNotification(title, detail).catch(() => {});
               }
@@ -629,6 +1018,8 @@ export default function App() {
         }
       } catch {
         // ignore
+      } finally {
+        inFlight = false;
       }
     };
 
@@ -638,7 +1029,7 @@ export default function App() {
       active = false;
       clearInterval(id);
     };
-  }, [settings.watchdogEnabled, pushToast]);
+  }, [settings.watchdogEnabled, pushToast, pushAlertHistory, runShieldScanNow]);
 
   // Auto-Booster / Smart App Rules (6s ultra-lightweight check; zero overhead when disabled)
   useEffect(() => {
@@ -705,6 +1096,7 @@ export default function App() {
               const curr = plans.find((p) => p.isActive);
               if (curr) boostPrevPowerGuidRef.current = curr.guid;
               const high =
+                plans.find((p) => p.guid.toLowerCase() === "ded574b5-45a0-4f42-8737-46345c09c238") ||
                 plans.find((p) => p.guid.toLowerCase() === "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c") ||
                 plans.find((p) => p.guid.toLowerCase() === "e9a42b02-d5df-448d-aa00-03f14749eb61") ||
                 plans.find((p) => p.name.toLowerCase().includes("high"));
@@ -800,8 +1192,9 @@ export default function App() {
         prevWidgetVisibleRef.current = wasWidgetOpen;
         const current = plans.find((p) => p.isActive);
         if (current) prevPowerGuidRef.current = current.guid;
-        // Match official High Performance or Ultimate Performance GUIDs first (works on non-English Windows)
+        // Match official Best Performance / High Performance / Ultimate Performance GUIDs first
         const high =
+          plans.find((p) => p.guid.toLowerCase() === "ded574b5-45a0-4f42-8737-46345c09c238") ||
           plans.find((p) => p.guid.toLowerCase() === "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c") ||
           plans.find((p) => p.guid.toLowerCase() === "e9a42b02-d5df-448d-aa00-03f14749eb61") ||
           plans.find((p) => p.name.toLowerCase().includes("high"));
@@ -863,7 +1256,7 @@ export default function App() {
       const res = await api.trimRam();
       const freed = formatBytes(res.freedBytes);
       const msg =
-        settings.language === "en"
+        settingsRef.current.language === "en"
           ? `RAM Trim complete: ${freed} freed across ${res.trimmedProcesses} processes (${res.beforePercent.toFixed(1)}% → ${res.afterPercent.toFixed(1)}%)`
           : `RAM Trim selesai: ${freed} dibebaskan dari ${res.trimmedProcesses} proses (${res.beforePercent.toFixed(1)}% → ${res.afterPercent.toFixed(1)}%)`;
       pushToast("success", msg);
@@ -945,17 +1338,51 @@ export default function App() {
       <Titlebar
         language={settings.language}
         onToggleLanguage={() =>
-          updateSettings({
-            ...settings,
-            language: settings.language === "id" ? "en" : "id",
-          })
+          updateSettings((prev) => ({
+            ...prev,
+            language: prev.language === "id" ? "en" : "id",
+          }))
         }
         focusMode={focusMode}
         onToggleFocusMode={handleToggleFocusMode}
         watchdogEnabled={settings.watchdogEnabled}
         activeBoostApp={activeBoostApp}
+        alertHistory={alertHistory}
+        unreadAlertCount={alertHistory.filter((a) => !a.read).length}
+        onMarkAlertsRead={() => setAlertHistory((prev) => prev.map((a) => ({ ...a, read: true })))}
+        onClearAlerts={() => setAlertHistory([])}
+        onOpenActiveShield={() => handleNavigate("security", "watchdog")}
+        updateAvailableVersion={updateAvailableVersion}
+        updateStage={updateStage}
+        updateProgressPct={updateProgressPct}
+        onTriggerUpdate={handleTriggerUpdate}
         onOpenCommandPalette={() => setShowPalette(true)}
       />
+
+      {showPostUpdateBanner && (
+        <div className="shrink-0 px-4 py-1.5 bg-gradient-to-r from-cyan-500/15 via-slate-900 to-emerald-500/15 border-b border-cyan-500/30 flex items-center justify-between gap-3 text-xs">
+          <button
+            type="button"
+            onClick={() => setShowWhatsNewModal(true)}
+            className="flex items-center gap-2 text-cyan-200 hover:text-white font-medium cursor-pointer truncate"
+          >
+            <Sparkles className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+            <span className="truncate">
+              {settings.language === "en"
+                ? `MyDevice has been updated to v${appVersion} — Click to see what's new →`
+                : `MyDevice berhasil diperbarui ke v${appVersion} — Klik untuk melihat pembaruan terbaru →`}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={dismissPostUpdateBanner}
+            aria-label="Dismiss"
+            className="p-0.5 rounded hover:bg-slate-800 text-slate-400 hover:text-slate-100 cursor-pointer shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       <div className="flex-1 min-h-0 flex overflow-hidden">
         <Sidebar
@@ -992,7 +1419,7 @@ export default function App() {
                 onOpenDiagnose={() => setShowDiagnose(true)}
                 compactMode={settings.compactMode}
                 onToggleCompactMode={() =>
-                  updateSettings({ ...settings, compactMode: !settings.compactMode })
+                  updateSettings((prev) => ({ ...prev, compactMode: !prev.compactMode }))
                 }
                 onToast={pushToast}
               />
@@ -1036,6 +1463,25 @@ export default function App() {
                   initialSubTab={securitySubTab}
                   watchdogEvents={watchdogEvents}
                   onClearWatchdog={() => setWatchdogEvents([])}
+                  shieldEnabled={settings.watchdogEnabled}
+                  onToggleShieldEnabled={() =>
+                    updateSettings((prev) => ({ ...prev, watchdogEnabled: !prev.watchdogEnabled }))
+                  }
+                  shieldConfig={shieldConfig}
+                  onUpdateShieldConfig={updateShieldConfig}
+                  shieldMeta={shieldMeta}
+                  shieldScanning={shieldScanning}
+                  onManualShieldScan={() => runShieldScanNow(true)}
+                  onWhitelistAlert={(fp, evId) => {
+                    updateShieldConfig((prev) => ({
+                      ...prev,
+                      whitelist: prev.whitelist.includes(fp) ? prev.whitelist : [...prev.whitelist, fp],
+                    }));
+                    setWatchdogEvents((prev) => prev.filter((e) => e.id !== evId));
+                  }}
+                  onDismissWatchdogEvent={(evId) =>
+                    setWatchdogEvents((prev) => prev.filter((e) => e.id !== evId))
+                  }
                   onToast={pushToast}
                 />
               )}
@@ -1101,7 +1547,7 @@ export default function App() {
             onToggleFocus={handleToggleFocusMode}
             onToggleWidget={handleToggleWidget}
             onToggleLightMode={() =>
-              updateSettings({ ...settings, lightMode: !settings.lightMode })
+              updateSettings((prev) => ({ ...prev, lightMode: !prev.lightMode }))
             }
           />
         </Suspense>
@@ -1118,6 +1564,41 @@ export default function App() {
           />
         </Suspense>
       )}
+
+      <WhatsNewModal
+        open={showWhatsNewModal}
+        version={appVersion}
+        customNotes={postUpdateNotes}
+        language={settings.language}
+        onClose={() => {
+          setShowWhatsNewModal(false);
+          dismissPostUpdateBanner();
+        }}
+      />
+
+      <SaweriaPromptModal
+        open={showSaweriaPrompt && !focusMode && !showWhatsNewModal && !showPalette && !showDiagnose}
+        language={settings.language}
+        onLater={() => setShowSaweriaPrompt(false)}
+        onNever={() => {
+          setShowSaweriaPrompt(false);
+          try {
+            const key = "mydevice_saweria_prompt_v1";
+            const raw = localStorage.getItem(key);
+            const data = raw ? JSON.parse(raw) : {};
+            localStorage.setItem(
+              key,
+              JSON.stringify({
+                ...data,
+                dismissedForever: true,
+                lastShownAt: Date.now(),
+              })
+            );
+          } catch {
+            // ignore
+          }
+        }}
+      />
 
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
     </div>

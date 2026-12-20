@@ -18,6 +18,7 @@ import {
   Copy,
   X,
 } from "lucide-react";
+import { getVersion } from "@tauri-apps/api/app";
 import { api } from "../api";
 import type { AppLanguage, GithubCommunityStats, UpdateCheckResult } from "../types";
 
@@ -30,6 +31,7 @@ export const HelpPage: React.FC<HelpPageProps> = ({ language, onToast }) => {
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [communityStats, setCommunityStats] = useState<GithubCommunityStats | null>(null);
+  const [appVersion, setAppVersion] = useState<string>("3.2.0");
   const [showSupportModal, setShowSupportModal] = useState(false);
   const isEn = language === "en";
   const saweriaUrl = "https://saweria.co/mosyahi";
@@ -45,10 +47,15 @@ export const HelpPage: React.FC<HelpPageProps> = ({ language, onToast }) => {
 
   useEffect(() => {
     let active = true;
+    getVersion()
+      .then((v) => {
+        if (active && v) setAppVersion(v);
+      })
+      .catch(() => {});
     api
       .getGithubCommunityStats()
       .then((stats) => {
-        if (active && stats.totalDownloads > 0) {
+        if (active && (stats.totalDownloads > 0 || stats.stars > 0)) {
           setCommunityStats(stats);
         }
       })
@@ -261,14 +268,16 @@ export const HelpPage: React.FC<HelpPageProps> = ({ language, onToast }) => {
           <img src="/logo.png" alt="MyDevice" className="w-8 h-8 object-contain" />
           <div>
             <div className="font-bold text-slate-100 flex flex-wrap items-center gap-2">
-              <span>MyDevice v3.1.0 — Open Source (MIT License)</span>
+              <span>MyDevice v{appVersion} — Open Source (MIT License)</span>
               {communityStats && (
                 <>
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-cyan-500/15 border border-cyan-500/30 text-cyan-300 text-[10px] font-semibold">
-                    <Download className="w-3 h-3" />
-                    {communityStats.totalDownloads.toLocaleString()}{" "}
-                    {isEn ? "GitHub Downloads" : "Unduhan GitHub"}
-                  </span>
+                  {communityStats.totalDownloads > 0 && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-cyan-500/15 border border-cyan-500/30 text-cyan-300 text-[10px] font-semibold">
+                      <Download className="w-3 h-3" />
+                      {communityStats.totalDownloads.toLocaleString()}{" "}
+                      {isEn ? "GitHub Downloads" : "Unduhan GitHub"}
+                    </span>
+                  )}
                   {communityStats.stars > 0 && (
                     <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/30 text-amber-300 text-[10px] font-semibold">
                       <Star className="w-3 h-3" />
@@ -419,7 +428,7 @@ export const HelpPage: React.FC<HelpPageProps> = ({ language, onToast }) => {
                   api.openExternalUrl(saweriaUrl).catch((e) => onToast("error", String(e)));
                   setShowSupportModal(false);
                 }}
-                className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold cursor-pointer"
+                className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-[#0b0e14] text-xs font-bold cursor-pointer"
               >
                 <ExternalLink className="w-3.5 h-3.5" />
                 {isEn ? "Open Saweria" : "Buka Saweria"}

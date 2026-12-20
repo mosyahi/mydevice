@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { Clock, TrendingUp } from "lucide-react";
 import { api } from "../api";
 import type { AppLanguage, HistoryPoint } from "../types";
@@ -38,76 +38,83 @@ export const HistoryChart24h: React.FC<HistoryChart24hProps> = React.memo(({
     };
   }, [hours]);
 
-  // Ensure at least 2 points so SVG polyline renders cleanly on fresh install or single-sample windows
-  const displayPoints: HistoryPoint[] =
-    points.length >= 2
-      ? points
-      : points.length === 1
-      ? [
-          points[0],
-          {
-            timestamp: Date.now(),
-            cpuPercent: liveCpu ?? points[0].cpuPercent,
-            ramPercent: liveRam ?? points[0].ramPercent,
-            gpuPercent: points[0].gpuPercent,
-            netBytesPerSec: points[0].netBytesPerSec,
-            diskBytesPerSec: points[0].diskBytesPerSec,
-          },
-        ]
-      : liveCpu != null && liveRam != null
-      ? [
-          {
-            timestamp: Date.now() - 60_000,
-            cpuPercent: liveCpu,
-            ramPercent: liveRam,
-            gpuPercent: 0,
-            netBytesPerSec: 0,
-            diskBytesPerSec: 0,
-          },
-          {
-            timestamp: Date.now(),
-            cpuPercent: liveCpu,
-            ramPercent: liveRam,
-            gpuPercent: 0,
-            netBytesPerSec: 0,
-            diskBytesPerSec: 0,
-          },
-        ]
-      : [];
-
   const width = 720;
   const height = 112;
   const padX = 6;
   const padY = 8;
 
-  const toPolyline = (getter: (p: HistoryPoint) => number) => {
-    if (displayPoints.length < 2) return "";
-    const step = (width - padX * 2) / (displayPoints.length - 1);
-    return displayPoints
-      .map((p, i) => {
-        const x = padX + i * step;
-        const pct = Math.max(0, Math.min(100, getter(p)));
-        const y = height - padY - (pct / 100) * (height - padY * 2);
-        return `${x.toFixed(1)},${y.toFixed(1)}`;
-      })
-      .join(" ");
-  };
+  // Only react to liveCpu/liveRam fallback when fewer than 2 stored samples exist
+  const fallbackCpu = points.length < 2 ? liveCpu : undefined;
+  const fallbackRam = points.length < 2 ? liveRam : undefined;
 
-  const cpuPoly = toPolyline((p) => p.cpuPercent);
-  const ramPoly = toPolyline((p) => p.ramPercent);
+  const { displayPoints, cpuPoly, ramPoly, avgCpu, peakCpu, peakRam } = useMemo(() => {
+    const dp: HistoryPoint[] =
+      points.length >= 2
+        ? points
+        : points.length === 1
+        ? [
+            points[0],
+            {
+              timestamp: Date.now(),
+              cpuPercent: fallbackCpu ?? points[0].cpuPercent,
+              ramPercent: fallbackRam ?? points[0].ramPercent,
+              gpuPercent: points[0].gpuPercent,
+              netBytesPerSec: points[0].netBytesPerSec,
+              diskBytesPerSec: points[0].diskBytesPerSec,
+            },
+          ]
+        : fallbackCpu != null && fallbackRam != null
+        ? [
+            {
+              timestamp: Date.now() - 60_000,
+              cpuPercent: fallbackCpu,
+              ramPercent: fallbackRam,
+              gpuPercent: 0,
+              netBytesPerSec: 0,
+              diskBytesPerSec: 0,
+            },
+            {
+              timestamp: Date.now(),
+              cpuPercent: fallbackCpu,
+              ramPercent: fallbackRam,
+              gpuPercent: 0,
+              netBytesPerSec: 0,
+              diskBytesPerSec: 0,
+            },
+          ]
+        : [];
 
-  const avgCpu =
-    displayPoints.length > 0
-      ? displayPoints.reduce((a, b) => a + b.cpuPercent, 0) / displayPoints.length
-      : 0;
-  const peakCpu =
-    displayPoints.length > 0
-      ? Math.max(...displayPoints.map((p) => p.cpuPercent))
-      : 0;
-  const peakRam =
-    displayPoints.length > 0
-      ? Math.max(...displayPoints.map((p) => p.ramPercent))
-      : 0;
+    const toPolyline = (getter: (p: HistoryPoint) => number) => {
+      if (dp.length < 2) return "";
+      const step = (width - padX * 2) / (dp.length - 1);
+      return dp
+        .map((p, i) => {
+          const x = padX + i * step;
+          const pct = Math.max(0, Math.min(100, getter(p)));
+          const y = height - padY - (pct / 100) * (height - padY * 2);
+          return `${x.toFixed(1)},${y.toFixed(1)}`;
+        })
+        .join(" ");
+    };
+
+    let sumCpu = 0;
+    let maxCpu = 0;
+    let maxRam = 0;
+    for (const p of dp) {
+      sumCpu += p.cpuPercent;
+      if (p.cpuPercent > maxCpu) maxCpu = p.cpuPercent;
+      if (p.ramPercent > maxRam) maxRam = p.ramPercent;
+    }
+
+    return {
+      displayPoints: dp,
+      cpuPoly: toPolyline((p) => p.cpuPercent),
+      ramPoly: toPolyline((p) => p.ramPercent),
+      avgCpu: dp.length > 0 ? sumCpu / dp.length : 0,
+      peakCpu: maxCpu,
+      peakRam: maxRam,
+    };
+  }, [points, fallbackCpu, fallbackRam]);
 
   const fmtTime = (ts: number) =>
     new Date(ts).toLocaleTimeString(en ? "en-US" : "id-ID", {
