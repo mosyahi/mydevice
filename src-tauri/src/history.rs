@@ -88,6 +88,12 @@ impl TelemetryHistoryStore {
             .collect()
     }
 
+    pub fn clear(&mut self) {
+        self.points.clear();
+        self.last_recorded = None;
+        self.persist();
+    }
+
     fn persist(&self) {
         if let Some(parent) = self.storage_path.parent() {
             let _ = fs::create_dir_all(parent);
@@ -117,4 +123,30 @@ fn resolve_storage_path() -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(|_| std::env::temp_dir());
     base.join("MyDevice").join("telemetry_24h.json")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clear_empties_history_points() {
+        let tmp = std::env::temp_dir().join(format!(
+            "mydevice-history-test-{}.json",
+            std::process::id()
+        ));
+        let mut store = TelemetryHistoryStore {
+            points: VecDeque::new(),
+            last_recorded: None,
+            storage_path: tmp.clone(),
+        };
+        store.maybe_record(25.0, 50.0, 10.0, 1024, 2048);
+        assert_eq!(store.query_hours(24).len(), 1);
+        store.clear();
+        assert!(store.query_hours(24).is_empty());
+        assert!(store.last_recorded.is_none());
+        let saved = fs::read_to_string(&tmp).unwrap_or_default();
+        assert_eq!(saved, "[]");
+        let _ = fs::remove_file(&tmp);
+    }
 }

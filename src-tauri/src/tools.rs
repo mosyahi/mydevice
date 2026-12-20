@@ -1,19 +1,24 @@
 use crate::i18n::{is_en, tr};
 use crate::models::{
-    ActionResponse, BatteryHealthReport, DiskHealthInfo, GithubCommunityStats, HardwareSpec,
-    PowerPlanInfo, PrivacyTweakItem, UpdateCheckResult, WakeLockEntry, WakeLockReport,
+    ActionResponse, BatteryHealthReport, CrashingAppSummary, DiskHealthInfo, DisplayModeInfo,
+    GithubCommunityStats, GpuDriverInfo, HardwareSpec, PowerPlanInfo, PrivacyTweakItem,
+    RamHealthReport, RamSlotInfo, StabilityEventItem, StabilityHealthReport,
+    ThermalGpuHealthReport, UpdateCheckResult, WakeLockEntry, WakeLockReport,
 };
+use std::collections::HashMap;
 use crate::monitor::{capture_snapshot, check_is_admin, run_hidden_powershell, MonitorState};
+use crate::sysbin;
 use crate::win_telemetry::{
-    query_nvme_smart_native, shell_execute_open, shell_execute_runas_with_args,
+    get_memory_counters_native, query_nvme_smart_native, shell_execute_open,
+    shell_execute_runas_with_args,
 };
 use crate::security::run_security_audit;
 use chrono::Local;
 use serde::Deserialize;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -37,7 +42,69 @@ $ramSticks = @(Get-CimInstance Win32_PhysicalMemory -ErrorAction SilentlyContinu
 $ramTotalGB = [math]::Round(($ramSticks | Measure-Object -Property Capacity -Sum).Sum / 1GB, 1)
 $ramSpeed = ($ramSticks | Select-Object -First 1).Speed
 $ramDesc = "$ramTotalGB GB ($($ramSticks.Count) slot" + $(if ($ramSpeed) { ", $ramSpeed MHz)" } else { ")" })
-$ips = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' } | Select-Object -ExpandProperty IPAddress)
+$memArrays = @(Get-CimInstance Win32_PhysicalMemoryArray -ErrorAction SilentlyContinue)
+$ramMaxKb = ($memArrays | Measure-Object -Property MaxCapacity -Sum).Sum
+$ramMaxGb = if ($ramMaxKb -and $ramMaxKb -gt 0) { [math]::Round(($ramMaxKb / 1048576.0), 0) } else { $null }
+$ramSlotsTotalRaw = ($memArrays | Measure-Object -Property MemoryDevices -Sum).Sum
+$ramSlotsTotal = if ($ramSlotsTotalRaw -and $ramSlotsTotalRaw -gt 0) { [uint32]$ramSlotsTotalRaw } else { $null }
+$ips = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' } | Select-Object -ExpandProperty IPAddress | Select-Object -Unique)
+$macs = @(Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Up' -and $_.MacAddress -and -not $_.Virtual } | Select-Object -ExpandProperty MacAddress | Select-Object -Unique)
+$audio = @(Get-CimInstance Win32_SoundDevice -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'OK' -and $_.Name } | Select-Object -ExpandProperty Name | Select-Object -Unique)
+
+$biosDate = ""
+if ($bios -and $bios.ReleaseDate) {
+    try { $biosDate = ([datetime]$bios.ReleaseDate).ToString("yyyy-MM-dd") } catch { $biosDate = "" }
+}
+$serialRaw = ""
+if ($bios -and $bios.SerialNumber) { $serialRaw = [string]$bios.SerialNumber.Trim() }
+if (-not $serialRaw -or $serialRaw -match '^(To be filled|Default string|None|System Serial|O\.E\.M\.|Not Applicable)') {
+    $mbSer = if ($mb -and $mb.SerialNumber) { [string]$mb.SerialNumber.Trim() } else { "" }
+    if ($mbSer -and $mbSer -notmatch '^(To be filled|Default string|None|System Serial|O\.E\.M\.|Not Applicable)') {
+        $serialRaw = $mbSer
+    } else {
+        $serialRaw = ""
+    }
+}
+
+$secureBoot = $null
+try { $secureBoot = [bool](Confirm-SecureBootUEFI -ErrorAction Stop) } catch { $secureBoot = $null }
+
+$bootMode = ""
+if ($env:firmware_type) {
+    $bootMode = [string]$env:firmware_type
+} elseif ($null -ne $secureBoot) {
+    $bootMode = "UEFI"
+} else {
+    try {
+        $peType = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control' -Name 'PEFirmwareType' -ErrorAction Stop).PEFirmwareType
+        if ($peType -eq 2) { $bootMode = "UEFI" } elseif ($peType -eq 1) { $bootMode = "Legacy BIOS" }
+    } catch { $bootMode = "" }
+}
+if (-not $bootMode) { $bootMode = "UEFI" }
+
+$tpmPresent = $null
+try {
+    $tpmObj = Get-Tpm -ErrorAction Stop
+    if ($null -ne $tpmObj) { $tpmPresent = [bool]$tpmObj.TpmReady }
+} catch { $tpmPresent = $null }
+
+$osInstallDate = ""
+if ($os -and $os.InstallDate) {
+    try { $osInstallDate = ([datetime]$os.InstallDate).ToString("yyyy-MM-dd") } catch { $osInstallDate = "" }
+}
+$osDisplayVersion = ""
+try {
+    $dv = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue).DisplayVersion
+    if ($dv) { $osDisplayVersion = [string]$dv }
+} catch { $osDisplayVersion = "" }
+
+$cpuCores = if ($cpu -and $cpu.NumberOfCores) { [uint32]$cpu.NumberOfCores } else { $null }
+$cpuThreads = if ($cpu -and $cpu.NumberOfLogicalProcessors) { [uint32]$cpu.NumberOfLogicalProcessors } else { $null }
+$cpuBaseMhz = if ($cpu -and $cpu.MaxClockSpeed) { [uint32]$cpu.MaxClockSpeed } else { $null }
+$cpuL2Kb = if ($cpu -and $cpu.L2CacheSize) { [uint32]$cpu.L2CacheSize } else { $null }
+$cpuL3Kb = if ($cpu -and $cpu.L3CacheSize) { [uint32]$cpu.L3CacheSize } else { $null }
+$cpuSocket = if ($cpu -and $cpu.SocketDesignation) { [string]$cpu.SocketDesignation.Trim() } else { "" }
+$virtEnabled = if ($cpu -and $null -ne $cpu.VirtualizationFirmwareEnabled) { [bool]$cpu.VirtualizationFirmwareEnabled } else { $null }
 
 $obj = [PSCustomObject]@{
     computerName = [string]$env:COMPUTERNAME
@@ -51,13 +118,37 @@ $obj = [PSCustomObject]@{
     osName = [string]$os.Caption
     osBuild = ("Build " + [string]$os.BuildNumber + " (" + [string]$os.OSArchitecture + ")")
     ipv4Addresses = $ips
+    cpuCores = $cpuCores
+    cpuThreads = $cpuThreads
+    cpuBaseMhz = $cpuBaseMhz
+    cpuL2Kb = $cpuL2Kb
+    cpuL3Kb = $cpuL3Kb
+    cpuSocket = $cpuSocket
+    virtualizationEnabled = $virtEnabled
+    biosReleaseDate = $biosDate
+    serialNumber = $serialRaw
+    bootMode = $bootMode
+    secureBoot = $secureBoot
+    tpmPresent = $tpmPresent
+    osDisplayVersion = $osDisplayVersion
+    osInstallDate = $osInstallDate
+    ramMaxCapacityGb = $ramMaxGb
+    ramSlotsTotal = $ramSlotsTotal
+    ramSlotsUsed = [uint32]$ramSticks.Count
+    macAddresses = $macs
+    audioDevices = $audio
 }
 $obj | ConvertTo-Json -Compress
 "#;
 
     let out = run_hidden_powershell(script)?;
-    serde_json::from_str::<HardwareSpec>(&out)
-        .map_err(|e| format!("Gagal mem-parsing info hardware: {e}"))
+    serde_json::from_str::<HardwareSpec>(&out).map_err(|e| {
+        if is_en() {
+            format!("Failed to parse hardware info: {e}")
+        } else {
+            format!("Gagal mem-parsing info hardware: {e}")
+        }
+    })
 }
 
 #[derive(Deserialize)]
@@ -106,7 +197,7 @@ if ($null -eq $disks) { Write-Output "[]" } else { ConvertTo-Json -Compress -Inp
     } else {
         serde_json::from_str::<RawDiskHealthInfo>(trimmed).map(|single| vec![single])
     }
-    .map_err(|e| format!("Gagal membaca status kesehatan SSD/HDD: {e}"))?;
+    .map_err(|e| crate::i18n::err("Gagal membaca status kesehatan SSD/HDD", "Failed to read SSD/HDD health status", e))?;
 
     Ok(raw_disks
         .into_iter()
@@ -149,6 +240,266 @@ if ($null -eq $disks) { Write-Output "[]" } else { ConvertTo-Json -Compress -Inp
             }
         })
         .collect())
+}
+
+pub fn map_smbios_memory_type(smbios: Option<u32>, legacy: Option<u32>) -> String {
+    match smbios {
+        Some(34) => "DDR5".into(),
+        Some(35) => "LPDDR5".into(),
+        Some(26) => "DDR4".into(),
+        Some(30) => "LPDDR4".into(),
+        Some(24) => "DDR3".into(),
+        Some(29) => "LPDDR3".into(),
+        Some(21) => "DDR2".into(),
+        Some(20) => "DDR".into(),
+        _ => match legacy {
+            Some(26) => "DDR4".into(),
+            Some(24) => "DDR3".into(),
+            Some(21) => "DDR2".into(),
+            Some(20) => "DDR".into(),
+            _ => "RAM".into(),
+        },
+    }
+}
+
+pub fn map_ram_form_factor(code: Option<u32>) -> String {
+    match code {
+        Some(8) => "DIMM".into(),
+        Some(12) => "SO-DIMM".into(),
+        Some(13) => "RIMM".into(),
+        Some(15) => "FB-DIMM".into(),
+        Some(16) => "Die".into(),
+        _ => "Onboard / Standard".into(),
+    }
+}
+
+pub fn infer_channel_mode(used_slots: usize) -> String {
+    match used_slots {
+        0 => "Unknown".into(),
+        1 => "Single-Channel".into(),
+        2 => "Dual-Channel".into(),
+        4 => "Quad-Channel".into(),
+        n => format!("{}-Slot Active", n),
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawRamSlot {
+    device_locator: Option<String>,
+    bank_label: Option<String>,
+    capacity: Option<u64>,
+    configured_clock_speed: Option<u32>,
+    speed: Option<u32>,
+    smbios_memory_type: Option<u32>,
+    memory_type: Option<u32>,
+    form_factor: Option<u32>,
+    manufacturer: Option<String>,
+    part_number: Option<String>,
+    configured_voltage: Option<u32>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawStaticRamPayload {
+    slots: Vec<RawRamSlot>,
+    total_slots: Option<u32>,
+    whea_error_count: Option<u32>,
+}
+
+#[derive(Debug, Clone)]
+struct StaticRamInfo {
+    slots: Vec<RamSlotInfo>,
+    total_slots: Option<u32>,
+    whea_error_count: u32,
+}
+
+static STATIC_RAM_CACHE: OnceLock<Mutex<Option<StaticRamInfo>>> = OnceLock::new();
+
+fn fetch_static_ram_info() -> StaticRamInfo {
+    let script = r#"
+$sticks = @(Get-CimInstance Win32_PhysicalMemory -ErrorAction SilentlyContinue | ForEach-Object {
+    [PSCustomObject]@{
+        deviceLocator = [string]$_.DeviceLocator
+        bankLabel = [string]$_.BankLabel
+        capacity = if ($_.Capacity) { [uint64]$_.Capacity } else { [uint64]0 }
+        configuredClockSpeed = if ($_.ConfiguredClockSpeed) { [uint32]$_.ConfiguredClockSpeed } else { $null }
+        speed = if ($_.Speed) { [uint32]$_.Speed } else { $null }
+        smbiosMemoryType = if ($_.SMBIOSMemoryType) { [uint32]$_.SMBIOSMemoryType } else { $null }
+        memoryType = if ($_.MemoryType) { [uint32]$_.MemoryType } else { $null }
+        formFactor = if ($_.FormFactor) { [uint32]$_.FormFactor } else { $null }
+        manufacturer = ([string]$_.Manufacturer).Trim()
+        partNumber = ([string]$_.PartNumber).Trim()
+        configuredVoltage = if ($_.ConfiguredVoltage) { [uint32]$_.ConfiguredVoltage } else { $null }
+    }
+})
+$arr = @(Get-CimInstance Win32_PhysicalMemoryArray -ErrorAction SilentlyContinue)
+$totalSlots = ($arr | Measure-Object -Property MemoryDevices -Sum).Sum
+$wheaCount = 0
+try {
+    $events = @(Get-WinEvent -FilterHashtable @{
+        LogName = 'System'
+        ProviderName = 'Microsoft-Windows-WHEA-Logger'
+        StartTime = (Get-Date).AddDays(-30)
+    } -ErrorAction SilentlyContinue | Where-Object { $_.Message -match 'Memory|ECC|DRAM' })
+    $wheaCount = $events.Count
+} catch {
+    $wheaCount = 0
+}
+[PSCustomObject]@{
+    slots = $sticks
+    totalSlots = if ($totalSlots -and $totalSlots -gt 0) { [uint32]$totalSlots } else { $null }
+    wheaErrorCount = [uint32]$wheaCount
+} | ConvertTo-Json -Depth 4 -Compress
+"#;
+
+    let Ok(out) = run_hidden_powershell(script) else {
+        return StaticRamInfo {
+            slots: Vec::new(),
+            total_slots: None,
+            whea_error_count: 0,
+        };
+    };
+    let Ok(payload) = serde_json::from_str::<RawStaticRamPayload>(out.trim()) else {
+        return StaticRamInfo {
+            slots: Vec::new(),
+            total_slots: None,
+            whea_error_count: 0,
+        };
+    };
+
+    let slots = payload
+        .slots
+        .into_iter()
+        .enumerate()
+        .map(|(idx, s)| {
+            let loc = s
+                .device_locator
+                .as_deref()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .or_else(|| {
+                    s.bank_label
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|v| !v.is_empty())
+                })
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("DIMM {}", idx + 1));
+            let speed_mhz = s.configured_clock_speed.filter(|&v| v > 0).or(s.speed.filter(|&v| v > 0));
+            let manufacturer = s
+                .manufacturer
+                .as_deref()
+                .map(str::trim)
+                .filter(|v| !v.is_empty() && !v.eq_ignore_ascii_case("unknown"))
+                .map(str::to_string)
+                .unwrap_or_else(|| "-".into());
+            let part_number = s
+                .part_number
+                .as_deref()
+                .map(str::trim)
+                .filter(|v| !v.is_empty() && !v.eq_ignore_ascii_case("unknown"))
+                .map(str::to_string)
+                .unwrap_or_else(|| "-".into());
+            RamSlotInfo {
+                device_locator: loc,
+                capacity_bytes: s.capacity.unwrap_or(0),
+                speed_mhz,
+                memory_type: map_smbios_memory_type(s.smbios_memory_type, s.memory_type),
+                form_factor: map_ram_form_factor(s.form_factor),
+                manufacturer,
+                part_number,
+                voltage_mv: s.configured_voltage.filter(|&v| v > 0),
+            }
+        })
+        .collect();
+
+    StaticRamInfo {
+        slots,
+        total_slots: payload.total_slots,
+        whea_error_count: payload.whea_error_count.unwrap_or(0),
+    }
+}
+
+pub fn get_ram_health(refresh: bool) -> Result<RamHealthReport, String> {
+    let mem = get_memory_counters_native().ok_or_else(|| {
+        tr(
+            "Gagal membaca counter memori Windows.",
+            "Failed to read Windows memory counters.",
+        )
+        .to_string()
+    })?;
+
+    let cache = STATIC_RAM_CACHE.get_or_init(|| Mutex::new(None));
+    let static_info = {
+        let existing = cache.lock().ok().and_then(|g| g.clone());
+        if !refresh {
+            if let Some(info) = existing {
+                info
+            } else {
+                let fetched = fetch_static_ram_info();
+                if let Ok(mut g) = cache.lock() {
+                    *g = Some(fetched.clone());
+                }
+                fetched
+            }
+        } else {
+            let fetched = fetch_static_ram_info();
+            if let Ok(mut g) = cache.lock() {
+                *g = Some(fetched.clone());
+            }
+            fetched
+        }
+    };
+
+    let used_percent = if mem.total_physical_bytes > 0 {
+        (mem.used_physical_bytes as f64 / mem.total_physical_bytes as f64 * 100.0) as f32
+    } else {
+        0.0
+    };
+    let commit_percent = if mem.commit_limit_bytes > 0 {
+        (mem.commit_total_bytes as f64 / mem.commit_limit_bytes as f64 * 100.0) as f32
+    } else {
+        0.0
+    };
+    let pressure_level = if used_percent >= 85.0 || commit_percent >= 90.0 {
+        "high"
+    } else if used_percent >= 70.0 || commit_percent >= 75.0 {
+        "moderate"
+    } else {
+        "normal"
+    }
+    .to_string();
+
+    let used_slots = static_info.slots.len();
+    let speed_mhz = static_info.slots.iter().find_map(|s| s.speed_mhz);
+    let memory_type = static_info
+        .slots
+        .first()
+        .map(|s| s.memory_type.clone())
+        .unwrap_or_else(|| "RAM".into());
+
+    Ok(RamHealthReport {
+        total_physical_bytes: mem.total_physical_bytes,
+        used_physical_bytes: mem.used_physical_bytes,
+        available_physical_bytes: mem.available_physical_bytes,
+        standby_cache_bytes: mem.standby_cache_bytes,
+        free_bytes: mem.free_bytes,
+        used_percent,
+        commit_total_bytes: mem.commit_total_bytes,
+        commit_limit_bytes: mem.commit_limit_bytes,
+        commit_percent,
+        kernel_paged_bytes: mem.kernel_paged_bytes,
+        kernel_nonpaged_bytes: mem.kernel_nonpaged_bytes,
+        total_slots: static_info.total_slots,
+        used_slots,
+        channel_mode: infer_channel_mode(used_slots),
+        speed_mhz,
+        memory_type,
+        pressure_level,
+        whea_error_count: static_info.whea_error_count,
+        slots: static_info.slots,
+    })
 }
 
 fn extract_guid_from_line(line: &str) -> Option<(String, String)> {
@@ -197,13 +548,13 @@ pub fn parse_powercfg_list(text: &str) -> Vec<PowerPlanInfo> {
 }
 
 pub fn get_power_plans() -> Result<Vec<PowerPlanInfo>, String> {
-    let mut cmd = Command::new("powercfg");
+    let mut cmd = Command::new(sysbin::system32_exe("powercfg.exe"));
     cmd.arg("/list");
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
     let out = cmd
         .output()
-        .map_err(|e| format!("Gagal membaca daftar Power Plan: {e}"))?;
+        .map_err(|e| crate::i18n::err("Gagal membaca daftar Power Plan", "Failed to read Power Plan list", e))?;
     let text = String::from_utf8_lossy(&out.stdout);
     Ok(parse_powercfg_list(&text))
 }
@@ -232,7 +583,7 @@ pub fn set_power_plan(guid: &str) -> Result<String, String> {
     if !is_valid_windows_guid(clean) {
         return Err(tr("GUID Power Plan tidak valid.", "Invalid Power Plan GUID.").into());
     }
-    let mut cmd = Command::new("powercfg");
+    let mut cmd = Command::new(sysbin::system32_exe("powercfg.exe"));
     cmd.args(["/setactive", clean]);
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
@@ -240,7 +591,7 @@ pub fn set_power_plan(guid: &str) -> Result<String, String> {
         if is_en() {
             format!("Failed to switch Power Plan: {e}")
         } else {
-            format!("Gagal mengganti Power Plan: {e}")
+            crate::i18n::err("Gagal mengganti Power Plan", "Failed to switch Power Plan", e)
         }
     })?;
     if out.status.success() {
@@ -288,13 +639,13 @@ pub fn set_autostart_enabled(enabled: bool) -> Result<String, String> {
                 "Software\\Microsoft\\Windows\\CurrentVersion\\Run",
                 KEY_SET_VALUE,
             )
-            .map_err(|e| format!("Gagal membuka Registry Startup: {e}"))?;
+            .map_err(|e| crate::i18n::err("Gagal membuka Registry Startup", "Failed to open Startup Registry", e))?;
         if enabled {
             let exe = std::env::current_exe()
-                .map_err(|e| format!("Gagal membaca lokasi aplikasi: {e}"))?;
+                .map_err(|e| crate::i18n::err("Gagal membaca lokasi aplikasi", "Failed to read application path", e))?;
             let val = format!("\"{}\" --minimized", exe.to_string_lossy());
             key.set_value("MyDevice", &val)
-                .map_err(|e| format!("Gagal mengaktifkan Auto-Start: {e}"))?;
+                .map_err(|e| crate::i18n::err("Gagal mengaktifkan Auto-Start", "Failed to enable Auto-Start", e))?;
             // Clear any prior Task Manager StartupApproved disabled marker so Auto-Start truly activates
             if let Ok(approved) = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(
                 "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run",
@@ -364,7 +715,7 @@ pub fn export_health_report(state: &Mutex<MonitorState>) -> Result<String, Strin
     // Gather slow PowerShell telemetry panels concurrently (~3-4x faster export!)
     let (hw, battery, disks_health, sec) = std::thread::scope(|s| {
         let h_hw = s.spawn(|| get_hardware_spec().ok());
-        let h_bat = s.spawn(|| get_battery_health().ok());
+        let h_bat = s.spawn(|| get_battery_health(false).ok());
         let h_disk = s.spawn(|| get_disk_health().unwrap_or_default());
         let h_sec = s.spawn(run_security_audit);
         (
@@ -569,7 +920,7 @@ th{{color:#94a3b8;font-size:11px;text-transform:uppercase}}
     );
 
     fs::write(&report_path, html)
-        .map_err(|e| format!("Gagal menyimpan laporan HTML: {e}"))?;
+        .map_err(|e| crate::i18n::err("Gagal menyimpan laporan HTML", "Failed to save HTML report", e))?;
 
     // Open report cleanly via native Win32 ShellExecuteW (no cmd.exe)
     let _ = shell_execute_open(&report_path);
@@ -577,14 +928,41 @@ th{{color:#94a3b8;font-size:11px;text-transform:uppercase}}
     Ok(report_path)
 }
 
-pub fn get_battery_health() -> Result<BatteryHealthReport, String> {
-    let script = r#"
+#[derive(Debug, Clone, Default)]
+struct StaticBatteryInfo {
+    design_capacity_mwh: Option<u64>,
+    full_charge_capacity_mwh: Option<u64>,
+    cycle_count: Option<u32>,
+}
+
+static STATIC_BATTERY_CACHE: OnceLock<Mutex<Option<StaticBatteryInfo>>> = OnceLock::new();
+
+pub fn get_battery_health(refresh: bool) -> Result<BatteryHealthReport, String> {
+    let cache = STATIC_BATTERY_CACHE.get_or_init(|| Mutex::new(None));
+    let cached_static = if refresh {
+        None
+    } else {
+        cache.lock().ok().and_then(|g| g.clone())
+    };
+    let has_full_cache = cached_static
+        .as_ref()
+        .map(|c| {
+            c.design_capacity_mwh.is_some()
+                && c.full_charge_capacity_mwh.is_some()
+                && c.cycle_count.is_some()
+        })
+        .unwrap_or(false);
+
+    let skip_xml_flag = if has_full_cache { "$true" } else { "$false" };
+    let script = format!(
+        r#"
+$skipXmlFallback = {skip_xml_flag}
 $b = Get-CimInstance -ClassName Win32_Battery -ErrorAction SilentlyContinue | Select-Object -First 1
 $planRaw = powercfg /getactivescheme 2>$null | Out-String
-$plan = if ($planRaw -match '\((.+)\)') { $Matches[1] } else { "Default" }
+$plan = if ($planRaw -match '\((.+)\)') {{ $Matches[1] }} else {{ "Default" }}
 
-if ($null -eq $b) {
-    $obj = [PSCustomObject]@{
+if ($null -eq $b) {{
+    $obj = [PSCustomObject]@{{
         hasBattery = $false
         name = "Desktop / No Battery"
         status = "AC Power"
@@ -600,71 +978,80 @@ if ($null -eq $b) {
         remainingCapacityMwh = $null
         powerWatts = $null
         drainLevel = "ac"
-    }
+    }}
     $obj | ConvertTo-Json -Compress
     exit 0
-}
+}}
 
-$staticData = Get-CimInstance -Namespace root\wmi -ClassName BatteryStaticData -ErrorAction SilentlyContinue | Select-Object -First 1
-$fullData = Get-CimInstance -Namespace root\wmi -ClassName BatteryFullChargedCapacity -ErrorAction SilentlyContinue | Select-Object -First 1
-$cycleData = Get-CimInstance -Namespace root\wmi -ClassName BatteryCycleCount -ErrorAction SilentlyContinue | Select-Object -First 1
+$design = $null
+$full = $null
+$cycles = $null
+if (-not $skipXmlFallback) {{
+    $staticData = Get-CimInstance -Namespace root\wmi -ClassName BatteryStaticData -ErrorAction SilentlyContinue | Select-Object -First 1
+    $fullData = Get-CimInstance -Namespace root\wmi -ClassName BatteryFullChargedCapacity -ErrorAction SilentlyContinue | Select-Object -First 1
+    $cycleData = Get-CimInstance -Namespace root\wmi -ClassName BatteryCycleCount -ErrorAction SilentlyContinue | Select-Object -First 1
+    $design = if ($staticData -and $staticData.DesignedCapacity -gt 0) {{ [uint64]$staticData.DesignedCapacity }} else {{ $null }}
+    $full = if ($fullData -and $fullData.FullChargedCapacity -gt 0) {{ [uint64]$fullData.FullChargedCapacity }} else {{ $null }}
+    $cycles = if ($cycleData -and $cycleData.CycleCount -gt 0) {{ [uint32]$cycleData.CycleCount }} else {{ $null }}
+}}
+
 $statusData = Get-CimInstance -Namespace root\wmi -ClassName BatteryStatus -ErrorAction SilentlyContinue | Select-Object -First 1
 
-$design = if ($staticData -and $staticData.DesignedCapacity -gt 0) { [uint64]$staticData.DesignedCapacity } else { $null }
-$full = if ($fullData -and $fullData.FullChargedCapacity -gt 0) { [uint64]$fullData.FullChargedCapacity } else { $null }
-$cycles = if ($cycleData -and $cycleData.CycleCount -gt 0) { [uint32]$cycleData.CycleCount } else { $null }
-
 # Fallback when WMI root\wmi\BatteryStaticData returns Generic failure (common on Lenovo/modern ACPI laptops)
-if ($null -eq $design -or $null -eq $full -or $null -eq $cycles) {
+if (-not $skipXmlFallback -and ($null -eq $design -or $null -eq $full -or $null -eq $cycles)) {{
     $xmlPath = Join-Path $env:TEMP ("mydevice-bat-" + $PID + "-" + [guid]::NewGuid().ToString("N") + ".xml")
-    try {
+    try {{
         powercfg /batteryreport /xml /output $xmlPath 2>$null | Out-Null
-        if (Test-Path $xmlPath) {
+        if (Test-Path $xmlPath) {{
             [xml]$rep = Get-Content -Path $xmlPath -Raw -ErrorAction SilentlyContinue
-            $batNode = @($rep.BatteryReport.Batteries.Battery) | Where-Object { $_.DesignCapacity -or $_.FullChargeCapacity } | Select-Object -First 1
-            if ($batNode) {
-                if ($null -eq $design -and [uint64]$batNode.DesignCapacity -gt 0) { $design = [uint64]$batNode.DesignCapacity }
-                if ($null -eq $full -and [uint64]$batNode.FullChargeCapacity -gt 0) { $full = [uint64]$batNode.FullChargeCapacity }
-                if ($null -eq $cycles -and [uint32]$batNode.CycleCount -gt 0) { $cycles = [uint32]$batNode.CycleCount }
-            }
-        }
-    } catch { } finally {
-        if (Test-Path $xmlPath) { Remove-Item -Path $xmlPath -Force -ErrorAction SilentlyContinue }
-    }
-}
+            $batNode = @($rep.BatteryReport.Batteries.Battery) | Where-Object {{ $_.DesignCapacity -or $_.FullChargeCapacity }} | Select-Object -First 1
+            if ($batNode) {{
+                if ($null -eq $design -and [uint64]$batNode.DesignCapacity -gt 0) {{ $design = [uint64]$batNode.DesignCapacity }}
+                if ($null -eq $full -and [uint64]$batNode.FullChargeCapacity -gt 0) {{ $full = [uint64]$batNode.FullChargeCapacity }}
+                if ($null -eq $cycles -and [uint32]$batNode.CycleCount -gt 0) {{ $cycles = [uint32]$batNode.CycleCount }}
+            }}
+        }}
+    }} catch {{ }} finally {{
+        if (Test-Path $xmlPath) {{ Remove-Item -Path $xmlPath -Force -ErrorAction SilentlyContinue }}
+    }}
+}}
 
-$health = if ($design -and $full -and $design -gt 0) { [math]::Round(($full / $design) * 100, 1) } else { $null }
+$health = if ($design -and $full -and $design -gt 0) {{ [math]::Round(($full / $design) * 100, 1) }} else {{ $null }}
 
-$dischargeMw = if ($statusData -and $statusData.DischargeRate -gt 0 -and $statusData.DischargeRate -lt 300000) { [uint32]$statusData.DischargeRate } else { $null }
-$chargeMw = if ($statusData -and $statusData.ChargeRate -gt 0 -and $statusData.ChargeRate -lt 300000) { [uint32]$statusData.ChargeRate } else { $null }
-$voltageMv = if ($statusData -and $statusData.Voltage -gt 0 -and $statusData.Voltage -lt 50000) { [uint32]$statusData.Voltage } else { $null }
-$remMwh = if ($statusData -and $statusData.RemainingCapacity -gt 0 -and $statusData.RemainingCapacity -lt 1000000) { [uint64]$statusData.RemainingCapacity } else { $null }
+$dischargeMw = if ($statusData -and $statusData.DischargeRate -gt 0 -and $statusData.DischargeRate -lt 300000) {{ [uint32]$statusData.DischargeRate }} else {{ $null }}
+$chargeMw = if ($statusData -and $statusData.ChargeRate -gt 0 -and $statusData.ChargeRate -lt 300000) {{ [uint32]$statusData.ChargeRate }} else {{ $null }}
+$voltageMv = if ($statusData -and $statusData.Voltage -gt 0 -and $statusData.Voltage -lt 50000) {{ [uint32]$statusData.Voltage }} else {{ $null }}
+$remMwh = if ($statusData -and $statusData.RemainingCapacity -gt 0 -and $statusData.RemainingCapacity -lt 1000000) {{ [uint64]$statusData.RemainingCapacity }} else {{ $null }}
 
-$stMap = @{ 1="Discharging"; 2="AC Power"; 3="Fully Charged"; 4="Low"; 5="Critical"; 6="Charging"; 7="Charging High"; 8="Charging Low"; 9="Charging Critical" }
+$stMap = @{{ 1="Discharging"; 2="AC Power"; 3="Fully Charged"; 4="Low"; 5="Critical"; 6="Charging"; 7="Charging High"; 8="Charging Low"; 9="Charging Critical" }}
 $stText = $stMap[[int]$b.BatteryStatus]
-if (-not $stText) { $stText = "Active" }
+if (-not $stText) {{ $stText = "Active" }}
 
 $watts = $null
 $drainLevel = "ac"
-if ($statusData -and $statusData.Discharging -and $dischargeMw) {
+if ($statusData -and $statusData.Discharging -and $dischargeMw) {{
     $watts = [math]::Round($dischargeMw / 1000.0, 2)
-    if ($watts -lt 10) { $drainLevel = "eco" }
-    elseif ($watts -le 22) { $drainLevel = "normal" }
-    else { $drainLevel = "heavy" }
-} elseif ($statusData -and $statusData.Charging -and $chargeMw) {
+    if ($watts -lt 10) {{ $drainLevel = "eco" }}
+    elseif ($watts -le 22) {{ $drainLevel = "normal" }}
+    else {{ $drainLevel = "heavy" }}
+}} elseif ($statusData -and $statusData.Charging -and $chargeMw) {{
     $watts = [math]::Round($chargeMw / 1000.0, 2)
     $drainLevel = "charging"
-} elseif ($dischargeMw) {
+}} elseif ($dischargeMw) {{
     $watts = [math]::Round($dischargeMw / 1000.0, 2)
-    if ($watts -lt 10) { $drainLevel = "eco" }
-    elseif ($watts -le 22) { $drainLevel = "normal" }
-    else { $drainLevel = "heavy" }
-} elseif ($chargeMw) {
+    if ($watts -lt 10) {{ $drainLevel = "eco" }}
+    elseif ($watts -le 22) {{ $drainLevel = "normal" }}
+    else {{ $drainLevel = "heavy" }}
+}} elseif ($chargeMw) {{
     $watts = [math]::Round($chargeMw / 1000.0, 2)
     $drainLevel = "charging"
-}
+}} elseif ($null -ne $statusData) {{
+    # AC Bypass / Conservation / Standby: WMI BatteryStatus succeeded with 0 mW charge & discharge
+    $watts = 0.0
+    $drainLevel = "ac"
+}}
 
-$obj = [PSCustomObject]@{
+$obj = [PSCustomObject]@{{
     hasBattery = $true
     name = [string]$b.Name
     status = $stText
@@ -680,13 +1067,336 @@ $obj = [PSCustomObject]@{
     remainingCapacityMwh = $remMwh
     powerWatts = $watts
     drainLevel = $drainLevel
-}
+}}
 $obj | ConvertTo-Json -Compress
+"#
+    );
+
+    let out = run_hidden_powershell(&script)?;
+    let mut report = serde_json::from_str::<BatteryHealthReport>(&out)
+        .map_err(|e| crate::i18n::err("Gagal mem-parsing laporan baterai", "Failed to parse battery report", e))?;
+
+    if report.has_battery {
+        // Fill missing static fields from cache (fast 3s live polling without running powercfg /xml)
+        if let Some(prev) = cached_static {
+            if report.design_capacity_mwh.is_none() {
+                report.design_capacity_mwh = prev.design_capacity_mwh;
+            }
+            if report.full_charge_capacity_mwh.is_none() {
+                report.full_charge_capacity_mwh = prev.full_charge_capacity_mwh;
+            }
+            if report.cycle_count.is_none() {
+                report.cycle_count = prev.cycle_count;
+            }
+        }
+        // Save freshly read non-null static fields to cache
+        if report.design_capacity_mwh.is_some()
+            || report.full_charge_capacity_mwh.is_some()
+            || report.cycle_count.is_some()
+        {
+            if let Ok(mut g) = cache.lock() {
+                *g = Some(StaticBatteryInfo {
+                    design_capacity_mwh: report.design_capacity_mwh,
+                    full_charge_capacity_mwh: report.full_charge_capacity_mwh,
+                    cycle_count: report.cycle_count,
+                });
+            }
+        }
+        if report.health_percent.is_none() {
+            if let (Some(design), Some(full)) =
+                (report.design_capacity_mwh, report.full_charge_capacity_mwh)
+            {
+                if design > 0 {
+                    report.health_percent =
+                        Some((((full as f64 / design as f64) * 1000.0).round() / 10.0) as f32);
+                }
+            }
+        }
+    }
+
+    Ok(report)
+}
+
+pub fn is_driver_outdated(age_days: Option<i64>) -> bool {
+    age_days.map(|d| d > 365).unwrap_or(false)
+}
+
+pub fn can_increase_refresh_rate(current_hz: u32, max_hz: u32) -> bool {
+    current_hz > 0 && max_hz > current_hz
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawGpuItem {
+    name: Option<String>,
+    driver_version: Option<String>,
+    driver_date: Option<String>,
+    driver_age_days: Option<i64>,
+    vram_mb: Option<u64>,
+    width: Option<u32>,
+    height: Option<u32>,
+    current_refresh_hz: Option<u32>,
+    max_refresh_hz: Option<u32>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawThermalGpuPayload {
+    cpu_name: Option<String>,
+    cpu_base_mhz: Option<u32>,
+    cpu_current_mhz: Option<u32>,
+    adapters: Vec<RawGpuItem>,
+}
+
+pub fn get_thermal_gpu_health() -> Result<ThermalGpuHealthReport, String> {
+    let script = r#"
+$cpu = Get-CimInstance Win32_Processor -ErrorAction SilentlyContinue | Select-Object -First 1
+$now = Get-Date
+$adapters = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Where-Object { $_.Name } | ForEach-Object {
+    $dDate = $null
+    $dAge = $null
+    if ($_.DriverDate) {
+        try {
+            $dt = [datetime]$_.DriverDate
+            $dDate = $dt.ToString("yyyy-MM-dd")
+            $dAge = [int](($now - $dt).TotalDays)
+        } catch { }
+    }
+    $vram = if ($_.AdapterRAM -and $_.AdapterRAM -gt 0) { [uint64]([math]::Round($_.AdapterRAM / 1MB)) } else { $null }
+    [PSCustomObject]@{
+        name = [string]$_.Name
+        driverVersion = [string]$_.DriverVersion
+        driverDate = $dDate
+        driverAgeDays = $dAge
+        vramMb = $vram
+        width = if ($_.CurrentHorizontalResolution) { [uint32]$_.CurrentHorizontalResolution } else { [uint32]0 }
+        height = if ($_.CurrentVerticalResolution) { [uint32]$_.CurrentVerticalResolution } else { [uint32]0 }
+        currentRefreshHz = if ($_.CurrentRefreshRate) { [uint32]$_.CurrentRefreshRate } else { [uint32]0 }
+        maxRefreshHz = if ($_.MaxRefreshRate) { [uint32]$_.MaxRefreshRate } else { [uint32]0 }
+    }
+})
+[PSCustomObject]@{
+    cpuName = if ($cpu) { [string]$cpu.Name } else { "" }
+    cpuBaseMhz = if ($cpu -and $cpu.MaxClockSpeed) { [uint32]$cpu.MaxClockSpeed } else { $null }
+    cpuCurrentMhz = if ($cpu -and $cpu.CurrentClockSpeed) { [uint32]$cpu.CurrentClockSpeed } else { $null }
+    adapters = $adapters
+} | ConvertTo-Json -Depth 4 -Compress
 "#;
 
     let out = run_hidden_powershell(script)?;
-    serde_json::from_str::<BatteryHealthReport>(&out)
-        .map_err(|e| format!("Gagal mem-parsing laporan baterai: {e}"))
+    let raw: RawThermalGpuPayload = serde_json::from_str(out.trim())
+        .map_err(|e| crate::i18n::err("Gagal mem-parsing info Thermal & GPU", "Failed to parse Thermal & GPU info", e))?;
+
+    let mut gpus = Vec::new();
+    let mut displays = Vec::new();
+
+    for a in raw.adapters {
+        let name = a.name.unwrap_or_default().trim().to_string();
+        if name.is_empty() {
+            continue;
+        }
+        let lower_name = name.to_ascii_lowercase();
+        let is_virtual = lower_name.contains("virtual") || lower_name.contains("remote display");
+        if !is_virtual {
+            let age_days = a.driver_age_days.filter(|&d| d >= 0);
+            gpus.push(GpuDriverInfo {
+                name: name.clone(),
+                driver_version: a
+                    .driver_version
+                    .unwrap_or_else(|| "-".into())
+                    .trim()
+                    .to_string(),
+                driver_date: a.driver_date,
+                driver_age_days: age_days,
+                is_outdated: is_driver_outdated(age_days),
+                vram_mb: a.vram_mb,
+            });
+        }
+        let width = a.width.unwrap_or(0);
+        let height = a.height.unwrap_or(0);
+        let cur_hz = a.current_refresh_hz.unwrap_or(0);
+        let max_hz = a.max_refresh_hz.unwrap_or(0).max(cur_hz);
+        if width > 0 && height > 0 && cur_hz > 0 {
+            displays.push(DisplayModeInfo {
+                adapter_name: name,
+                width,
+                height,
+                current_refresh_hz: cur_hz,
+                max_refresh_hz: max_hz,
+                can_increase_hz: can_increase_refresh_rate(cur_hz, max_hz),
+            });
+        }
+    }
+
+    Ok(ThermalGpuHealthReport {
+        cpu_name: raw.cpu_name.unwrap_or_default().trim().to_string(),
+        cpu_base_mhz: raw.cpu_base_mhz.filter(|&v| v > 0),
+        cpu_current_mhz: raw.cpu_current_mhz.filter(|&v| v > 0),
+        gpus,
+        displays,
+    })
+}
+
+pub fn compute_stability_score(
+    bsod_count: u32,
+    unexpected_shutdowns: u32,
+    app_crashes: u32,
+    app_hangs: u32,
+) -> u32 {
+    let penalty = bsod_count
+        .saturating_mul(20)
+        .saturating_add(unexpected_shutdowns.saturating_mul(10))
+        .saturating_add(app_crashes.saturating_mul(3))
+        .saturating_add(app_hangs.saturating_mul(2));
+    100u32.saturating_sub(penalty)
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawStabilityEvent {
+    time: String,
+    kind: String,
+    source: String,
+    event_id: u32,
+    app_name: String,
+    message: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawStabilityPayload {
+    bsod_count: u32,
+    unexpected_shutdown_count: u32,
+    app_crash_count: u32,
+    app_hang_count: u32,
+    events: Vec<RawStabilityEvent>,
+}
+
+pub fn get_stability_report() -> Result<StabilityHealthReport, String> {
+    let script = r#"
+$since = (Get-Date).AddDays(-30)
+$events = New-Object System.Collections.Generic.List[object]
+
+$kp = @(Get-WinEvent -FilterHashtable @{ LogName='System'; ProviderName='Microsoft-Windows-Kernel-Power'; Id=41; StartTime=$since } -MaxEvents 20 -ErrorAction SilentlyContinue)
+foreach ($e in $kp) {
+    $events.Add([PSCustomObject]@{
+        time = $e.TimeCreated.ToString("yyyy-MM-dd HH:mm")
+        kind = "shutdown"
+        source = "Kernel-Power (41)"
+        eventId = [uint32]$e.Id
+        appName = "Windows System"
+        message = (($e.Message -replace '\s+', ' ').Trim() | ForEach-Object { if ($_.Length -gt 160) { $_.Substring(0, 160) + '...' } else { $_ } })
+    })
+}
+
+$bc = @(Get-WinEvent -FilterHashtable @{ LogName='System'; ProviderName=@('Microsoft-Windows-WER-SystemErrorReporting','BugCheck'); Id=1001; StartTime=$since } -MaxEvents 20 -ErrorAction SilentlyContinue)
+foreach ($e in $bc) {
+    $events.Add([PSCustomObject]@{
+        time = $e.TimeCreated.ToString("yyyy-MM-dd HH:mm")
+        kind = "bsod"
+        source = "BugCheck (1001)"
+        eventId = [uint32]$e.Id
+        appName = "Windows Kernel"
+        message = (($e.Message -replace '\s+', ' ').Trim() | ForEach-Object { if ($_.Length -gt 160) { $_.Substring(0, 160) + '...' } else { $_ } })
+    })
+}
+
+$crashes = 0
+$hangs = 0
+$ae = @(Get-WinEvent -FilterHashtable @{ LogName='Application'; ProviderName=@('Application Error','Application Hang'); Id=@(1000,1002); StartTime=$since } -MaxEvents 60 -ErrorAction SilentlyContinue)
+foreach ($e in $ae) {
+    $isHang = ($e.Id -eq 1002 -or $e.ProviderName -eq 'Application Hang')
+    if ($isHang) { $hangs++ } else { $crashes++ }
+    $app = if ($e.Properties -and $e.Properties.Count -gt 0 -and $e.Properties[0].Value) {
+        [string]$e.Properties[0].Value
+    } else {
+        "Unknown"
+    }
+    $appShort = ($app -split '[\\/]')[-1]
+    $events.Add([PSCustomObject]@{
+        time = $e.TimeCreated.ToString("yyyy-MM-dd HH:mm")
+        kind = if ($isHang) { "hang" } else { "crash" }
+        source = if ($isHang) { "AppHang (1002)" } else { "AppError (1000)" }
+        eventId = [uint32]$e.Id
+        appName = $appShort
+        message = (($e.Message -replace '\s+', ' ').Trim() | ForEach-Object { if ($_.Length -gt 160) { $_.Substring(0, 160) + '...' } else { $_ } })
+    })
+}
+
+$sorted = @($events | Sort-Object -Property time -Descending)
+[PSCustomObject]@{
+    bsodCount = [uint32]$bc.Count
+    unexpectedShutdownCount = [uint32]$kp.Count
+    appCrashCount = [uint32]$crashes
+    appHangCount = [uint32]$hangs
+    events = $sorted
+} | ConvertTo-Json -Depth 4 -Compress
+"#;
+
+    let out = run_hidden_powershell(script)?;
+    let raw: RawStabilityPayload = serde_json::from_str(out.trim())
+        .map_err(|e| crate::i18n::err("Gagal mem-parsing log stabilitas Windows", "Failed to parse Windows stability logs", e))?;
+
+    let mut app_map: HashMap<String, CrashingAppSummary> = HashMap::new();
+    for ev in &raw.events {
+        if ev.kind == "crash" || ev.kind == "hang" {
+            let key = ev.app_name.trim().to_ascii_lowercase();
+            if key.is_empty() || key == "unknown" {
+                continue;
+            }
+            let entry = app_map.entry(key).or_insert_with(|| CrashingAppSummary {
+                app_name: ev.app_name.trim().to_string(),
+                crash_count: 0,
+                hang_count: 0,
+                total_count: 0,
+                last_seen: ev.time.clone(),
+            });
+            if ev.kind == "hang" {
+                entry.hang_count += 1;
+            } else {
+                entry.crash_count += 1;
+            }
+            entry.total_count += 1;
+            if ev.time > entry.last_seen {
+                entry.last_seen = ev.time.clone();
+            }
+        }
+    }
+    let mut top_apps: Vec<CrashingAppSummary> = app_map.into_values().collect();
+    top_apps.sort_by(|a, b| b.total_count.cmp(&a.total_count).then(b.last_seen.cmp(&a.last_seen)));
+    top_apps.truncate(6);
+
+    let recent_events = raw
+        .events
+        .into_iter()
+        .take(15)
+        .map(|ev| StabilityEventItem {
+            time: ev.time,
+            kind: ev.kind,
+            source: ev.source,
+            event_id: ev.event_id,
+            app_name: ev.app_name,
+            message: ev.message,
+        })
+        .collect();
+
+    let score = compute_stability_score(
+        raw.bsod_count,
+        raw.unexpected_shutdown_count,
+        raw.app_crash_count,
+        raw.app_hang_count,
+    );
+
+    Ok(StabilityHealthReport {
+        score,
+        bsod_count: raw.bsod_count,
+        unexpected_shutdown_count: raw.unexpected_shutdown_count,
+        app_crash_count: raw.app_crash_count,
+        app_hang_count: raw.app_hang_count,
+        period_days: 30,
+        top_apps,
+        recent_events,
+    })
 }
 
 fn extract_wakelock_name(raw_path: &str) -> String {
@@ -793,7 +1503,7 @@ pub fn get_wake_locks() -> WakeLockReport {
     let start = std::time::Instant::now();
     let is_admin = check_is_admin();
 
-    let mut cmd = Command::new("powercfg");
+    let mut cmd = Command::new(sysbin::system32_exe("powercfg.exe"));
     cmd.arg("/requests");
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
@@ -862,15 +1572,38 @@ pub fn get_wake_locks() -> WakeLockReport {
             message: if is_en() {
                 format!("Failed to query powercfg /requests: {}", e)
             } else {
-                format!("Gagal menjalankan powercfg /requests: {}", e)
+                crate::i18n::err("Gagal menjalankan powercfg /requests", "Failed to run powercfg /requests", e)
             },
             entries: Vec::new(),
         },
     }
 }
 
-pub fn open_path_in_explorer(path_str: &str) -> Result<String, String> {
-    let normalized = path_str.trim().replace('/', "\\");
+fn validate_local_explorer_path(path_str: &str) -> Result<PathBuf, String> {
+    if path_str.chars().any(|c| c.is_control()) {
+        return Err(tr(
+            "Path tidak valid.",
+            "Invalid path.",
+        )
+        .into());
+    }
+    let trimmed = path_str.trim();
+    if trimmed.is_empty() {
+        return Err(tr(
+            "Path tidak valid.",
+            "Invalid path.",
+        )
+        .into());
+    }
+    let normalized = trimmed.replace('/', "\\");
+    // Block UNC network shares (\\server\share) and device paths (\\.\, \\?\) to prevent outbound SMB/NTLM leaks
+    if normalized.starts_with(r"\\") {
+        return Err(tr(
+            "Path jaringan (UNC) diblokir demi keamanan.",
+            "Network (UNC) paths are blocked for security.",
+        )
+        .into());
+    }
     let p = Path::new(&normalized);
     if !p.exists() {
         return Err(if is_en() {
@@ -879,18 +1612,43 @@ pub fn open_path_in_explorer(path_str: &str) -> Result<String, String> {
             format!("Path tidak ditemukan: {}", path_str)
         });
     }
-    let mut cmd = Command::new("explorer");
-    if p.is_file() {
-        // Passing "/select," and the path as separate args works reliably even when path contains spaces
-        cmd.args(["/select,", &normalized]);
+    let canonical = fs::canonicalize(p).map_err(|e| {
+        if is_en() {
+            format!("Failed to resolve path: {e}")
+        } else {
+            crate::i18n::err("Gagal memverifikasi path", "Failed to verify path", e)
+        }
+    })?;
+    let canon_str = canonical.to_string_lossy();
+    let clean = if canon_str.to_ascii_uppercase().starts_with(r"\\?\UNC\") {
+        return Err(tr(
+            "Path yang mengarah ke jaringan (UNC) diblokir demi keamanan.",
+            "Paths resolving to a network (UNC) location are blocked for security.",
+        )
+        .into());
+    } else if let Some(stripped) = canon_str.strip_prefix(r"\\?\") {
+        PathBuf::from(stripped)
     } else {
-        cmd.arg(&normalized);
+        canonical
+    };
+    Ok(clean)
+}
+
+pub fn open_path_in_explorer(path_str: &str) -> Result<String, String> {
+    let clean_path = validate_local_explorer_path(path_str)?;
+    let clean_str = clean_path.to_string_lossy().to_string();
+    let mut cmd = Command::new(sysbin::windows_exe("explorer.exe"));
+    if clean_path.is_file() {
+        // Passing "/select," and the path as separate args works reliably even when path contains spaces
+        cmd.args(["/select,", &clean_str]);
+    } else {
+        cmd.arg(&clean_str);
     }
     cmd.spawn().map_err(|e| {
         if is_en() {
             format!("Failed to open Windows Explorer: {e}")
         } else {
-            format!("Gagal membuka Windows Explorer: {e}")
+            crate::i18n::err("Gagal membuka Windows Explorer", "Failed to open Windows Explorer", e)
         }
     })?;
     Ok(tr("Windows Explorer dibuka.", "Windows Explorer opened.").into())
@@ -899,11 +1657,11 @@ pub fn open_path_in_explorer(path_str: &str) -> Result<String, String> {
 pub fn run_quick_action(action: &str) -> Result<ActionResponse, String> {
     match action {
         "flush_dns" => {
-            let mut cmd = Command::new("ipconfig");
+            let mut cmd = Command::new(sysbin::system32_exe("ipconfig.exe"));
             cmd.arg("/flushdns");
             #[cfg(windows)]
             cmd.creation_flags(CREATE_NO_WINDOW);
-            let out = cmd.output().map_err(|e| format!("Gagal flush DNS: {e}"))?;
+            let out = cmd.output().map_err(|e| crate::i18n::err("Gagal flush DNS", "Failed to flush DNS", e))?;
             let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
             let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
             let ok = out.status.success();
@@ -928,13 +1686,13 @@ pub fn run_quick_action(action: &str) -> Result<ActionResponse, String> {
         "battery_report" => {
             let temp = std::env::var("TEMP").unwrap_or_else(|_| "C:\\Windows\\Temp".into());
             let report_path = format!("{}\\mydevice-battery-report.html", temp);
-            let mut cmd = Command::new("powercfg");
+            let mut cmd = Command::new(sysbin::system32_exe("powercfg.exe"));
             cmd.args(["/batteryreport", "/output", &report_path]);
             #[cfg(windows)]
             cmd.creation_flags(CREATE_NO_WINDOW);
             let out = cmd
                 .output()
-                .map_err(|e| format!("Gagal membuat battery report: {e}"))?;
+                .map_err(|e| crate::i18n::err("Gagal membuat battery report", "Failed to generate battery report", e))?;
             if out.status.success() {
                 let _ = shell_execute_open(&report_path);
                 Ok(ActionResponse {
@@ -968,7 +1726,7 @@ pub fn run_quick_action(action: &str) -> Result<ActionResponse, String> {
                 #[cfg(windows)]
                 cmd.creation_flags(CREATE_NO_WINDOW);
                 cmd.spawn()
-                    .map_err(|e| format!("Gagal memulai Windows Defender Quick Scan: {e}"))?;
+                    .map_err(|e| crate::i18n::err("Gagal memulai Windows Defender Quick Scan", "Failed to start Windows Defender Quick Scan", e))?;
                 Ok(ActionResponse {
                     ok: true,
                     message: tr(
@@ -979,7 +1737,7 @@ pub fn run_quick_action(action: &str) -> Result<ActionResponse, String> {
                     output: Some(mpcmd),
                 })
             } else {
-                let mut cmd = Command::new("powershell");
+                let mut cmd = Command::new(sysbin::powershell_exe());
                 cmd.args([
                     "-NoProfile",
                     "-NonInteractive",
@@ -994,7 +1752,7 @@ pub fn run_quick_action(action: &str) -> Result<ActionResponse, String> {
                     if is_en() {
                         format!("Failed to start Windows Defender Quick Scan: {e}")
                     } else {
-                        format!("Gagal memulai Windows Defender Quick Scan: {e}")
+                        crate::i18n::err("Gagal memulai Windows Defender Quick Scan", "Failed to start Windows Defender Quick Scan", e)
                     }
                 })?;
                 Ok(ActionResponse {
@@ -1009,7 +1767,9 @@ pub fn run_quick_action(action: &str) -> Result<ActionResponse, String> {
             }
         }
         "open_windows_security" => {
-            let _ = Command::new("explorer").arg("windowsdefender:").spawn();
+            let _ = Command::new(sysbin::windows_exe("explorer.exe"))
+                .arg("windowsdefender:")
+                .spawn();
             Ok(ActionResponse {
                 ok: true,
                 message: tr("Windows Security dibuka.", "Windows Security opened.").into(),
@@ -1017,15 +1777,32 @@ pub fn run_quick_action(action: &str) -> Result<ActionResponse, String> {
             })
         }
         "open_windows_update" => {
-            let _ = Command::new("explorer").arg("ms-settings:windowsupdate").spawn();
+            let _ = Command::new(sysbin::windows_exe("explorer.exe"))
+                .arg("ms-settings:windowsupdate")
+                .spawn();
             Ok(ActionResponse {
                 ok: true,
                 message: tr("Windows Update dibuka.", "Windows Update opened.").into(),
                 output: None,
             })
         }
+        "open_display_settings" => {
+            let _ = Command::new(sysbin::windows_exe("explorer.exe"))
+                .arg("ms-settings:display")
+                .spawn();
+            Ok(ActionResponse {
+                ok: true,
+                message: tr(
+                    "Pengaturan Layar Windows dibuka.",
+                    "Windows Display Settings opened.",
+                )
+                .into(),
+                output: None,
+            })
+        }
         "open_task_manager" => {
-            let _ = shell_execute_open("taskmgr.exe");
+            let taskmgr = sysbin::system32_exe("taskmgr.exe");
+            let _ = shell_execute_open(&taskmgr.to_string_lossy());
             Ok(ActionResponse {
                 ok: true,
                 message: tr("Task Manager dibuka.", "Task Manager opened.").into(),
@@ -1033,10 +1810,31 @@ pub fn run_quick_action(action: &str) -> Result<ActionResponse, String> {
             })
         }
         "open_resource_monitor" => {
-            let _ = Command::new("perfmon").arg("/res").spawn();
+            let _ = Command::new(sysbin::system32_exe("perfmon.exe"))
+                .arg("/res")
+                .spawn();
             Ok(ActionResponse {
                 ok: true,
                 message: tr("Resource Monitor dibuka.", "Resource Monitor opened.").into(),
+                output: None,
+            })
+        }
+        "open_memory_diagnostic" => {
+            let mdsched = sysbin::system32_exe("mdsched.exe");
+            shell_execute_open(&mdsched.to_string_lossy()).map_err(|e| {
+                if is_en() {
+                    format!("Failed to open Windows Memory Diagnostic: {e}")
+                } else {
+                    crate::i18n::err("Gagal membuka Windows Memory Diagnostic", "Failed to open Windows Memory Diagnostic", e)
+                }
+            })?;
+            Ok(ActionResponse {
+                ok: true,
+                message: tr(
+                    "Windows Memory Diagnostic (mdsched.exe) dibuka.",
+                    "Windows Memory Diagnostic (mdsched.exe) opened.",
+                )
+                .into(),
                 output: None,
             })
         }
@@ -1045,7 +1843,7 @@ pub fn run_quick_action(action: &str) -> Result<ActionResponse, String> {
                 if is_en() {
                     format!("Failed to get application path: {e}")
                 } else {
-                    format!("Gagal mendapatkan path aplikasi: {e}")
+                    crate::i18n::err("Gagal mendapatkan path aplikasi", "Failed to resolve application path", e)
                 }
             })?;
             let exe_str = exe.to_string_lossy().to_string();
@@ -1189,9 +1987,9 @@ pub fn set_privacy_tweak(id: &str, harden: bool) -> Result<String, String> {
             "advertising_id" => {
                 let (k, _) = hkcu
                     .create_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\AdvertisingInfo")
-                    .map_err(|e| format!("Gagal menulis Registry: {e}"))?;
+                    .map_err(|e| crate::i18n::err("Gagal menulis Registry", "Failed to write Registry", e))?;
                 k.set_value("Enabled", &(if harden { 0u32 } else { 1u32 }))
-                    .map_err(|e| format!("Gagal mengubah Advertising ID: {e}"))?;
+                    .map_err(|e| crate::i18n::err("Gagal mengubah Advertising ID", "Failed to update Advertising ID", e))?;
                 Ok(if harden {
                     tr("Windows Advertising ID dinonaktifkan.", "Windows Advertising ID disabled.").into()
                 } else {
@@ -1201,12 +1999,12 @@ pub fn set_privacy_tweak(id: &str, harden: bool) -> Result<String, String> {
             "tailored_experiences" => {
                 let (k, _) = hkcu
                     .create_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Privacy")
-                    .map_err(|e| format!("Gagal menulis Registry: {e}"))?;
+                    .map_err(|e| crate::i18n::err("Gagal menulis Registry", "Failed to write Registry", e))?;
                 k.set_value(
                     "TailoredExperiencesWithDiagnosticDataEnabled",
                     &(if harden { 0u32 } else { 1u32 }),
                 )
-                .map_err(|e| format!("Gagal mengubah Tailored Experiences: {e}"))?;
+                .map_err(|e| crate::i18n::err("Gagal mengubah Tailored Experiences", "Failed to update Tailored Experiences", e))?;
                 Ok(if harden {
                     tr("Tailored Experiences dinonaktifkan.", "Tailored Experiences disabled.").into()
                 } else {
@@ -1217,9 +2015,9 @@ pub fn set_privacy_tweak(id: &str, harden: bool) -> Result<String, String> {
                 if harden {
                     let (k, _) = hkcu
                         .create_subkey("Software\\Policies\\Microsoft\\Windows\\Explorer")
-                        .map_err(|e| format!("Gagal menulis Registry: {e}"))?;
+                        .map_err(|e| crate::i18n::err("Gagal menulis Registry", "Failed to write Registry", e))?;
                     k.set_value("DisableSearchBoxSuggestions", &1u32)
-                        .map_err(|e| format!("Gagal mengubah Start Search: {e}"))?;
+                        .map_err(|e| crate::i18n::err("Gagal mengubah Start Search", "Failed to update Start Search", e))?;
                     Ok(tr(
                         "Saran web Start Menu dinonaktifkan (efektif setelah restart Explorer/sign-in).",
                         "Start Menu web suggestions disabled (takes effect after Explorer restart / sign-in).",
@@ -1245,10 +2043,10 @@ pub fn set_privacy_tweak(id: &str, harden: bool) -> Result<String, String> {
                     .create_subkey(
                         "Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager",
                     )
-                    .map_err(|e| format!("Gagal menulis Registry: {e}"))?;
+                    .map_err(|e| crate::i18n::err("Gagal menulis Registry", "Failed to write Registry", e))?;
                 let v = if harden { 0u32 } else { 1u32 };
                 k.set_value("SubscribedContent-338389Enabled", &v)
-                    .map_err(|e| format!("Gagal mengubah Windows Tips: {e}"))?;
+                    .map_err(|e| crate::i18n::err("Gagal mengubah Windows Tips", "Failed to update Windows Tips", e))?;
                 let _ = k.set_value("SubscribedContent-338393Enabled", &v);
                 Ok(if harden {
                     tr(
@@ -1321,6 +2119,20 @@ fn parse_semver_tuple(v: &str) -> Option<(u64, u64, u64)> {
     Some((major, minor, patch))
 }
 
+fn sanitize_github_release_url(candidate: Option<&str>, fallback: &str) -> String {
+    const ALLOWED_PREFIX: &str = "https://github.com/mosyahi/mydevice/";
+    const ALLOWED_EXACT: &str = "https://github.com/mosyahi/mydevice";
+    if let Some(raw) = candidate {
+        let trimmed = raw.trim();
+        if !trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
+            && (trimmed == ALLOWED_EXACT || trimmed.starts_with(ALLOWED_PREFIX))
+        {
+            return trimmed.to_string();
+        }
+    }
+    fallback.to_string()
+}
+
 pub async fn check_github_updates() -> Result<UpdateCheckResult, String> {
     let current = env!("CARGO_PKG_VERSION").to_string();
     let repo_url = "https://github.com/mosyahi/mydevice/releases".to_string();
@@ -1331,7 +2143,7 @@ pub async fn check_github_updates() -> Result<UpdateCheckResult, String> {
         .timeout(std::time::Duration::from_secs(10))
         .user_agent(format!("MyDevice/{}", current))
         .build()
-        .map_err(|e| format!("Gagal membuat HTTP client: {e}"))?;
+        .map_err(|e| crate::i18n::err("Gagal membuat HTTP client", "Failed to create HTTP client", e))?;
 
     match client.get(api_url).send().await {
         Ok(resp) => {
@@ -1363,7 +2175,7 @@ pub async fn check_github_updates() -> Result<UpdateCheckResult, String> {
                     if is_en() {
                         format!("Failed to read GitHub response: {e}")
                     } else {
-                        format!("Gagal membaca respons GitHub: {e}")
+                        crate::i18n::err("Gagal membaca respons GitHub", "Failed to read GitHub response", e)
                     }
                 })?;
             let tag = json["tag_name"]
@@ -1372,10 +2184,7 @@ pub async fn check_github_updates() -> Result<UpdateCheckResult, String> {
                 .trim()
                 .trim_start_matches(['v', 'V'])
                 .to_string();
-            let url = json["html_url"]
-                .as_str()
-                .map(|s| s.to_string())
-                .unwrap_or(repo_url);
+            let url = sanitize_github_release_url(json["html_url"].as_str(), &repo_url);
             let has_update = match (parse_semver_tuple(&tag), parse_semver_tuple(&current)) {
                 (Some(latest_v), Some(curr_v)) => latest_v > curr_v,
                 _ => !tag.is_empty() && tag != current,
@@ -1401,7 +2210,7 @@ pub async fn check_github_updates() -> Result<UpdateCheckResult, String> {
         Err(e) => Err(if is_en() {
             format!("Failed to check GitHub updates: {}", e)
         } else {
-            format!("Gagal memeriksa pembaruan GitHub: {}", e)
+            crate::i18n::err("Gagal memeriksa pembaruan GitHub", "Failed to check GitHub updates", e)
         }),
     }
 }
@@ -1550,5 +2359,82 @@ None.
         assert_eq!(entries[2].category, "SYSTEM");
         assert_eq!(entries[2].name, "Discord.exe");
         assert_eq!(entries[2].reason, "Voice Call Active");
+    }
+
+    #[test]
+    fn sanitizes_github_release_urls_strictly() {
+        let fallback = "https://github.com/mosyahi/mydevice/releases";
+        assert_eq!(
+            sanitize_github_release_url(
+                Some("https://github.com/mosyahi/mydevice/releases/tag/v3.0.1"),
+                fallback
+            ),
+            "https://github.com/mosyahi/mydevice/releases/tag/v3.0.1"
+        );
+        assert_eq!(
+            sanitize_github_release_url(Some("https://github.com/mosyahi/mydevice"), fallback),
+            "https://github.com/mosyahi/mydevice"
+        );
+        assert_eq!(
+            sanitize_github_release_url(Some("https://evil.example/payload"), fallback),
+            fallback
+        );
+        assert_eq!(
+            sanitize_github_release_url(Some("http://github.com/mosyahi/mydevice/releases"), fallback),
+            fallback
+        );
+        assert_eq!(
+            sanitize_github_release_url(Some("https://github.com/mosyahi/mydevice-evil/releases"), fallback),
+            fallback
+        );
+        assert_eq!(
+            sanitize_github_release_url(Some("javascript:alert(1)"), fallback),
+            fallback
+        );
+    }
+
+    #[test]
+    fn blocks_unc_and_control_char_explorer_paths() {
+        assert!(validate_local_explorer_path(r"\\attacker-host\share\file.txt").is_err());
+        assert!(validate_local_explorer_path("//attacker-host/share").is_err());
+        assert!(validate_local_explorer_path(r"\\?\C:\Windows").is_err());
+        assert!(validate_local_explorer_path("C:\\Windows\n").is_err());
+        assert!(validate_local_explorer_path("   ").is_err());
+        let tmp = std::env::temp_dir();
+        assert!(validate_local_explorer_path(&tmp.to_string_lossy()).is_ok());
+    }
+
+    #[test]
+    fn maps_smbios_ram_types_and_channel_mode() {
+        assert_eq!(map_smbios_memory_type(Some(34), None), "DDR5");
+        assert_eq!(map_smbios_memory_type(Some(35), None), "LPDDR5");
+        assert_eq!(map_smbios_memory_type(Some(26), None), "DDR4");
+        assert_eq!(map_smbios_memory_type(None, Some(24)), "DDR3");
+        assert_eq!(map_smbios_memory_type(Some(0), Some(0)), "RAM");
+        assert_eq!(map_ram_form_factor(Some(8)), "DIMM");
+        assert_eq!(map_ram_form_factor(Some(12)), "SO-DIMM");
+        assert_eq!(infer_channel_mode(1), "Single-Channel");
+        assert_eq!(infer_channel_mode(2), "Dual-Channel");
+        assert_eq!(infer_channel_mode(4), "Quad-Channel");
+        assert_eq!(infer_channel_mode(3), "3-Slot Active");
+    }
+
+    #[test]
+    fn computes_stability_score_accurately() {
+        assert_eq!(compute_stability_score(0, 0, 0, 0), 100);
+        assert_eq!(compute_stability_score(0, 1, 0, 0), 90);
+        assert_eq!(compute_stability_score(1, 1, 2, 3), 58);
+        assert_eq!(compute_stability_score(10, 5, 10, 10), 0);
+    }
+
+    #[test]
+    fn evaluates_driver_age_and_refresh_hint() {
+        assert!(!is_driver_outdated(None));
+        assert!(!is_driver_outdated(Some(180)));
+        assert!(!is_driver_outdated(Some(365)));
+        assert!(is_driver_outdated(Some(366)));
+        assert!(!can_increase_refresh_rate(144, 144));
+        assert!(!can_increase_refresh_rate(0, 144));
+        assert!(can_increase_refresh_rate(60, 144));
     }
 }

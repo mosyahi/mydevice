@@ -14,7 +14,7 @@ import { Titlebar } from "./components/Titlebar";
 import { Sidebar } from "./components/Sidebar";
 import { ToastContainer } from "./components/Toast";
 import { DashboardPage } from "./pages/DashboardPage";
-import { formatBytes } from "./utils/format";
+import { formatBytes, formatTemp } from "./utils/format";
 
 // Lazy-load secondary pages & modals to keep startup JS heap & WebView2 memory lean
 const ProcessesPage = lazy(() =>
@@ -29,11 +29,14 @@ const SecurityPage = lazy(() =>
 const ToolsPage = lazy(() =>
   import("./pages/ToolsPage").then((m) => ({ default: m.ToolsPage }))
 );
+const HardwareHealthPage = lazy(() =>
+  import("./pages/HardwareHealthPage").then((m) => ({ default: m.HardwareHealthPage }))
+);
 const HelpPage = lazy(() =>
   import("./pages/HelpPage").then((m) => ({ default: m.HelpPage }))
 );
-const SettingsModal = lazy(() =>
-  import("./components/SettingsModal").then((m) => ({ default: m.SettingsModal }))
+const SettingsPage = lazy(() =>
+  import("./pages/SettingsPage").then((m) => ({ default: m.SettingsPage }))
 );
 const CommandPalette = lazy(() =>
   import("./components/CommandPalette").then((m) => ({ default: m.CommandPalette }))
@@ -110,12 +113,53 @@ const DEFAULT_SETTINGS: AppSettings = {
   lastAutoCleanAt: null,
   lastAutoCleanFreed: 0,
   trayTempIcon: true,
+  defaultStartupPage: "dashboard",
+  tempUnit: "C",
+  defaultPrivacyMask: false,
+  closeToTray: true,
+  trayIconMode: "temp",
+  autoEcoOnLowBattery: false,
+  tempAlertThreshold: 85,
+  batteryLowAlertThreshold: 20,
+  widgetStyle: "classic",
+  widgetOpacity: 94,
+  widgetAlwaysOnTop: true,
+  widgetClickThrough: false,
+  widgetAutoShow: false,
+  widgetMetrics: {
+    cpu: true,
+    ram: true,
+    gpu: true,
+    temp: true,
+    net: true,
+    disk: true,
+    bat: true,
+  },
 };
 
 function loadSettings(): AppSettings {
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
-    if (raw) return { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      const trayIconMode =
+        parsed?.trayIconMode === "temp" ||
+        parsed?.trayIconMode === "cpu" ||
+        parsed?.trayIconMode === "logo"
+          ? parsed.trayIconMode
+          : parsed?.trayTempIcon === false
+          ? "logo"
+          : "temp";
+      return {
+        ...DEFAULT_SETTINGS,
+        ...parsed,
+        trayIconMode,
+        widgetMetrics: {
+          ...DEFAULT_SETTINGS.widgetMetrics,
+          ...(parsed?.widgetMetrics || {}),
+        },
+      };
+    }
   } catch {
     // ignore
   }
@@ -123,9 +167,25 @@ function loadSettings(): AppSettings {
 }
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<NavTab>("dashboard");
   const [settings, setSettings] = useState<AppSettings>(loadSettings);
-  const [showSettings, setShowSettings] = useState(false);
+  const [activeTab, setActiveTab] = useState<NavTab>(() => settings.defaultStartupPage || "dashboard");
+  const [healthTab, setHealthTab] = useState<"battery" | "ssd" | "ram" | "thermal" | "stability" | "specs">("battery");
+  const [storageSubTab, setStorageSubTab] = useState<"cleaner" | "analyzer" | "duplicates" | "devjunk" | "locks" | "apps">("cleaner");
+  const [securitySubTab, setSecuritySubTab] = useState<"audit" | "watchdog" | "firewall" | "dns" | "lan" | "threats" | "privacy" | "startup" | "network" | "events" | "scanner">("audit");
+  const [toolsSubTab, setToolsSubTab] = useState<"booster" | "privacy">("booster");
+
+  const handleNavigate = useCallback((tab: NavTab, subTab?: string) => {
+    setActiveTab(tab);
+    if (tab === "health" && subTab) {
+      setHealthTab(subTab as "battery" | "ssd" | "ram" | "thermal" | "stability" | "specs");
+    } else if (tab === "storage" && subTab) {
+      setStorageSubTab(subTab as "cleaner" | "analyzer" | "duplicates" | "devjunk" | "locks" | "apps");
+    } else if (tab === "security" && subTab) {
+      setSecuritySubTab(subTab as "audit" | "watchdog" | "firewall" | "dns" | "lan" | "threats" | "privacy" | "startup" | "network" | "events" | "scanner");
+    } else if (tab === "tools" && subTab) {
+      setToolsSubTab(subTab as "booster" | "privacy");
+    }
+  }, []);
   const [showPalette, setShowPalette] = useState(false);
   const [showDiagnose, setShowDiagnose] = useState(false);
   const [focusMode, setFocusMode] = useState(false);
@@ -138,6 +198,8 @@ export default function App() {
   const boostPrevWidgetVisibleRef = useRef<boolean>(false);
   const cpuHighStreakRef = useRef<number>(0);
   const ramHighStreakRef = useRef<number>(0);
+  const tempHighStreakRef = useRef<number>(0);
+  const autoEcoTriggeredRef = useRef<boolean>(false);
   const boostMissCountRef = useRef<number>(0);
   const activeBoostAppRef = useRef<string | null>(null);
   activeBoostAppRef.current = activeBoostApp;
@@ -197,10 +259,49 @@ export default function App() {
     document.documentElement.classList.toggle("light-theme", settings.lightMode);
   }, [settings.theme, settings.lightMode]);
 
-  // Sync live taskbar temperature icon mode with Rust System Tray backend
+  // Sync live System Tray icon mode with Rust backend
   useEffect(() => {
-    api.setTrayTempMode(settings.trayTempIcon).catch(() => {});
-  }, [settings.trayTempIcon]);
+    api.setTrayIconMode(settings.trayIconMode).catch(() => {});
+  }, [settings.trayIconMode]);
+
+  // Sync Close button behavior (Minimize to Tray vs Quit) with Rust backend
+  useEffect(() => {
+    api.setCloseToTray(settings.closeToTray).catch(() => {});
+  }, [settings.closeToTray]);
+
+  // Sync Mini HUD Widget Studio config with Rust backend & widget webview
+  useEffect(() => {
+    api
+      .configureWidget({
+        style: settings.widgetStyle,
+        opacity: settings.widgetOpacity,
+        alwaysOnTop: settings.widgetAlwaysOnTop,
+        clickThrough: settings.widgetClickThrough,
+        tempUnit: settings.tempUnit,
+        theme: settings.theme,
+        lightMode: settings.lightMode,
+        language: settings.language,
+        metrics: settings.widgetMetrics,
+      })
+      .catch(() => {});
+  }, [
+    settings.widgetStyle,
+    settings.widgetOpacity,
+    settings.widgetAlwaysOnTop,
+    settings.widgetClickThrough,
+    settings.tempUnit,
+    settings.theme,
+    settings.lightMode,
+    settings.language,
+    settings.widgetMetrics,
+  ]);
+
+  // Auto-show Mini HUD widget on startup when enabled
+  useEffect(() => {
+    if (settingsRef.current.widgetAutoShow) {
+      api.setWidgetVisible(true).catch(() => {});
+    }
+  }, []);
 
   // Sync active language with Rust backend (Tray menu, Audit/Cleaner descriptions, HTML reports, Mini HUD)
   useEffect(() => {
@@ -215,9 +316,11 @@ export default function App() {
     listen<boolean>("mydevice://tray-temp-changed", (event) => {
       if (disposed) return;
       const enabled = Boolean(event.payload);
-      updateSettings((prev) =>
-        prev.trayTempIcon === enabled ? prev : { ...prev, trayTempIcon: enabled }
-      );
+      updateSettings((prev) => ({
+        ...prev,
+        trayTempIcon: enabled,
+        trayIconMode: enabled ? (prev.trayIconMode === "logo" ? "temp" : prev.trayIconMode) : "logo",
+      }));
     })
       .then((fn) => {
         if (disposed) fn();
@@ -390,13 +493,47 @@ export default function App() {
               );
             }
           }
-          if (snap.battery && !snap.battery.isCharging && snap.battery.percent <= 15) {
+          const primaryTemp = snap.temperatures?.[0]?.celsius ?? null;
+          if (primaryTemp != null && primaryTemp >= cur.tempAlertThreshold) {
+            tempHighStreakRef.current += 1;
+            if (tempHighStreakRef.current >= 3) {
+              fireSmartAlert(
+                "temp",
+                isEn ? "High Temperature Warning" : "Peringatan Suhu Tinggi",
+                isEn
+                  ? `Primary temperature stayed at ${formatTemp(primaryTemp, cur.tempUnit)}.`
+                  : `Suhu utama bertahan di ${formatTemp(primaryTemp, cur.tempUnit)}.`
+              );
+            }
+          } else {
+            tempHighStreakRef.current = 0;
+          }
+          if (
+            snap.battery &&
+            !snap.battery.isCharging &&
+            snap.battery.percent <= cur.batteryLowAlertThreshold
+          ) {
             fireSmartAlert(
               "battery",
-              isEn ? "Critical Battery" : "Baterai Kritis",
+              isEn ? "Low Battery Warning" : "Peringatan Baterai Lemah",
               isEn
                 ? `Battery at ${snap.battery.percent}%. Plug in your charger soon.`
                 : `Sisa baterai ${snap.battery.percent}%. Segera sambungkan charger.`
+            );
+          }
+        }
+        // Auto Eco Mode when discharging below 20%
+        if (cur.autoEcoOnLowBattery && snap.battery) {
+          if (snap.battery.isCharging || snap.battery.percent > 20) {
+            autoEcoTriggeredRef.current = false;
+          } else if (!autoEcoTriggeredRef.current && snap.battery.percent <= 20) {
+            autoEcoTriggeredRef.current = true;
+            api.setPowerPlan("a1841308-3541-4fab-bc81-f71556f20b4a").catch(() => {});
+            pushToast(
+              "info",
+              isEn
+                ? "Auto Eco Mode enabled (Power Saver) — battery ≤ 20%."
+                : "Auto Eco Mode aktif (Power Saver) — baterai ≤ 20%."
             );
           }
         }
@@ -823,7 +960,7 @@ export default function App() {
       <div className="flex-1 min-h-0 flex overflow-hidden">
         <Sidebar
           activeTab={activeTab}
-          onSelect={setActiveTab}
+          onSelect={(tab) => handleNavigate(tab)}
           language={settings.language}
           hostname={snapshot?.hostname}
           username={snapshot?.username}
@@ -832,7 +969,7 @@ export default function App() {
           onRestartAdmin={handleRestartAdmin}
           onHideToTray={handleHideToTray}
           onToggleWidget={handleToggleWidget}
-          onOpenSettings={() => setShowSettings(true)}
+          onOpenSettings={() => handleNavigate("settings")}
         />
 
         <main className="flex-1 min-w-0 h-full overflow-y-auto bg-slate-950">
@@ -842,13 +979,14 @@ export default function App() {
                 snapshot={snapshot}
                 accentTheme={settings.theme}
                 language={settings.language}
+                tempUnit={settings.tempUnit}
                 focusMode={focusMode}
                 cpuHistory={cpuHistory}
                 ramHistory={ramHistory}
                 gpuHistory={gpuHistory}
                 netDownHistory={netDownHistory}
                 netUpHistory={netUpHistory}
-                onNavigate={setActiveTab}
+                onNavigate={handleNavigate}
                 onToggleFocusMode={handleToggleFocusMode}
                 onTrimRam={handleTrimRam}
                 onOpenDiagnose={() => setShowDiagnose(true)}
@@ -873,12 +1011,29 @@ export default function App() {
                   onToast={pushToast}
                 />
               )}
+              {activeTab === "health" && (
+                <HardwareHealthPage
+                  initialTab={healthTab}
+                  snapshot={snapshot}
+                  isVisible={windowVisible}
+                  language={settings.language}
+                  tempUnit={settings.tempUnit}
+                  defaultPrivacyMask={settings.defaultPrivacyMask}
+                  onTrimRam={handleTrimRam}
+                  onToast={pushToast}
+                />
+              )}
               {activeTab === "storage" && (
-                <StoragePage language={settings.language} onToast={pushToast} />
+                <StoragePage
+                  language={settings.language}
+                  initialSubTab={storageSubTab}
+                  onToast={pushToast}
+                />
               )}
               {activeTab === "security" && (
                 <SecurityPage
                   language={settings.language}
+                  initialSubTab={securitySubTab}
                   watchdogEvents={watchdogEvents}
                   onClearWatchdog={() => setWatchdogEvents([])}
                   onToast={pushToast}
@@ -886,6 +1041,7 @@ export default function App() {
               )}
               {activeTab === "tools" && (
                 <ToolsPage
+                  initialTab={toolsSubTab}
                   language={settings.language}
                   boosterConfig={boosterConfig}
                   activeBoostApp={activeBoostApp}
@@ -896,29 +1052,36 @@ export default function App() {
               {activeTab === "help" && (
                 <HelpPage language={settings.language} onToast={pushToast} />
               )}
+              {activeTab === "settings" && (
+                <SettingsPage
+                  settings={settings}
+                  snapshot={snapshot}
+                  onChange={updateSettings}
+                  onResetDefaults={() => {
+                    updateSettings(DEFAULT_SETTINGS);
+                    pushToast(
+                      "success",
+                      settings.language === "en"
+                        ? "Settings reset to defaults."
+                        : "Pengaturan dikembalikan ke bawaan."
+                    );
+                  }}
+                  onRunAutoCleanNow={() => handleRunAutoClean()}
+                  onToggleWidget={handleToggleWidget}
+                  onToast={pushToast}
+                />
+              )}
             </Suspense>
           </div>
         </main>
       </div>
-
-      {showSettings && (
-        <Suspense fallback={null}>
-          <SettingsModal
-            settings={settings}
-            onChange={updateSettings}
-            onRunAutoCleanNow={() => handleRunAutoClean()}
-            onClose={() => setShowSettings(false)}
-            onToast={pushToast}
-          />
-        </Suspense>
-      )}
 
       {showPalette && (
         <Suspense fallback={null}>
           <CommandPalette
             language={settings.language}
             onClose={() => setShowPalette(false)}
-            onNavigate={setActiveTab}
+            onNavigate={handleNavigate}
             onQuickAction={handleQuickAction}
             onTrimRam={handleTrimRam}
             onOpenDiagnose={() => setShowDiagnose(true)}
@@ -949,7 +1112,7 @@ export default function App() {
           <DiagnoseModal
             language={settings.language}
             onClose={() => setShowDiagnose(false)}
-            onNavigate={setActiveTab}
+            onNavigate={handleNavigate}
             onTrimRam={handleTrimRam}
             onToast={pushToast}
           />

@@ -335,6 +335,112 @@ pub struct HardwareSpec {
     pub os_name: String,
     pub os_build: String,
     pub ipv4_addresses: Vec<String>,
+    #[serde(default)]
+    pub cpu_cores: Option<u32>,
+    #[serde(default)]
+    pub cpu_threads: Option<u32>,
+    #[serde(default)]
+    pub cpu_base_mhz: Option<u32>,
+    #[serde(default)]
+    pub cpu_l2_kb: Option<u32>,
+    #[serde(default)]
+    pub cpu_l3_kb: Option<u32>,
+    #[serde(default)]
+    pub cpu_socket: String,
+    #[serde(default)]
+    pub virtualization_enabled: Option<bool>,
+    #[serde(default)]
+    pub bios_release_date: String,
+    #[serde(default)]
+    pub serial_number: String,
+    #[serde(default)]
+    pub boot_mode: String,
+    #[serde(default)]
+    pub secure_boot: Option<bool>,
+    #[serde(default)]
+    pub tpm_present: Option<bool>,
+    #[serde(default)]
+    pub os_display_version: String,
+    #[serde(default)]
+    pub os_install_date: String,
+    #[serde(default)]
+    pub ram_max_capacity_gb: Option<f64>,
+    #[serde(default)]
+    pub ram_slots_total: Option<u32>,
+    #[serde(default)]
+    pub ram_slots_used: u32,
+    #[serde(default)]
+    pub mac_addresses: Vec<String>,
+    #[serde(default)]
+    pub audio_devices: Vec<String>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WidgetMetricsConfig {
+    #[serde(default = "default_true")]
+    pub cpu: bool,
+    #[serde(default = "default_true")]
+    pub ram: bool,
+    #[serde(default = "default_true")]
+    pub gpu: bool,
+    #[serde(default = "default_true")]
+    pub temp: bool,
+    #[serde(default = "default_true")]
+    pub net: bool,
+    #[serde(default = "default_true")]
+    pub disk: bool,
+    #[serde(default = "default_true")]
+    pub bat: bool,
+}
+
+impl Default for WidgetMetricsConfig {
+    fn default() -> Self {
+        Self {
+            cpu: true,
+            ram: true,
+            gpu: true,
+            temp: true,
+            net: true,
+            disk: true,
+            bat: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WidgetRuntimeConfig {
+    pub style: String,
+    pub opacity: u8,
+    pub always_on_top: bool,
+    pub click_through: bool,
+    pub temp_unit: String,
+    pub theme: String,
+    pub light_mode: bool,
+    pub language: String,
+    #[serde(default)]
+    pub metrics: WidgetMetricsConfig,
+}
+
+impl Default for WidgetRuntimeConfig {
+    fn default() -> Self {
+        Self {
+            style: "classic".to_string(),
+            opacity: 94,
+            always_on_top: true,
+            click_through: false,
+            temp_unit: "C".to_string(),
+            theme: "cyan".to_string(),
+            light_mode: false,
+            language: "id".to_string(),
+            metrics: WidgetMetricsConfig::default(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -440,6 +546,109 @@ pub struct GithubCommunityStats {
     pub latest_tag: String,
     pub releases_count: usize,
     pub stars: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RamSlotInfo {
+    pub device_locator: String,
+    pub capacity_bytes: u64,
+    pub speed_mhz: Option<u32>,
+    pub memory_type: String,
+    pub form_factor: String,
+    pub manufacturer: String,
+    pub part_number: String,
+    pub voltage_mv: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RamHealthReport {
+    pub total_physical_bytes: u64,
+    pub used_physical_bytes: u64,
+    pub available_physical_bytes: u64,
+    pub standby_cache_bytes: u64,
+    pub free_bytes: u64,
+    pub used_percent: f32,
+    pub commit_total_bytes: u64,
+    pub commit_limit_bytes: u64,
+    pub commit_percent: f32,
+    pub kernel_paged_bytes: u64,
+    pub kernel_nonpaged_bytes: u64,
+    pub total_slots: Option<u32>,
+    pub used_slots: usize,
+    pub channel_mode: String,
+    pub speed_mhz: Option<u32>,
+    pub memory_type: String,
+    pub pressure_level: String,
+    pub whea_error_count: u32,
+    pub slots: Vec<RamSlotInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GpuDriverInfo {
+    pub name: String,
+    pub driver_version: String,
+    pub driver_date: Option<String>,
+    pub driver_age_days: Option<i64>,
+    pub is_outdated: bool,
+    pub vram_mb: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DisplayModeInfo {
+    pub adapter_name: String,
+    pub width: u32,
+    pub height: u32,
+    pub current_refresh_hz: u32,
+    pub max_refresh_hz: u32,
+    pub can_increase_hz: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThermalGpuHealthReport {
+    pub cpu_name: String,
+    pub cpu_base_mhz: Option<u32>,
+    pub cpu_current_mhz: Option<u32>,
+    pub gpus: Vec<GpuDriverInfo>,
+    pub displays: Vec<DisplayModeInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CrashingAppSummary {
+    pub app_name: String,
+    pub crash_count: u32,
+    pub hang_count: u32,
+    pub total_count: u32,
+    pub last_seen: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StabilityEventItem {
+    pub time: String,
+    pub kind: String,
+    pub source: String,
+    pub event_id: u32,
+    pub app_name: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StabilityHealthReport {
+    pub score: u32,
+    pub bsod_count: u32,
+    pub unexpected_shutdown_count: u32,
+    pub app_crash_count: u32,
+    pub app_hang_count: u32,
+    pub period_days: u32,
+    pub top_apps: Vec<CrashingAppSummary>,
+    pub recent_events: Vec<StabilityEventItem>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

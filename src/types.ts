@@ -275,6 +275,25 @@ export interface HardwareSpec {
   osName: string;
   osBuild: string;
   ipv4Addresses: string[];
+  cpuCores?: number | null;
+  cpuThreads?: number | null;
+  cpuBaseMhz?: number | null;
+  cpuL2Kb?: number | null;
+  cpuL3Kb?: number | null;
+  cpuSocket?: string;
+  virtualizationEnabled?: boolean | null;
+  biosReleaseDate?: string;
+  serialNumber?: string;
+  bootMode?: string;
+  secureBoot?: boolean | null;
+  tpmPresent?: boolean | null;
+  osDisplayVersion?: string;
+  osInstallDate?: string;
+  ramMaxCapacityGb?: number | null;
+  ramSlotsTotal?: number | null;
+  ramSlotsUsed?: number;
+  macAddresses?: string[];
+  audioDevices?: string[];
 }
 
 export interface DiskHealthInfo {
@@ -358,6 +377,93 @@ export interface GithubCommunityStats {
   stars: number;
 }
 
+export interface RamSlotInfo {
+  deviceLocator: string;
+  capacityBytes: number;
+  speedMhz: number | null;
+  memoryType: string;
+  formFactor: string;
+  manufacturer: string;
+  partNumber: string;
+  voltageMv: number | null;
+}
+
+export interface RamHealthReport {
+  totalPhysicalBytes: number;
+  usedPhysicalBytes: number;
+  availablePhysicalBytes: number;
+  standbyCacheBytes: number;
+  freeBytes: number;
+  usedPercent: number;
+  commitTotalBytes: number;
+  commitLimitBytes: number;
+  commitPercent: number;
+  kernelPagedBytes: number;
+  kernelNonpagedBytes: number;
+  totalSlots: number | null;
+  usedSlots: number;
+  channelMode: string;
+  speedMhz: number | null;
+  memoryType: string;
+  pressureLevel: "normal" | "moderate" | "high" | string;
+  wheaErrorCount: number;
+  slots: RamSlotInfo[];
+}
+
+export interface GpuDriverInfo {
+  name: string;
+  driverVersion: string;
+  driverDate: string | null;
+  driverAgeDays: number | null;
+  isOutdated: boolean;
+  vramMb: number | null;
+}
+
+export interface DisplayModeInfo {
+  adapterName: string;
+  width: number;
+  height: number;
+  currentRefreshHz: number;
+  maxRefreshHz: number;
+  canIncreaseHz: boolean;
+}
+
+export interface ThermalGpuHealthReport {
+  cpuName: string;
+  cpuBaseMhz: number | null;
+  cpuCurrentMhz: number | null;
+  gpus: GpuDriverInfo[];
+  displays: DisplayModeInfo[];
+}
+
+export interface CrashingAppSummary {
+  appName: string;
+  crashCount: number;
+  hangCount: number;
+  totalCount: number;
+  lastSeen: string;
+}
+
+export interface StabilityEventItem {
+  time: string;
+  kind: "bsod" | "shutdown" | "crash" | "hang" | string;
+  source: string;
+  eventId: number;
+  appName: string;
+  message: string;
+}
+
+export interface StabilityHealthReport {
+  score: number;
+  bsodCount: number;
+  unexpectedShutdownCount: number;
+  appCrashCount: number;
+  appHangCount: number;
+  periodDays: number;
+  topApps: CrashingAppSummary[];
+  recentEvents: StabilityEventItem[];
+}
+
 export interface RamTrimResult {
   freedBytes: number;
   trimmedProcesses: number;
@@ -392,11 +498,55 @@ export interface WatchdogEvent {
   detail: string;
 }
 
-export type NavTab = "dashboard" | "processes" | "storage" | "security" | "tools" | "help";
+export type NavTab =
+  | "dashboard"
+  | "processes"
+  | "health"
+  | "storage"
+  | "security"
+  | "tools"
+  | "help"
+  | "settings";
+
+export type StartupPageTab =
+  | "dashboard"
+  | "processes"
+  | "health"
+  | "storage"
+  | "security"
+  | "tools";
 
 export type AccentTheme = "cyan" | "emerald" | "amber" | "violet";
 
 export type AppLanguage = "id" | "en";
+
+export type TempUnit = "C" | "F";
+
+export type TrayIconMode = "temp" | "cpu" | "logo";
+
+export type WidgetStyle = "pill" | "classic" | "gamer" | "power";
+
+export interface WidgetMetricsConfig {
+  cpu: boolean;
+  ram: boolean;
+  gpu: boolean;
+  temp: boolean;
+  net: boolean;
+  disk: boolean;
+  bat: boolean;
+}
+
+export interface WidgetRuntimeConfig {
+  style: WidgetStyle;
+  opacity: number;
+  alwaysOnTop: boolean;
+  clickThrough: boolean;
+  tempUnit: TempUnit;
+  theme: AccentTheme;
+  lightMode: boolean;
+  language: AppLanguage;
+  metrics: WidgetMetricsConfig;
+}
 
 export interface AppSettings {
   theme: AccentTheme;
@@ -415,6 +565,20 @@ export interface AppSettings {
   lastAutoCleanAt: number | null;
   lastAutoCleanFreed: number;
   trayTempIcon: boolean;
+  defaultStartupPage: StartupPageTab;
+  tempUnit: TempUnit;
+  defaultPrivacyMask: boolean;
+  closeToTray: boolean;
+  trayIconMode: TrayIconMode;
+  autoEcoOnLowBattery: boolean;
+  tempAlertThreshold: number;
+  batteryLowAlertThreshold: number;
+  widgetStyle: WidgetStyle;
+  widgetOpacity: number;
+  widgetAlwaysOnTop: boolean;
+  widgetClickThrough: boolean;
+  widgetAutoShow: boolean;
+  widgetMetrics: WidgetMetricsConfig;
 }
 
 export interface ToastMessage {

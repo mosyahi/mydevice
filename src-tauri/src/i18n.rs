@@ -23,3 +23,8 @@ pub fn tr<'a>(id: &'a str, en: &'a str) -> &'a str {
         id
     }
 }
+
+#[inline]
+pub fn err(id_prefix: &str, en_prefix: &str, e: impl std::fmt::Display) -> String {
+    format!("{}: {e}", tr(id_prefix, en_prefix))
+}

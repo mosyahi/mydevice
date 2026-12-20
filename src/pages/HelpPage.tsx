@@ -92,8 +92,8 @@ export const HelpPage: React.FC<HelpPageProps> = ({ language, onToast }) => {
         },
         {
           icon: Wrench,
-          title: "Auto-Booster, Battery Wattage & Wake-Lock Detective",
-          desc: "Set Auto-Booster rules for games or heavy apps (auto High Performance, RAM Trim & Mini HUD, restored on exit), monitor real-time Battery Wattage & S.M.A.R.T. NVMe health, detect sleep blockers (powercfg /requests), toggle Privacy Tweaks, and export HTML Health Reports.",
+          title: "Hardware Health Hub, Specs & Widget Studio",
+          desc: "Inspect Battery Wattage/AC Bypass, SSD S.M.A.R.T., RAM DIMM slots, Thermal/GPU drivers & Display Hz, System Stability (BSOD/Crash), and full Device Specs with Screenshot Privacy Mask. Customize Single-Page Settings and 4 Mini HUD Widget styles (Pill, Classic, Gamer, Power).",
         },
       ]
     : [
@@ -114,8 +114,8 @@ export const HelpPage: React.FC<HelpPageProps> = ({ language, onToast }) => {
         },
         {
           icon: Wrench,
-          title: "Auto-Booster, Daya Baterai & Detektif Insomnia",
-          desc: "Atur aturan Auto-Booster untuk game/app berat (otomatis High Performance, Trim RAM & Mini HUD, kembali normal saat ditutup), pantau Wattage baterai & kesehatan SSD NVMe, cek aplikasi penghalang tidur (powercfg /requests), Privacy Tweaker, dan export Laporan HTML.",
+          title: "Hardware Health Hub, Spesifikasi & Widget Studio",
+          desc: "Cek Daya Baterai/AC Bypass, SSD S.M.A.R.T., Slot DIMM RAM, Thermal/Driver GPU & Hz Layar, Stabilitas Sistem (BSOD/Crash), serta Spesifikasi lengkap dengan Mode Screenshot (sensor Serial/IP/MAC). Atur semua lewat Single-Page Settings & 4 gaya Mini HUD (Pill, Classic, Gamer, Power).",
         },
       ];
 
@@ -125,6 +125,7 @@ export const HelpPage: React.FC<HelpPageProps> = ({ language, onToast }) => {
         ["File Lock Hunter (Restart Manager)", "Uses native Windows rstrtmgr.dll to find which process is locking a file or folder so you can unlock it safely without rebooting."],
         ["DNS Speed Switcher & Hosts Shield", "Parallel UDP DNS benchmark finds the lowest-latency DNS (Cloudflare/AdGuard/Quad9) while Hosts Shield flags suspicious domain redirects or antivirus blocks."],
         ["Insomnia / Wake-Lock Detective", "Inspects active Windows powercfg /requests entries to show which app or audio/network driver is preventing your laptop from sleeping."],
+        ["Widget Studio & Screenshot Mode", "Choose 4 floating Mini HUD presets (Pill, Classic, Gamer, Power) with opacity, click-through lock, and °C/°F unit. Screenshot Mode hides Serial/IP/MAC before sharing specs."],
         ["Administrator Mode", "Required only for system-wide actions like C:\\Windows\\Temp, BitLocker, NVMe raw SMART, DNS switching, hosts cleaning, wake-locks, and Firewall rules."],
       ]
     : [
@@ -132,6 +133,7 @@ export const HelpPage: React.FC<HelpPageProps> = ({ language, onToast }) => {
         ["File Lock Hunter (Restart Manager)", "Memakai Win32 rstrtmgr.dll native untuk mencari proses yang mengunci file/folder agar bisa dibuka kuncinya tanpa perlu restart."],
         ["DNS Switcher & Hosts Shield", "Menguji ping DNS paralel (Cloudflare/AdGuard/Quad9) dan mendeteksi pembajakan domain atau blokir antivirus di file hosts Windows."],
         ["Detektif Insomnia (Wake-Lock)", "Memeriksa daftar powercfg /requests Windows untuk mengetahui aplikasi atau driver yang menahan layar nyala / laptop gagal tidur."],
+        ["Widget Studio & Mode Screenshot", "Pilih 4 gaya Mini HUD melayang (Pill, Classic, Gamer, Power) dengan transparansi, kunci tembus klik & satuan °C/°F. Mode Screenshot menyensor Serial/IP/MAC agar aman dibagikan."],
         ["Mode Administrator", "Hanya dibutuhkan untuk aksi sistem seperti C:\\Windows\\Temp, BitLocker, Jam Nyala NVMe, ganti DNS, bersih hosts, wake-lock, dan aturan Firewall."],
       ];
 
@@ -259,7 +261,7 @@ export const HelpPage: React.FC<HelpPageProps> = ({ language, onToast }) => {
           <img src="/logo.png" alt="MyDevice" className="w-8 h-8 object-contain" />
           <div>
             <div className="font-bold text-slate-100 flex flex-wrap items-center gap-2">
-              <span>MyDevice v3.0.1 — Open Source (MIT License)</span>
+              <span>MyDevice v3.1.0 — Open Source (MIT License)</span>
               {communityStats && (
                 <>
                   <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-cyan-500/15 border border-cyan-500/30 text-cyan-300 text-[10px] font-semibold">

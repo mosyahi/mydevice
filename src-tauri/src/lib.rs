@@ -5,8 +5,10 @@ mod i18n;
 mod models;
 mod monitor;
 mod network_shield;
+mod cred_store;
 mod security;
 mod storage;
+mod sysbin;
 mod tools;
 mod tray_icon;
 mod win_telemetry;
@@ -17,13 +19,14 @@ use models::{
     FileLockReport, FileSecurityReport, FirewallRuleItem, GithubCommunityStats, HardwareSpec,
     HistoryPoint, HostsReport,
     InstalledApp, LanDevice, NetworkConnection, NetworkDiagnostics, PowerPlanInfo,
-    PrivacyAccessEntry, PrivacyTweakItem, ProcessEntry, RamTrimResult, ScheduledTaskItem,
-    SecurityAuditReport, StartupItem, StorageAnalysis, SuspiciousProcess, SystemEventItem,
-    SystemSnapshot, UpdateCheckResult, WakeLockReport, WingetUpgradeList,
+    PrivacyAccessEntry, PrivacyTweakItem, ProcessEntry, RamHealthReport, RamTrimResult, ScheduledTaskItem,
+    SecurityAuditReport, StabilityHealthReport, StartupItem, StorageAnalysis, SuspiciousProcess,
+    SystemEventItem, SystemSnapshot, ThermalGpuHealthReport, UpdateCheckResult, WakeLockReport,
+    WidgetRuntimeConfig, WingetUpgradeList,
 };
 use monitor::{MonitorState, TrayLiveMetric};
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU8, Ordering},
     Arc, Mutex,
 };
 use tauri::{
@@ -83,6 +86,46 @@ impl TrayMenuState {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TrayIconMode {
+    Logo = 0,
+    Temp = 1,
+    Cpu = 2,
+}
+
+pub(crate) fn parse_tray_icon_mode(raw: &str) -> TrayIconMode {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "temp" | "temperature" => TrayIconMode::Temp,
+        "cpu" => TrayIconMode::Cpu,
+        "logo" | "default" => TrayIconMode::Logo,
+        _ => TrayIconMode::Temp,
+    }
+}
+
+impl TrayIconMode {
+    fn from_u8(v: u8) -> Self {
+        match v {
+            0 => TrayIconMode::Logo,
+            2 => TrayIconMode::Cpu,
+            _ => TrayIconMode::Temp,
+        }
+    }
+}
+
+pub(crate) fn widget_dimensions_for_style(style: &str) -> (f64, f64) {
+    match style.trim().to_ascii_lowercase().as_str() {
+        "pill" => (476.0, 48.0),
+        "classic" => (332.0, 186.0),
+        "gamer" => (352.0, 228.0),
+        "power" => (326.0, 204.0),
+        _ => (332.0, 186.0),
+    }
+}
+
+struct CloseToTrayState(AtomicBool);
+
+struct WidgetConfigState(Mutex<WidgetRuntimeConfig>);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TrayIconRenderKey {
     DefaultLogo,
     TempC(i32),
@@ -90,16 +133,29 @@ enum TrayIconRenderKey {
 }
 
 struct TrayTempState {
-    enabled: AtomicBool,
+    mode: AtomicU8,
     last_key: Mutex<Option<TrayIconRenderKey>>,
 }
 
 impl TrayTempState {
     fn new(enabled: bool) -> Self {
+        let mode = if enabled {
+            TrayIconMode::Temp
+        } else {
+            TrayIconMode::Logo
+        };
         Self {
-            enabled: AtomicBool::new(enabled),
+            mode: AtomicU8::new(mode as u8),
             last_key: Mutex::new(None),
         }
+    }
+
+    fn get_mode(&self) -> TrayIconMode {
+        TrayIconMode::from_u8(self.mode.load(Ordering::Relaxed))
+    }
+
+    fn set_mode(&self, mode: TrayIconMode) {
+        self.mode.store(mode as u8, Ordering::Relaxed);
     }
 }
 
@@ -155,13 +211,17 @@ fn apply_tray_live_metric(
     }
     let _ = tray.set_tooltip(Some(tip));
 
-    let enabled = tray_state.enabled.load(Ordering::Relaxed);
-    let desired_key = if !enabled {
-        TrayIconRenderKey::DefaultLogo
-    } else if let Some(temp_c) = metric.primary_temp_c {
-        TrayIconRenderKey::TempC(temp_c.round() as i32)
-    } else {
-        TrayIconRenderKey::CpuPct(metric.cpu_percent.round() as i32)
+    let mode = tray_state.get_mode();
+    let desired_key = match mode {
+        TrayIconMode::Logo => TrayIconRenderKey::DefaultLogo,
+        TrayIconMode::Cpu => TrayIconRenderKey::CpuPct(metric.cpu_percent.round() as i32),
+        TrayIconMode::Temp => {
+            if let Some(temp_c) = metric.primary_temp_c {
+                TrayIconRenderKey::TempC(temp_c.round() as i32)
+            } else {
+                TrayIconRenderKey::CpuPct(metric.cpu_percent.round() as i32)
+            }
+        }
     };
 
     let should_update = if let Ok(mut guard) = tray_state.last_key.lock() {
@@ -197,11 +257,20 @@ fn attach_main_window_handlers(win: &tauri::WebviewWindow) {
     let was_minimized = AtomicBool::new(false);
     win.on_window_event(move |event| match event {
         WindowEvent::CloseRequested { api, .. } => {
-            // Keep MyDevice & live taskbar temperature running cleanly in System Tray on X / Alt+F4
-            api.prevent_close();
-            let _ = win_clone.hide();
-            let _ = win_clone.emit("mydevice://visibility", false);
-            schedule_background_memory_trim();
+            let close_to_tray = win_clone
+                .app_handle()
+                .try_state::<Arc<CloseToTrayState>>()
+                .map(|s| s.0.load(Ordering::Relaxed))
+                .unwrap_or(true);
+            if close_to_tray {
+                // Keep MyDevice & live taskbar metric running cleanly in System Tray on X / Alt+F4
+                api.prevent_close();
+                let _ = win_clone.hide();
+                let _ = win_clone.emit("mydevice://visibility", false);
+                schedule_background_memory_trim();
+            } else {
+                win_clone.app_handle().exit(0);
+            }
         }
         WindowEvent::Resized(_) | WindowEvent::Focused(_) => {
             let is_min = win_clone.is_minimized().unwrap_or(false);
@@ -297,9 +366,21 @@ fn set_widget_visible_internal(app: &AppHandle, visible: bool) -> Result<bool, S
         return Ok(false);
     }
 
+    let cfg = app
+        .try_state::<Arc<WidgetConfigState>>()
+        .and_then(|s| s.0.lock().ok().map(|g| g.clone()))
+        .unwrap_or_default();
+    let (w, h) = widget_dimensions_for_style(&cfg.style);
+
     if let Some(win) = app.get_webview_window("widget") {
+        let _ = win.set_size(tauri::LogicalSize::new(w, h));
+        let _ = win.set_always_on_top(cfg.always_on_top);
+        let _ = win.set_ignore_cursor_events(cfg.click_through);
         let _ = win.show();
-        let _ = win.set_focus();
+        if !cfg.click_through {
+            let _ = win.set_focus();
+        }
+        let _ = win.emit("mydevice://widget-config", &cfg);
         let _ = win.emit("mydevice://widget-visibility", true);
         return Ok(true);
     }
@@ -308,10 +389,10 @@ fn set_widget_visible_internal(app: &AppHandle, visible: bool) -> Result<bool, S
     // to avoid Windows WebView2 CreateCoreWebView2Controller deadlock.
     let mut builder = WebviewWindowBuilder::new(app, "widget", WebviewUrl::App("index.html".into()))
         .title("MyDevice HUD")
-        .inner_size(356.0, 146.0)
+        .inner_size(w, h)
         .resizable(false)
         .decorations(false)
-        .always_on_top(true)
+        .always_on_top(cfg.always_on_top)
         .skip_taskbar(true)
         .background_color(tauri::window::Color(14, 18, 26, 255))
         .initialization_script("window.__MYDEVICE_WIDGET__ = true;")
@@ -321,9 +402,14 @@ fn set_widget_visible_internal(app: &AppHandle, visible: bool) -> Result<bool, S
         builder = builder.icon(icon.clone()).map_err(|e| e.to_string())?;
     }
 
-    let win = builder
-        .build()
-        .map_err(|e| format!("Gagal membuat Mini Widget: {e}"))?;
+    let win = builder.build().map_err(|e| {
+        if i18n::is_en() {
+            format!("Failed to create Mini Widget: {e}")
+        } else {
+            format!("Gagal membuat Mini Widget: {e}")
+        }
+    })?;
+    let _ = win.set_ignore_cursor_events(cfg.click_through);
     let widget_clone = win.clone();
     win.on_window_event(move |event| {
         if let WindowEvent::CloseRequested { api, .. } = event {
@@ -333,6 +419,7 @@ fn set_widget_visible_internal(app: &AppHandle, visible: bool) -> Result<bool, S
         }
     });
     let _ = win.show();
+    let _ = win.emit("mydevice://widget-config", &cfg);
     let _ = win.emit("mydevice://widget-visibility", true);
     Ok(true)
 }
@@ -354,7 +441,7 @@ async fn get_system_snapshot(
     let st = Arc::clone(state.inner());
     let snap = tauri::async_runtime::spawn_blocking(move || monitor::capture_snapshot(&st))
         .await
-        .map_err(|e| format!("Gagal mengambil snapshot: {e}"))??;
+        .map_err(|e| i18n::err("Gagal mengambil snapshot", "Failed to capture snapshot", e))??;
 
     // Keep live System Tray temperature icon & tooltip in sync immediately on dashboard ticks
     let live_metric = TrayLiveMetric {
@@ -383,7 +470,12 @@ async fn set_tray_temp_mode(
     state: State<'_, Arc<Mutex<MonitorState>>>,
     tray_state: State<'_, Arc<TrayTempState>>,
 ) -> Result<bool, String> {
-    tray_state.enabled.store(enabled, Ordering::Relaxed);
+    let mode = if enabled {
+        TrayIconMode::Temp
+    } else {
+        TrayIconMode::Logo
+    };
+    tray_state.set_mode(mode);
     let st = Arc::clone(state.inner());
     let ts = Arc::clone(tray_state.inner());
     if let Ok(Ok(metric)) =
@@ -401,8 +493,64 @@ async fn set_tray_temp_mode(
 }
 
 #[tauri::command]
+async fn set_tray_icon_mode(
+    app: AppHandle,
+    mode: String,
+    state: State<'_, Arc<Mutex<MonitorState>>>,
+    tray_state: State<'_, Arc<TrayTempState>>,
+) -> Result<String, String> {
+    let parsed = parse_tray_icon_mode(&mode);
+    tray_state.set_mode(parsed);
+    let normalized = match parsed {
+        TrayIconMode::Temp => "temp",
+        TrayIconMode::Cpu => "cpu",
+        TrayIconMode::Logo => "logo",
+    };
+    let st = Arc::clone(state.inner());
+    let ts = Arc::clone(tray_state.inner());
+    if let Ok(Ok(metric)) =
+        tauri::async_runtime::spawn_blocking(move || monitor::sample_tray_live_metric(&st)).await
+    {
+        apply_tray_live_metric(&app, &ts, &metric, true);
+    } else if parsed == TrayIconMode::Logo {
+        if let Some(tray) = app.tray_by_id("main_tray") {
+            if let Some(icon) = app.default_window_icon() {
+                let _ = tray.set_icon(Some(icon.clone()));
+            }
+        }
+    }
+    Ok(normalized.to_string())
+}
+
+#[tauri::command]
 fn get_tray_temp_mode(tray_state: State<'_, Arc<TrayTempState>>) -> bool {
-    tray_state.enabled.load(Ordering::Relaxed)
+    tray_state.get_mode() != TrayIconMode::Logo
+}
+
+#[tauri::command]
+fn set_close_to_tray(enabled: bool, state: State<'_, Arc<CloseToTrayState>>) -> bool {
+    state.0.store(enabled, Ordering::Relaxed);
+    enabled
+}
+
+#[tauri::command]
+fn configure_widget(
+    app: AppHandle,
+    mut config: WidgetRuntimeConfig,
+    state: State<'_, Arc<WidgetConfigState>>,
+) -> Result<bool, String> {
+    config.opacity = config.opacity.clamp(70, 100);
+    let (w, h) = widget_dimensions_for_style(&config.style);
+    if let Ok(mut guard) = state.0.lock() {
+        *guard = config.clone();
+    }
+    if let Some(win) = app.get_webview_window("widget") {
+        let _ = win.set_size(tauri::LogicalSize::new(w, h));
+        let _ = win.set_always_on_top(config.always_on_top);
+        let _ = win.set_ignore_cursor_events(config.click_through);
+        let _ = win.emit("mydevice://widget-config", &config);
+    }
+    Ok(true)
 }
 
 #[tauri::command]
@@ -412,7 +560,7 @@ async fn get_processes(
     let st = Arc::clone(state.inner());
     tauri::async_runtime::spawn_blocking(move || monitor::list_processes(&st))
         .await
-        .map_err(|e| format!("Gagal membaca proses: {e}"))?
+        .map_err(|e| i18n::err("Gagal membaca proses", "Failed to list processes", e))?
 }
 
 #[tauri::command]
@@ -425,7 +573,7 @@ async fn kill_process(
     let tree = kill_tree.unwrap_or(false);
     tauri::async_runtime::spawn_blocking(move || monitor::kill_process_by_pid(&st, pid, tree))
         .await
-        .map_err(|e| format!("Gagal menghentikan proses: {e}"))?
+        .map_err(|e| i18n::err("Gagal menghentikan proses", "Failed to terminate process", e))?
 }
 
 #[tauri::command]
@@ -436,7 +584,7 @@ async fn kill_app_by_name(
     let st = Arc::clone(state.inner());
     tauri::async_runtime::spawn_blocking(move || monitor::kill_all_processes_by_name(&st, &name))
         .await
-        .map_err(|e| format!("Gagal menutup aplikasi: {e}"))?
+        .map_err(|e| i18n::err("Gagal menutup aplikasi", "Failed to close application", e))?
 }
 
 #[tauri::command]
@@ -446,7 +594,7 @@ async fn trim_ram(
     let st = Arc::clone(state.inner());
     tauri::async_runtime::spawn_blocking(move || monitor::trim_ram_safe(&st))
         .await
-        .map_err(|e| format!("Gagal melakukan RAM Trim: {e}"))?
+        .map_err(|e| i18n::err("Gagal melakukan RAM Trim", "Failed to trim RAM", e))?
 }
 
 #[tauri::command]
@@ -456,7 +604,7 @@ async fn get_app_bandwidth(
     let st = Arc::clone(state.inner());
     tauri::async_runtime::spawn_blocking(move || security::get_app_bandwidth(&st))
         .await
-        .map_err(|e| format!("Gagal membaca bandwidth per aplikasi: {e}"))?
+        .map_err(|e| i18n::err("Gagal membaca bandwidth per aplikasi", "Failed to read per-app bandwidth", e))?
 }
 
 #[tauri::command]
@@ -468,35 +616,57 @@ async fn get_telemetry_history(
     let h = hours.unwrap_or(24);
     tauri::async_runtime::spawn_blocking(move || monitor::get_telemetry_history(&st, h))
         .await
-        .map_err(|e| format!("Gagal membaca riwayat telemetri: {e}"))?
+        .map_err(|e| {
+            if i18n::is_en() {
+                format!("Failed to read telemetry history: {e}")
+            } else {
+                format!("Gagal membaca riwayat telemetri: {e}")
+            }
+        })?
+}
+
+#[tauri::command]
+async fn clear_telemetry_history(
+    state: State<'_, Arc<Mutex<MonitorState>>>,
+) -> Result<String, String> {
+    let st = Arc::clone(state.inner());
+    tauri::async_runtime::spawn_blocking(move || monitor::clear_telemetry_history(&st))
+        .await
+        .map_err(|e| {
+            if i18n::is_en() {
+                format!("Failed to clear telemetry history: {e}")
+            } else {
+                format!("Gagal menghapus riwayat telemetri: {e}")
+            }
+        })?
 }
 
 #[tauri::command]
 async fn scan_cleaner() -> Result<Vec<CleanerCategory>, String> {
     tauri::async_runtime::spawn_blocking(storage::scan_cleaner_targets)
         .await
-        .map_err(|e| format!("Scan cleaner gagal: {e}"))
+        .map_err(|e| i18n::err("Scan cleaner gagal", "Cleaner scan failed", e))
 }
 
 #[tauri::command]
 async fn scan_quick_cleaner_bytes() -> Result<u64, String> {
     tauri::async_runtime::spawn_blocking(storage::scan_quick_cleaner_bytes)
         .await
-        .map_err(|e| format!("Gagal menghitung estimasi cache: {e}"))
+        .map_err(|e| i18n::err("Gagal menghitung estimasi cache", "Failed to estimate cache size", e))
 }
 
 #[tauri::command]
 async fn run_cleaner(category_ids: Vec<String>) -> Result<CleanResult, String> {
     tauri::async_runtime::spawn_blocking(move || storage::execute_clean(category_ids))
         .await
-        .map_err(|e| format!("Proses pembersihan gagal: {e}"))
+        .map_err(|e| i18n::err("Proses pembersihan gagal", "Cleanup failed", e))
 }
 
 #[tauri::command]
 async fn analyze_storage(path: String) -> Result<StorageAnalysis, String> {
     tauri::async_runtime::spawn_blocking(move || storage::analyze_storage_path(&path))
         .await
-        .map_err(|e| format!("Analisis storage gagal: {e}"))?
+        .map_err(|e| i18n::err("Analisis storage gagal", "Storage analysis failed", e))?
 }
 
 #[tauri::command]
@@ -505,70 +675,70 @@ async fn find_duplicates(path: String, min_size_kb: u64) -> Result<DuplicateScan
         storage::find_duplicate_files(&path, min_size_kb.saturating_mul(1024))
     })
     .await
-    .map_err(|e| format!("Pencarian duplikat gagal: {e}"))?
+    .map_err(|e| i18n::err("Pencarian duplikat gagal", "Duplicate scan failed", e))?
 }
 
 #[tauri::command]
 async fn scan_dev_junk(path: String) -> Result<DevJunkScanResult, String> {
     tauri::async_runtime::spawn_blocking(move || storage::scan_dev_project_junk(&path))
         .await
-        .map_err(|e| format!("Scan project dev gagal: {e}"))?
+        .map_err(|e| i18n::err("Scan project dev gagal", "Dev junk scan failed", e))?
 }
 
 #[tauri::command]
 async fn get_installed_apps() -> Result<Vec<InstalledApp>, String> {
     tauri::async_runtime::spawn_blocking(storage::list_installed_apps)
         .await
-        .map_err(|e| format!("Gagal membaca daftar aplikasi terpasang: {e}"))
+        .map_err(|e| i18n::err("Gagal membaca daftar aplikasi terpasang", "Failed to list installed apps", e))
 }
 
 #[tauri::command]
 async fn uninstall_app(uninstall_string: String) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || storage::launch_uninstaller(&uninstall_string))
         .await
-        .map_err(|e| format!("Gagal membuka uninstaller: {e}"))?
+        .map_err(|e| i18n::err("Gagal membuka uninstaller", "Failed to launch uninstaller", e))?
 }
 
 #[tauri::command]
 async fn move_to_trash(paths: Vec<String>) -> Result<CleanResult, String> {
     tauri::async_runtime::spawn_blocking(move || storage::move_paths_to_trash(paths))
         .await
-        .map_err(|e| format!("Gagal memindahkan file ke Recycle Bin: {e}"))?
+        .map_err(|e| i18n::err("Gagal memindahkan file ke Recycle Bin", "Failed to move files to Recycle Bin", e))?
 }
 
 #[tauri::command]
 async fn find_file_locks(path: String) -> Result<FileLockReport, String> {
     tauri::async_runtime::spawn_blocking(move || file_lock::find_file_locks(&path))
         .await
-        .map_err(|e| format!("Gagal mendeteksi pengunci file: {e}"))?
+        .map_err(|e| i18n::err("Gagal mendeteksi pengunci file", "Failed to detect file locks", e))?
 }
 
 #[tauri::command]
 async fn check_winget_updates() -> Result<WingetUpgradeList, String> {
     tauri::async_runtime::spawn_blocking(storage::check_winget_updates)
         .await
-        .map_err(|e| format!("Gagal memeriksa pembaruan Winget: {e}"))
+        .map_err(|e| i18n::err("Gagal memeriksa pembaruan Winget", "Failed to check Winget updates", e))
 }
 
 #[tauri::command]
 async fn upgrade_winget_app(package_id: String) -> Result<ActionResponse, String> {
     tauri::async_runtime::spawn_blocking(move || storage::upgrade_winget_app(&package_id))
         .await
-        .map_err(|e| format!("Gagal memperbarui aplikasi via Winget: {e}"))?
+        .map_err(|e| i18n::err("Gagal memperbarui aplikasi via Winget", "Failed to upgrade app via Winget", e))?
 }
 
 #[tauri::command]
 async fn inspect_hosts_file() -> Result<HostsReport, String> {
     tauri::async_runtime::spawn_blocking(network_shield::inspect_hosts_file)
         .await
-        .map_err(|e| format!("Gagal memeriksa file hosts: {e}"))?
+        .map_err(|e| i18n::err("Gagal memeriksa file hosts", "Failed to inspect hosts file", e))?
 }
 
 #[tauri::command]
 async fn clean_suspicious_hosts() -> Result<ActionResponse, String> {
     tauri::async_runtime::spawn_blocking(network_shield::clean_suspicious_hosts)
         .await
-        .map_err(|e| format!("Gagal membersihkan file hosts: {e}"))?
+        .map_err(|e| i18n::err("Gagal membersihkan file hosts", "Failed to clean hosts file", e))?
 }
 
 #[tauri::command]
@@ -578,7 +748,7 @@ async fn get_dns_status(run_benchmark: Option<bool>) -> Result<DnsStatusReport, 
         network_shield::get_dns_status_and_benchmark(bench)
     })
     .await
-    .map_err(|e| format!("Gagal memeriksa DNS: {e}"))
+    .map_err(|e| i18n::err("Gagal memeriksa DNS", "Failed to check DNS", e))
 }
 
 #[tauri::command]
@@ -590,35 +760,35 @@ async fn apply_dns_preset(
         network_shield::apply_dns_preset(&interface_alias, &preset_id)
     })
     .await
-    .map_err(|e| format!("Gagal mengubah DNS: {e}"))?
+    .map_err(|e| i18n::err("Gagal mengubah DNS", "Failed to update DNS", e))?
 }
 
 #[tauri::command]
 async fn get_wake_locks() -> Result<WakeLockReport, String> {
     tauri::async_runtime::spawn_blocking(tools::get_wake_locks)
         .await
-        .map_err(|e| format!("Gagal memeriksa wake-lock: {e}"))
+        .map_err(|e| i18n::err("Gagal memeriksa wake-lock", "Failed to inspect wake-locks", e))
 }
 
 #[tauri::command]
 async fn run_security_audit() -> Result<SecurityAuditReport, String> {
     tauri::async_runtime::spawn_blocking(security::run_security_audit)
         .await
-        .map_err(|e| format!("Audit keamanan gagal: {e}"))
+        .map_err(|e| i18n::err("Audit keamanan gagal", "Security audit failed", e))
 }
 
 #[tauri::command]
 async fn get_startup_items() -> Result<Vec<StartupItem>, String> {
     tauri::async_runtime::spawn_blocking(security::list_startup_items)
         .await
-        .map_err(|e| format!("Gagal membaca daftar startup: {e}"))
+        .map_err(|e| i18n::err("Gagal membaca daftar startup", "Failed to list startup items", e))
 }
 
 #[tauri::command]
 async fn delete_startup_item(id: String) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || security::remove_startup_item(&id))
         .await
-        .map_err(|e| format!("Gagal menghapus startup: {e}"))?
+        .map_err(|e| i18n::err("Gagal menghapus startup", "Failed to remove startup item", e))?
 }
 
 #[tauri::command]
@@ -628,7 +798,7 @@ async fn get_network_connections(
     let st = Arc::clone(state.inner());
     tauri::async_runtime::spawn_blocking(move || security::list_network_connections(&st))
         .await
-        .map_err(|e| format!("Gagal membaca koneksi jaringan: {e}"))?
+        .map_err(|e| i18n::err("Gagal membaca koneksi jaringan", "Failed to list network connections", e))?
 }
 
 #[tauri::command]
@@ -638,14 +808,14 @@ async fn scan_suspicious_processes(
     let st = Arc::clone(state.inner());
     tauri::async_runtime::spawn_blocking(move || security::scan_suspicious_processes(&st))
         .await
-        .map_err(|e| format!("Scan proses mencurigakan gagal: {e}"))?
+        .map_err(|e| i18n::err("Scan proses mencurigakan gagal", "Suspicious process scan failed", e))?
 }
 
 #[tauri::command]
 async fn get_scheduled_tasks() -> Result<Vec<ScheduledTaskItem>, String> {
     tauri::async_runtime::spawn_blocking(security::list_scheduled_tasks)
         .await
-        .map_err(|e| format!("Gagal membaca Scheduled Tasks: {e}"))?
+        .map_err(|e| i18n::err("Gagal membaca Scheduled Tasks", "Failed to list scheduled tasks", e))?
 }
 
 #[tauri::command]
@@ -655,78 +825,90 @@ async fn get_privacy_access(
     let st = Arc::clone(state.inner());
     tauri::async_runtime::spawn_blocking(move || security::list_privacy_access(&st))
         .await
-        .map_err(|e| format!("Gagal membaca log privasi: {e}"))
+        .map_err(|e| i18n::err("Gagal membaca log privasi", "Failed to read privacy access log", e))
 }
 
 #[tauri::command]
 async fn get_network_diagnostics() -> Result<NetworkDiagnostics, String> {
     tauri::async_runtime::spawn_blocking(security::get_network_diagnostics)
         .await
-        .map_err(|e| format!("Gagal membaca diagnosa Wi-Fi/Ping: {e}"))
+        .map_err(|e| i18n::err("Gagal membaca diagnosa Wi-Fi/Ping", "Failed to read Wi-Fi/Ping diagnostics", e))
 }
 
 #[tauri::command]
 async fn get_system_events() -> Result<Vec<SystemEventItem>, String> {
     tauri::async_runtime::spawn_blocking(security::list_system_events)
         .await
-        .map_err(|e| format!("Gagal membaca Event Log: {e}"))?
+        .map_err(|e| i18n::err("Gagal membaca Event Log", "Failed to read Event Log", e))?
 }
 
 #[tauri::command]
-async fn scan_file_security(
-    path: String,
-    vt_api_key: Option<String>,
-) -> Result<FileSecurityReport, String> {
-    security::inspect_file_security(path, vt_api_key).await
+async fn scan_file_security(path: String) -> Result<FileSecurityReport, String> {
+    security::inspect_file_security(path).await
+}
+
+#[tauri::command]
+fn save_vt_api_key(key: String) -> Result<String, String> {
+    cred_store::save_vt_api_key(&key)
+}
+
+#[tauri::command]
+fn has_vt_api_key() -> bool {
+    cred_store::has_vt_api_key()
+}
+
+#[tauri::command]
+fn clear_vt_api_key() -> Result<String, String> {
+    cred_store::clear_vt_api_key()
 }
 
 #[tauri::command]
 async fn list_firewall_blocks() -> Result<Vec<FirewallRuleItem>, String> {
     tauri::async_runtime::spawn_blocking(security::list_firewall_blocks)
         .await
-        .map_err(|e| format!("Gagal membaca Firewall: {e}"))?
+        .map_err(|e| i18n::err("Gagal membaca Firewall", "Failed to list firewall rules", e))?
 }
 
 #[tauri::command]
 async fn block_app_firewall(exe_path: String) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || security::block_app_firewall(&exe_path))
         .await
-        .map_err(|e| format!("Gagal memblokir aplikasi: {e}"))?
+        .map_err(|e| i18n::err("Gagal memblokir aplikasi", "Failed to block application", e))?
 }
 
 #[tauri::command]
 async fn unblock_app_firewall(display_name: String) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || security::unblock_app_firewall(&display_name))
         .await
-        .map_err(|e| format!("Gagal membuka blokir: {e}"))?
+        .map_err(|e| i18n::err("Gagal membuka blokir", "Failed to unblock application", e))?
 }
 
 #[tauri::command]
 async fn scan_lan_devices() -> Result<Vec<LanDevice>, String> {
     tauri::async_runtime::spawn_blocking(security::scan_lan_devices)
         .await
-        .map_err(|e| format!("Gagal memindai perangkat LAN: {e}"))?
+        .map_err(|e| i18n::err("Gagal memindai perangkat LAN", "Failed to scan LAN devices", e))?
 }
 
 #[tauri::command]
 async fn get_privacy_tweaks() -> Result<Vec<PrivacyTweakItem>, String> {
     tauri::async_runtime::spawn_blocking(tools::get_privacy_tweaks)
         .await
-        .map_err(|e| format!("Gagal membaca pengaturan privasi: {e}"))
+        .map_err(|e| i18n::err("Gagal membaca pengaturan privasi", "Failed to read privacy settings", e))
 }
 
 #[tauri::command]
 async fn set_privacy_tweak(id: String, harden: bool) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || tools::set_privacy_tweak(&id, harden))
         .await
-        .map_err(|e| format!("Gagal mengubah pengaturan privasi: {e}"))?
+        .map_err(|e| i18n::err("Gagal mengubah pengaturan privasi", "Failed to update privacy setting", e))?
 }
 
 #[tauri::command]
 async fn restore_privacy_defaults() -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(tools::restore_privacy_defaults)
         .await
-        .map_err(|e| format!("Gagal mereset privasi: {e}"))?
+        .map_err(|e| i18n::err("Gagal mereset privasi", "Failed to reset privacy settings", e))?
 }
 
 #[tauri::command]
@@ -743,28 +925,36 @@ async fn get_github_community_stats() -> Result<GithubCommunityStats, String> {
 async fn get_hardware_spec() -> Result<HardwareSpec, String> {
     tauri::async_runtime::spawn_blocking(tools::get_hardware_spec)
         .await
-        .map_err(|e| format!("Gagal membaca spesifikasi hardware: {e}"))?
+        .map_err(|e| i18n::err("Gagal membaca spesifikasi hardware", "Failed to read hardware specs", e))?
 }
 
 #[tauri::command]
 async fn get_disk_health() -> Result<Vec<DiskHealthInfo>, String> {
     tauri::async_runtime::spawn_blocking(tools::get_disk_health)
         .await
-        .map_err(|e| format!("Gagal membaca kesehatan SSD/HDD: {e}"))?
+        .map_err(|e| i18n::err("Gagal membaca kesehatan SSD/HDD", "Failed to read SSD/HDD health", e))?
+}
+
+#[tauri::command]
+async fn get_ram_health(refresh: Option<bool>) -> Result<RamHealthReport, String> {
+    let do_refresh = refresh.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || tools::get_ram_health(do_refresh))
+        .await
+        .map_err(|e| i18n::err("Gagal membaca kesehatan RAM", "Failed to read RAM health", e))?
 }
 
 #[tauri::command]
 async fn get_power_plans() -> Result<Vec<PowerPlanInfo>, String> {
     tauri::async_runtime::spawn_blocking(tools::get_power_plans)
         .await
-        .map_err(|e| format!("Gagal membaca Power Plan: {e}"))?
+        .map_err(|e| i18n::err("Gagal membaca Power Plan", "Failed to read Power Plans", e))?
 }
 
 #[tauri::command]
 async fn set_power_plan(guid: String) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || tools::set_power_plan(&guid))
         .await
-        .map_err(|e| format!("Gagal mengganti Power Plan: {e}"))?
+        .map_err(|e| i18n::err("Gagal mengganti Power Plan", "Failed to switch Power Plan", e))?
 }
 
 #[tauri::command]
@@ -784,14 +974,29 @@ async fn export_health_report(
     let st = Arc::clone(state.inner());
     tauri::async_runtime::spawn_blocking(move || tools::export_health_report(&st))
         .await
-        .map_err(|e| format!("Gagal membuat laporan kesehatan: {e}"))?
+        .map_err(|e| i18n::err("Gagal membuat laporan kesehatan", "Failed to export health report", e))?
 }
 
 #[tauri::command]
-async fn get_battery_health() -> Result<BatteryHealthReport, String> {
-    tauri::async_runtime::spawn_blocking(tools::get_battery_health)
+async fn get_battery_health(refresh: Option<bool>) -> Result<BatteryHealthReport, String> {
+    let do_refresh = refresh.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || tools::get_battery_health(do_refresh))
         .await
-        .map_err(|e| format!("Gagal membaca laporan baterai: {e}"))?
+        .map_err(|e| i18n::err("Gagal membaca laporan baterai", "Failed to read battery health", e))?
+}
+
+#[tauri::command]
+async fn get_thermal_gpu_health() -> Result<ThermalGpuHealthReport, String> {
+    tauri::async_runtime::spawn_blocking(tools::get_thermal_gpu_health)
+        .await
+        .map_err(|e| i18n::err("Gagal membaca info Thermal & GPU", "Failed to read Thermal & GPU info", e))?
+}
+
+#[tauri::command]
+async fn get_stability_report() -> Result<StabilityHealthReport, String> {
+    tauri::async_runtime::spawn_blocking(tools::get_stability_report)
+        .await
+        .map_err(|e| i18n::err("Gagal membaca laporan stabilitas", "Failed to read stability report", e))?
 }
 
 #[tauri::command]
@@ -804,7 +1009,7 @@ async fn run_quick_action(app: AppHandle, action: String) -> Result<ActionRespon
     let is_restart = action == "restart_as_admin";
     let res = tauri::async_runtime::spawn_blocking(move || tools::run_quick_action(&action))
         .await
-        .map_err(|e| format!("Aksi gagal dijalankan: {e}"))??;
+        .map_err(|e| i18n::err("Aksi gagal dijalankan", "Action failed", e))??;
     if is_restart && res.ok {
         // Exit cleanly via Tauri AppHandle so the tray icon drops cleanly and releases the single-instance lock
         let handle = app.clone();
@@ -860,7 +1065,7 @@ async fn run_quick_diagnostics(
     let st = Arc::clone(state.inner());
     tauri::async_runtime::spawn_blocking(move || diagnostics::run_quick_diagnostics(&st))
         .await
-        .map_err(|e| format!("Gagal menjalankan diagnosa: {e}"))?
+        .map_err(|e| i18n::err("Gagal menjalankan diagnosa", "Failed to run diagnostics", e))?
 }
 
 #[tauri::command]
@@ -871,7 +1076,7 @@ async fn find_running_matching_app(
     let st = Arc::clone(state.inner());
     tauri::async_runtime::spawn_blocking(move || monitor::find_running_matching_app(&st, &exe_names))
         .await
-        .map_err(|e| format!("Gagal memeriksa proses Auto-Booster: {e}"))?
+        .map_err(|e| i18n::err("Gagal memeriksa proses Auto-Booster", "Failed to inspect Auto-Booster processes", e))?
 }
 
 #[tauri::command]
@@ -908,17 +1113,18 @@ fn wait_for_previous_instance_if_requested() {
         if let Some(pid_str) = args.get(pos + 1) {
             if let Ok(old_pid) = pid_str.parse::<u32>() {
                 let target = sysinfo::Pid::from_u32(old_pid);
-                let mut sys = sysinfo::System::new();
-                for _ in 0..40 {
-                    sys.refresh_processes_specifics(
-                        sysinfo::ProcessesToUpdate::Some(&[target]),
-                        true,
-                        sysinfo::ProcessRefreshKind::nothing(),
-                    );
-                    if sys.process(target).is_none() {
-                        break;
+                if let Ok(mut sys) = sysinfo::System::new() {
+                    for _ in 0..40 {
+                        sys.refresh_processes_specifics(
+                            sysinfo::ProcessesToUpdate::Some(&[target]),
+                            true,
+                            sysinfo::ProcessRefreshKind::nothing(),
+                        );
+                        if sys.process(target).is_none() {
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(100));
                     }
-                    std::thread::sleep(std::time::Duration::from_millis(100));
                 }
             }
         }
@@ -949,6 +1155,8 @@ pub fn run() {
         .manage(Arc::new(Mutex::new(MonitorState::new())))
         .manage(Arc::new(TrayTempState::new(true)))
         .manage(Arc::new(TrayMenuState::new()))
+        .manage(Arc::new(CloseToTrayState(AtomicBool::new(true))))
+        .manage(Arc::new(WidgetConfigState(Mutex::new(WidgetRuntimeConfig::default()))))
         .setup(move |app| {
             // Register Ctrl+Shift+M globally (ignore if already bound by another app)
             let _ = app.global_shortcut().register(toggle_shortcut);
@@ -1126,8 +1334,12 @@ pub fn run() {
                     "toggle_tray_temp" => {
                         let handle = app.clone();
                         let tray_st = Arc::clone(app.state::<Arc<TrayTempState>>().inner());
-                        let next_enabled = !tray_st.enabled.load(Ordering::Relaxed);
-                        tray_st.enabled.store(next_enabled, Ordering::Relaxed);
+                        let next_enabled = tray_st.get_mode() == TrayIconMode::Logo;
+                        tray_st.set_mode(if next_enabled {
+                            TrayIconMode::Temp
+                        } else {
+                            TrayIconMode::Logo
+                        });
                         let _ = app.emit("mydevice://tray-temp-changed", next_enabled);
                         let mon = Arc::clone(app.state::<Arc<Mutex<MonitorState>>>().inner());
                         std::thread::spawn(move || {
@@ -1244,13 +1456,17 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_system_snapshot,
             set_tray_temp_mode,
+            set_tray_icon_mode,
             get_tray_temp_mode,
+            set_close_to_tray,
+            configure_widget,
             get_processes,
             kill_process,
             kill_app_by_name,
             trim_ram,
             get_app_bandwidth,
             get_telemetry_history,
+            clear_telemetry_history,
             scan_cleaner,
             scan_quick_cleaner_bytes,
             run_cleaner,
@@ -1270,6 +1486,9 @@ pub fn run() {
             get_network_diagnostics,
             get_system_events,
             scan_file_security,
+            save_vt_api_key,
+            has_vt_api_key,
+            clear_vt_api_key,
             list_firewall_blocks,
             block_app_firewall,
             unblock_app_firewall,
@@ -1281,12 +1500,15 @@ pub fn run() {
             get_github_community_stats,
             get_hardware_spec,
             get_disk_health,
+            get_ram_health,
             get_power_plans,
             set_power_plan,
             get_autostart,
             set_autostart,
             export_health_report,
             get_battery_health,
+            get_thermal_gpu_health,
+            get_stability_report,
             open_in_explorer,
             run_quick_action,
             get_user_home,
@@ -1310,4 +1532,28 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running MyDevice application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_tray_icon_modes() {
+        assert_eq!(parse_tray_icon_mode("temp"), TrayIconMode::Temp);
+        assert_eq!(parse_tray_icon_mode("TEMPERATURE"), TrayIconMode::Temp);
+        assert_eq!(parse_tray_icon_mode("cpu"), TrayIconMode::Cpu);
+        assert_eq!(parse_tray_icon_mode("logo"), TrayIconMode::Logo);
+        assert_eq!(parse_tray_icon_mode("default"), TrayIconMode::Logo);
+        assert_eq!(parse_tray_icon_mode("unknown"), TrayIconMode::Temp);
+    }
+
+    #[test]
+    fn returns_expected_widget_dimensions() {
+        assert_eq!(widget_dimensions_for_style("pill"), (476.0, 48.0));
+        assert_eq!(widget_dimensions_for_style("classic"), (332.0, 186.0));
+        assert_eq!(widget_dimensions_for_style("gamer"), (352.0, 228.0));
+        assert_eq!(widget_dimensions_for_style("power"), (326.0, 204.0));
+        assert_eq!(widget_dimensions_for_style("other"), (332.0, 186.0));
+    }
 }

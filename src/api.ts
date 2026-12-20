@@ -28,23 +28,31 @@ import type {
   PrivacyAccessEntry,
   PrivacyTweakItem,
   ProcessEntry,
+  RamHealthReport,
   RamTrimResult,
   ScheduledTaskItem,
   SecurityAuditReport,
+  StabilityHealthReport,
   StartupItem,
   StorageAnalysis,
   SuspiciousProcess,
   SystemEventItem,
   SystemSnapshot,
+  ThermalGpuHealthReport,
+  TrayIconMode,
   UpdateCheckResult,
   WakeLockReport,
+  WidgetRuntimeConfig,
   WingetUpgradeList,
 } from "./types";
 
 export const api = {
   getSystemSnapshot: () => invoke<SystemSnapshot>("get_system_snapshot"),
   setTrayTempMode: (enabled: boolean) => invoke<boolean>("set_tray_temp_mode", { enabled }),
+  setTrayIconMode: (mode: TrayIconMode) => invoke<TrayIconMode>("set_tray_icon_mode", { mode }),
   getTrayTempMode: () => invoke<boolean>("get_tray_temp_mode"),
+  setCloseToTray: (enabled: boolean) => invoke<boolean>("set_close_to_tray", { enabled }),
+  configureWidget: (config: WidgetRuntimeConfig) => invoke<boolean>("configure_widget", { config }),
   getProcesses: () => invoke<ProcessEntry[]>("get_processes"),
   killProcess: (pid: number, killTree = false) =>
     invoke<string>("kill_process", { pid, killTree }),
@@ -55,6 +63,7 @@ export const api = {
     invoke<string | null>("find_running_matching_app", { exeNames }),
   getAppBandwidth: () => invoke<AppBandwidthEntry[]>("get_app_bandwidth"),
   getTelemetryHistory: (hours = 24) => invoke<HistoryPoint[]>("get_telemetry_history", { hours }),
+  clearTelemetryHistory: () => invoke<string>("clear_telemetry_history"),
 
   scanCleaner: () => invoke<CleanerCategory[]>("scan_cleaner"),
   scanQuickCleanerBytes: () => invoke<number>("scan_quick_cleaner_bytes"),
@@ -80,11 +89,11 @@ export const api = {
   getPrivacyAccess: () => invoke<PrivacyAccessEntry[]>("get_privacy_access"),
   getNetworkDiagnostics: () => invoke<NetworkDiagnostics>("get_network_diagnostics"),
   getSystemEvents: () => invoke<SystemEventItem[]>("get_system_events"),
-  scanFileSecurity: (path: string, vtApiKey?: string) =>
-    invoke<FileSecurityReport>("scan_file_security", {
-      path,
-      vtApiKey: vtApiKey && vtApiKey.trim().length > 0 ? vtApiKey.trim() : null,
-    }),
+  scanFileSecurity: (path: string) =>
+    invoke<FileSecurityReport>("scan_file_security", { path }),
+  saveVtApiKey: (key: string) => invoke<string>("save_vt_api_key", { key }),
+  hasVtApiKey: () => invoke<boolean>("has_vt_api_key"),
+  clearVtApiKey: () => invoke<string>("clear_vt_api_key"),
   listFirewallBlocks: () => invoke<FirewallRuleItem[]>("list_firewall_blocks"),
   blockAppFirewall: (exePath: string) => invoke<string>("block_app_firewall", { exePath }),
   unblockAppFirewall: (displayName: string) =>
@@ -106,12 +115,16 @@ export const api = {
 
   getHardwareSpec: () => invoke<HardwareSpec>("get_hardware_spec"),
   getDiskHealth: () => invoke<DiskHealthInfo[]>("get_disk_health"),
+  getRamHealth: (refresh = false) => invoke<RamHealthReport>("get_ram_health", { refresh }),
   getPowerPlans: () => invoke<PowerPlanInfo[]>("get_power_plans"),
   setPowerPlan: (guid: string) => invoke<string>("set_power_plan", { guid }),
   getAutostart: () => invoke<boolean>("get_autostart"),
   setAutostart: (enabled: boolean) => invoke<string>("set_autostart", { enabled }),
   exportHealthReport: () => invoke<string>("export_health_report"),
-  getBatteryHealth: () => invoke<BatteryHealthReport>("get_battery_health"),
+  getBatteryHealth: (refresh = false) =>
+    invoke<BatteryHealthReport>("get_battery_health", { refresh }),
+  getThermalGpuHealth: () => invoke<ThermalGpuHealthReport>("get_thermal_gpu_health"),
+  getStabilityReport: () => invoke<StabilityHealthReport>("get_stability_report"),
   getWakeLocks: () => invoke<WakeLockReport>("get_wake_locks"),
   openInExplorer: (path: string) => invoke<string>("open_in_explorer", { path }),
   runQuickAction: (action: string) => invoke<ActionResponse>("run_quick_action", { action }),
@@ -125,21 +138,26 @@ export const api = {
   sendNotification: (title: string, body: string) =>
     invoke<void>("send_desktop_notification", { title, body }),
 
-  pickFolder: async (defaultPath?: string, title = "Pilih Folder"): Promise<string | null> => {
+  pickFolder: async (defaultPath?: string, title?: string): Promise<string | null> => {
+    const resolvedTitle =
+      title ?? (document.documentElement.lang === "en" ? "Select Folder" : "Pilih Folder");
     const selected = await open({
       directory: true,
       multiple: false,
       defaultPath,
-      title,
+      title: resolvedTitle,
     });
     return typeof selected === "string" ? selected : null;
   },
 
-  pickFile: async (title = "Pilih File untuk Dipindai"): Promise<string | null> => {
+  pickFile: async (title?: string): Promise<string | null> => {
+    const resolvedTitle =
+      title ??
+      (document.documentElement.lang === "en" ? "Select File to Scan" : "Pilih File untuk Dipindai");
     const selected = await open({
       directory: false,
       multiple: false,
-      title,
+      title: resolvedTitle,
     });
     return typeof selected === "string" ? selected : null;
   },
