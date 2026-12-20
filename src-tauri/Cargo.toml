@@ -40,7 +40,7 @@ reqwest = { version = "0.13", default-features = false, features = ["json", "nat
 winreg = "0.56"
 
 [target.'cfg(not(windows))'.dependencies]
-jwalk = "0.8"
+jwalk = "0.9"
 
 [profile.release]
 opt-level = "s"
