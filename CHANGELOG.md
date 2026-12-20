@@ -2,6 +2,24 @@
 
 All notable changes to **MyDevice** are documented here.
 
+## [3.1.0] - 2026-12-20
+
+### Added
+- **Hardware Health Hub (6 Tabs):** Consolidated hardware diagnostics into one dedicated section covering Battery Health (live wattage with `0.0 W` AC Bypass / Conservation Mode support and cached static capacity), SSD S.M.A.R.T., RAM Health (native Win32 `K32GetPerformanceInfo` counters, SMBIOS DIMM slot details, 30-day WHEA checks, and Windows Memory Diagnostic launch), Thermal & GPU Driver / Display Hz monitor, System Stability (30-day BSOD, Kernel-Power 41, and App Crash/Hang logs with strict `ProviderName` filtering), and redesigned Device Specifications.
+- **Redesigned Device Specifications & Screenshot Mode:** Added a Device Identity Banner (`UEFI`, `Secure Boot`, `TPM`, `VT-x`), 6 categorized cards (CPU cache/socket, GPU/Display, RAM upgrade headroom bar, Storage, Motherboard/BIOS, OS/Network/Audio), and a **Screenshot Mode** toggle that masks Serial Number, IPv4, and MAC address in the UI and clipboard copy.
+- **Single-Page Application Settings:** Replaced the popup modal with a full 5-tab settings page (*General & Appearance*, *Startup & Tray*, *Widget & Mini HUD*, *Monitoring & Alerts*, *Auto-Clean & Data*) adding default startup page, `°C`/`°F` temperature unit, close-to-tray vs. quit action, tray icon mode (`Temp °C` / `CPU %` / `Logo`), auto Power Saver below 20% battery, temperature and low-battery alert thresholds, JSON settings export, 24-hour telemetry history clearing, and reset-to-defaults.
+- **Mini HUD Widget Studio (4 Styles):** Added live preview and 4 floating HUD presets (*Compact Pill Bar*, *Classic Telemetry Card*, *Gamer Performance HUD* with live sparkline & 1-click Trim RAM, and *Power & Thermal Monitor*) with opacity slider (`70–100%`), metric visibility toggles, Always on Top, Click-Through lock, and auto-show on startup.
+
+### Changed & Improved
+- **Cleaner Desktop Navigation:** Simplified the sidebar to a flat 7-item layout with no nested accordions or duplicate sub-navigation bars.
+- **Completed EN / ID Localization:** Localized remaining Rust backend error messages, file/folder picker titles, Dashboard secondary cache invalidation on language switch, wake-lock refresh, and updated the built-in Help guide.
+
+### Security & Dependencies
+- **Windows Credential Manager (`cred_store.rs`):** Moved VirusTotal API key storage out of `localStorage` into native Windows Credential Manager with automatic migration.
+- **Absolute System Binaries (`sysbin.rs`) & Path Hardening:** Centralized absolute Windows system executable paths across all Rust modules and blocked UNC / control-char paths in the Explorer helper.
+- **Capability & Dependency Hardening:** Tightened `opener:allow-open-url` allowlist, removed insecure HTTPS client fallback, and upgraded Tauri (`2.13.1`), `sysinfo` (`0.40.5`), `reqwest` (`0.13.5` with Windows `native-tls`), `winreg` (`0.56.0`), and Vite (`6.4.6`) (`0` npm vulnerabilities).
+- **Hardened CI/CD:** Updated GitHub Actions workflows with least-privilege permissions, 40-char commit SHA pinning, `npm audit`, `cargo audit`, and `.github/dependabot.yml`.
+
 ## [3.0.1] - 2026-12-13
 
 ### Added
