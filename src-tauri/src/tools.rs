@@ -1,9 +1,11 @@
 use crate::i18n::{is_en, tr};
 use crate::models::{
-    ActionResponse, BatteryHealthReport, CrashingAppSummary, DiskHealthInfo, DisplayModeInfo,
-    GithubCommunityStats, GpuDriverInfo, HardwareSpec, PowerPlanInfo, PrivacyTweakItem,
-    RamHealthReport, RamSlotInfo, StabilityEventItem, StabilityHealthReport,
-    ThermalGpuHealthReport, UpdateCheckResult, WakeLockEntry, WakeLockReport,
+    ActionResponse, BatteryHealthReport, BatteryWearPoint, CrashingAppSummary,
+    DeviceDriverHealthReport, DeviceDriverIssue, DiskHealthInfo, DisplayModeInfo,
+    GithubCommunityStats, GpuDriverInfo, HardwareSpec, OemThermalOption, OemThermalState,
+    PowerPlanInfo, PrivacyTweakItem, RamHealthReport, RamSlotInfo, StabilityEventItem,
+    StabilityHealthReport, ThermalGpuHealthReport, UpdateCheckResult, WakeLockEntry,
+    WakeLockReport,
 };
 use std::collections::HashMap;
 use crate::monitor::{capture_snapshot, check_is_admin, run_hidden_powershell, MonitorState};
@@ -199,15 +201,21 @@ if ($null -eq $disks) { Write-Output "[]" } else { ConvertTo-Json -Compress -Inp
     }
     .map_err(|e| crate::i18n::err("Gagal membaca status kesehatan SSD/HDD", "Failed to read SSD/HDD health status", e))?;
 
+    let trim_state = is_ntfs_trim_enabled();
     Ok(raw_disks
         .into_iter()
         .map(|mut d| {
-            // Native Win32 NVMe SMART Log Page 0x02 fallback when Windows stornvme WMI omits PowerOnHours/Temp/Wear
-            if (d.power_on_hours.is_none()
-                || d.temperature_c.is_none()
-                || d.wear_percent.is_none())
-                && d.bus_type.eq_ignore_ascii_case("NVMe")
-            {
+            let mut total_bytes_written: Option<u64> = None;
+            let mut total_bytes_read: Option<u64> = None;
+            let mut available_spare_percent: Option<u8> = None;
+            let mut unsafe_shutdowns: Option<u64> = None;
+            let mut media_errors: Option<u64> = None;
+            let is_nvme = d.bus_type.eq_ignore_ascii_case("NVMe");
+            let is_ssd = is_nvme || d.media_type.eq_ignore_ascii_case("SSD");
+
+            // Always query native Win32 NVMe Health Log Page 0x02 for NVMe drives to populate
+            // TBW, Total Read, Available Spare %, Unsafe Shutdowns, and Media Errors (0 PowerShell)
+            if is_nvme {
                 if let Some(idx) = d
                     .device_id
                     .as_deref()
@@ -223,6 +231,17 @@ if ($null -eq $disks) { Write-Output "[]" } else { ConvertTo-Json -Compress -Inp
                         if d.power_on_hours.is_none() {
                             d.power_on_hours = nvme.power_on_hours;
                         }
+                        total_bytes_written = nvme
+                            .data_units_written
+                            .filter(|v| *v > 0)
+                            .map(|v| v.saturating_mul(512_000));
+                        total_bytes_read = nvme
+                            .data_units_read
+                            .filter(|v| *v > 0)
+                            .map(|v| v.saturating_mul(512_000));
+                        available_spare_percent = nvme.available_spare_percent;
+                        unsafe_shutdowns = nvme.unsafe_shutdowns;
+                        media_errors = nvme.media_errors;
                     }
                 }
             }
@@ -237,9 +256,224 @@ if ($null -eq $disks) { Write-Output "[]" } else { ConvertTo-Json -Compress -Inp
                 power_on_hours: d.power_on_hours,
                 read_errors: d.read_errors,
                 write_errors: d.write_errors,
+                total_bytes_written,
+                total_bytes_read,
+                available_spare_percent,
+                unsafe_shutdowns,
+                media_errors,
+                trim_enabled: if is_ssd { trim_state } else { None },
             }
         })
         .collect())
+}
+
+static TRIM_STATUS_CACHE: OnceLock<Option<bool>> = OnceLock::new();
+
+pub fn parse_fsutil_trim_enabled(output: &str) -> Option<bool> {
+    for line in output.lines() {
+        let low = line.to_ascii_lowercase();
+        if low.contains("ntfs disabledeletenotify") {
+            if let Some((_, rhs)) = low.split_once('=') {
+                let token = rhs.trim().split_whitespace().next().unwrap_or("");
+                return match token {
+                    "0" => Some(true),
+                    "1" => Some(false),
+                    _ => None,
+                };
+            }
+        }
+    }
+    None
+}
+
+fn is_ntfs_trim_enabled() -> Option<bool> {
+    *TRIM_STATUS_CACHE.get_or_init(|| {
+        #[cfg(windows)]
+        {
+            let mut cmd = Command::new(sysbin::system32_exe("fsutil.exe"));
+            cmd.args(["behavior", "query", "DisableDeleteNotify"]);
+            cmd.creation_flags(CREATE_NO_WINDOW);
+            cmd.output()
+                .ok()
+                .and_then(|o| parse_fsutil_trim_enabled(&String::from_utf8_lossy(&o.stdout)))
+        }
+        #[cfg(not(windows))]
+        {
+            None
+        }
+    })
+}
+
+static BATTERY_WEAR_CACHE: OnceLock<Mutex<Option<(String, Vec<BatteryWearPoint>)>>> =
+    OnceLock::new();
+
+fn battery_wear_history_path() -> Option<PathBuf> {
+    std::env::var("LOCALAPPDATA")
+        .ok()
+        .map(|base| PathBuf::from(base).join("MyDevice").join("battery_wear_history.json"))
+}
+
+fn record_and_load_battery_wear_history(
+    health_percent: Option<f32>,
+    full_charge_mwh: Option<u64>,
+) -> Vec<BatteryWearPoint> {
+    let today = Local::now().format("%Y-%m-%d").to_string();
+    let cell = BATTERY_WEAR_CACHE.get_or_init(|| Mutex::new(None));
+    let valid_sample = match (health_percent, full_charge_mwh) {
+        (Some(hp), Some(fc)) if hp > 0.0 && hp <= 110.0 && fc > 0 => Some((hp, fc)),
+        _ => None,
+    };
+
+    if let Ok(mut guard) = cell.lock() {
+        if let Some((ref cached_day, ref hist)) = *guard {
+            if cached_day == &today && (valid_sample.is_none() || !hist.is_empty()) {
+                return hist.clone();
+            }
+        }
+
+        let mut hist: Vec<BatteryWearPoint> = battery_wear_history_path()
+            .and_then(|p| fs::read_to_string(p).ok())
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+
+        if let Some((hp, fc)) = valid_sample {
+            let rounded_hp = (hp * 10.0).round() / 10.0;
+            if let Some(last) = hist.iter_mut().find(|pt| pt.date == today) {
+                last.health_percent = rounded_hp;
+                last.full_charge_mwh = fc;
+            } else {
+                hist.push(BatteryWearPoint {
+                    date: today.clone(),
+                    health_percent: rounded_hp,
+                    full_charge_mwh: fc,
+                });
+                hist.sort_by(|a, b| a.date.cmp(&b.date));
+                if hist.len() > 90 {
+                    let excess = hist.len() - 90;
+                    hist.drain(0..excess);
+                }
+            }
+            if let Some(path) = battery_wear_history_path() {
+                if let Some(parent) = path.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                if let Ok(json) = serde_json::to_string(&hist) {
+                    let _ = fs::write(path, json);
+                }
+            }
+        }
+        *guard = Some((today, hist.clone()));
+        return hist;
+    }
+    Vec::new()
+}
+
+pub fn describe_device_error_code(code: u32) -> &'static str {
+    match code {
+        1 => tr("Perangkat tidak dikonfigurasi dengan benar", "Device is not configured correctly"),
+        10 => tr("Perangkat gagal dimulai (Code 10)", "Device cannot start (Code 10)"),
+        12 => tr("Sumber daya sistem tidak cukup", "Not enough free system resources"),
+        18 => tr("Install ulang driver diperlukan", "Reinstall drivers for this device"),
+        22 => tr("Perangkat dinonaktifkan", "Device is disabled"),
+        28 => tr("Driver belum terinstal", "Drivers are not installed"),
+        31 => tr("Windows tidak dapat memuat driver", "Windows cannot load drivers"),
+        43 => tr("Perangkat melaporkan masalah / driver rusak", "Device reported problems / driver error"),
+        45 => tr("Perangkat tidak terhubung", "Device is currently not connected"),
+        52 => tr("Tanda tangan digital driver tidak valid", "Unsigned or invalid driver signature"),
+        _ => tr("Error driver / perangkat terdeteksi", "Driver or device error detected"),
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawDriverIssue {
+    name: Option<String>,
+    device_class: Option<String>,
+    manufacturer: Option<String>,
+    error_code: Option<u32>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawDriverHealthPayload {
+    total_devices: Option<usize>,
+    issues: Option<Vec<RawDriverIssue>>,
+}
+
+static DRIVER_HEALTH_CACHE: OnceLock<
+    Mutex<Option<(std::time::Instant, bool, DeviceDriverHealthReport)>>,
+> = OnceLock::new();
+
+pub fn get_device_driver_health(refresh: bool) -> Result<DeviceDriverHealthReport, String> {
+    let lang_en = is_en();
+    let cache = DRIVER_HEALTH_CACHE.get_or_init(|| Mutex::new(None));
+    if !refresh {
+        if let Ok(guard) = cache.lock() {
+            if let Some((ts, cached_en, ref report)) = *guard {
+                if ts.elapsed().as_secs() < 60 && cached_en == lang_en {
+                    return Ok(report.clone());
+                }
+            }
+        }
+    }
+
+    let script = r#"
+$all = @(Get-CimInstance Win32_PnPEntity -ErrorAction SilentlyContinue)
+$bad = @($all | Where-Object { $_.ConfigManagerErrorCode -and $_.ConfigManagerErrorCode -gt 0 } | Select-Object -First 25 | ForEach-Object {
+    [PSCustomObject]@{
+        name = [string]$_.Name
+        deviceClass = [string]$_.PNPClass
+        manufacturer = [string]$_.Manufacturer
+        errorCode = [uint32]$_.ConfigManagerErrorCode
+    }
+})
+[PSCustomObject]@{
+    totalDevices = $all.Count
+    issues = $bad
+} | ConvertTo-Json -Depth 4 -Compress
+"#;
+    let out = run_hidden_powershell(script)?;
+    let trimmed = out.trim();
+    if trimmed.is_empty() || trimmed == "null" {
+        return Ok(DeviceDriverHealthReport {
+            total_devices: 0,
+            error_count: 0,
+            issues: vec![],
+        });
+    }
+    let parsed: RawDriverHealthPayload = serde_json::from_str(trimmed).map_err(|e| {
+        crate::i18n::err(
+            "Gagal membaca status driver perangkat",
+            "Failed to read device driver status",
+            e,
+        )
+    })?;
+
+    let issues: Vec<DeviceDriverIssue> = parsed
+        .issues
+        .unwrap_or_default()
+        .into_iter()
+        .map(|it| {
+            let code = it.error_code.unwrap_or(0);
+            DeviceDriverIssue {
+                name: it.name.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "Unknown Device".into()),
+                device_class: it.device_class.unwrap_or_else(|| "Other".into()),
+                manufacturer: it.manufacturer.unwrap_or_else(|| "-".into()),
+                error_code: code,
+                error_summary: describe_device_error_code(code).into(),
+            }
+        })
+        .collect();
+
+    let report = DeviceDriverHealthReport {
+        total_devices: parsed.total_devices.unwrap_or(0),
+        error_count: issues.len(),
+        issues,
+    };
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some((std::time::Instant::now(), lang_en, report.clone()));
+    }
+    Ok(report)
 }
 
 pub fn map_smbios_memory_type(smbios: Option<u32>, legacy: Option<u32>) -> String {
@@ -540,11 +774,44 @@ pub fn parse_powercfg_list(text: &str) -> Vec<PowerPlanInfo> {
                     guid,
                     name,
                     is_active,
+                    kind: "plan".into(),
                 });
             }
         }
     }
     plans
+}
+
+const OVERLAY_EFFICIENCY: &str = "961cc777-2547-4f9d-8174-7d86181b8a7a";
+const OVERLAY_BALANCED: &str = "00000000-0000-0000-0000-000000000000";
+const OVERLAY_PERFORMANCE: &str = "ded574b5-45a0-4f42-8737-46345c09c238";
+
+fn is_overlay_guid(guid: &str) -> bool {
+    matches!(
+        guid,
+        OVERLAY_EFFICIENCY | OVERLAY_BALANCED | OVERLAY_PERFORMANCE
+    )
+}
+
+fn map_classic_guid_to_overlay(guid: &str) -> Option<&'static str> {
+    match guid {
+        "a1841308-3541-4fab-bc81-f71556f20b4a" => Some(OVERLAY_EFFICIENCY),
+        "381b4222-f694-41f0-9685-ff5bb260df2e" => Some(OVERLAY_BALANCED),
+        "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c" | "e9a42b02-d5df-448d-aa00-03f14749eb61" => {
+            Some(OVERLAY_PERFORMANCE)
+        }
+        _ => None,
+    }
+}
+
+fn invalidate_battery_probe_cache() {
+    if let Some(cache) = STATIC_BATTERY_CACHE.get() {
+        if let Ok(mut g) = cache.lock() {
+            if let Some(ref mut info) = *g {
+                info.probed = false;
+            }
+        }
+    }
 }
 
 pub fn get_power_plans() -> Result<Vec<PowerPlanInfo>, String> {
@@ -556,7 +823,40 @@ pub fn get_power_plans() -> Result<Vec<PowerPlanInfo>, String> {
         .output()
         .map_err(|e| crate::i18n::err("Gagal membaca daftar Power Plan", "Failed to read Power Plan list", e))?;
     let text = String::from_utf8_lossy(&out.stdout);
-    Ok(parse_powercfg_list(&text))
+    let plans = parse_powercfg_list(&text);
+    if plans.len() <= 1 {
+        if let Some(active_overlay) = crate::win_telemetry::get_power_overlay_scheme() {
+            let active_lower = active_overlay.to_ascii_lowercase();
+            let active_key = if active_lower == OVERLAY_EFFICIENCY
+                || active_lower == OVERLAY_PERFORMANCE
+            {
+                active_lower.as_str()
+            } else {
+                OVERLAY_BALANCED
+            };
+            return Ok(vec![
+                PowerPlanInfo {
+                    guid: OVERLAY_EFFICIENCY.into(),
+                    name: tr("Hemat Daya", "Best Power Efficiency").into(),
+                    is_active: active_key == OVERLAY_EFFICIENCY,
+                    kind: "overlay".into(),
+                },
+                PowerPlanInfo {
+                    guid: OVERLAY_BALANCED.into(),
+                    name: tr("Seimbang", "Balanced").into(),
+                    is_active: active_key == OVERLAY_BALANCED,
+                    kind: "overlay".into(),
+                },
+                PowerPlanInfo {
+                    guid: OVERLAY_PERFORMANCE.into(),
+                    name: tr("Performa Maks", "Best Performance").into(),
+                    is_active: active_key == OVERLAY_PERFORMANCE,
+                    kind: "overlay".into(),
+                },
+            ]);
+        }
+    }
+    Ok(plans)
 }
 
 /// Strictly validates standard 36-char Windows Power Plan UUID/GUID (8-4-4-4-12 hex digits).
@@ -579,12 +879,27 @@ fn is_valid_windows_guid(s: &str) -> bool {
 }
 
 pub fn set_power_plan(guid: &str) -> Result<String, String> {
-    let clean = guid.trim();
-    if !is_valid_windows_guid(clean) {
+    let clean = guid.trim().to_ascii_lowercase();
+    if !is_valid_windows_guid(&clean) {
         return Err(tr("GUID Power Plan tidak valid.", "Invalid Power Plan GUID.").into());
     }
+    if is_overlay_guid(&clean) {
+        crate::win_telemetry::set_power_overlay_scheme(&clean).map_err(|e| {
+            if is_en() {
+                format!("Failed to switch Windows Power Mode: {e}")
+            } else {
+                format!("Gagal mengganti Mode Daya Windows: {e}")
+            }
+        })?;
+        invalidate_battery_probe_cache();
+        return Ok(tr(
+            "Mode Daya Windows berhasil diubah!",
+            "Windows Power Mode switched successfully!",
+        )
+        .into());
+    }
     let mut cmd = Command::new(sysbin::system32_exe("powercfg.exe"));
-    cmd.args(["/setactive", clean]);
+    cmd.args(["/setactive", &clean]);
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
     let out = cmd.output().map_err(|e| {
@@ -595,10 +910,151 @@ pub fn set_power_plan(guid: &str) -> Result<String, String> {
         }
     })?;
     if out.status.success() {
+        invalidate_battery_probe_cache();
         Ok(tr("Power Plan berhasil diganti!", "Power Plan switched!").into())
+    } else if let Some(overlay_guid) = map_classic_guid_to_overlay(&clean) {
+        crate::win_telemetry::set_power_overlay_scheme(overlay_guid).map_err(|e| {
+            if is_en() {
+                format!("Failed to switch Windows Power Mode: {e}")
+            } else {
+                format!("Gagal mengganti Mode Daya Windows: {e}")
+            }
+        })?;
+        invalidate_battery_probe_cache();
+        Ok(tr(
+            "Mode Daya Windows berhasil diubah!",
+            "Windows Power Mode switched successfully!",
+        )
+        .into())
     } else {
         Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
     }
+}
+
+static HAS_LENOVO_GAMEZONE: OnceLock<bool> = OnceLock::new();
+
+fn detect_lenovo_gamezone() -> bool {
+    *HAS_LENOVO_GAMEZONE.get_or_init(|| {
+        #[cfg(windows)]
+        {
+            let script = r#"if (Get-CimClass -Namespace root/WMI -ClassName LENOVO_GAMEZONE_DATA -ErrorAction SilentlyContinue) { '1' } else { '0' }"#;
+            run_hidden_powershell(script)
+                .map(|s| s.trim() == "1")
+                .unwrap_or(false)
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    })
+}
+
+pub fn get_oem_thermal_mode() -> Option<OemThermalState> {
+    if !detect_lenovo_gamezone() {
+        return None;
+    }
+    let modes = vec![
+        OemThermalOption {
+            id: 1,
+            label: "Quiet".into(),
+            subtitle: tr("Hening & Adem", "Quiet & Cool").into(),
+            accent: "blue".into(),
+        },
+        OemThermalOption {
+            id: 2,
+            label: "Balance".into(),
+            subtitle: tr("Seimbang", "Balanced").into(),
+            accent: "slate".into(),
+        },
+        OemThermalOption {
+            id: 3,
+            label: "Performance".into(),
+            subtitle: tr("Performa Turbo", "Turbo Performance").into(),
+            accent: "red".into(),
+        },
+    ];
+    let is_admin = crate::win_telemetry::is_process_elevated_native();
+    if !is_admin {
+        return Some(OemThermalState {
+            vendor: "Lenovo".into(),
+            model_hint: "Lenovo LOQ / Legion".into(),
+            active_mode_id: 2,
+            requires_admin: true,
+            modes,
+        });
+    }
+    let script = r#"
+$gz = Get-CimInstance -Namespace root/WMI -ClassName LENOVO_GAMEZONE_DATA -ErrorAction SilentlyContinue | Select-Object -First 1
+if ($gz) {
+  $res = Invoke-CimMethod -InputObject $gz -MethodName GetSmartFanMode -ErrorAction SilentlyContinue
+  if ($null -ne $res -and $null -ne $res.Data) { [int]$res.Data } else { 2 }
+} else { 2 }
+"#;
+    let active_mode_id = run_hidden_powershell(script)
+        .ok()
+        .and_then(|s| s.trim().parse::<u32>().ok())
+        .filter(|v| matches!(*v, 1 | 2 | 3))
+        .unwrap_or(2);
+    Some(OemThermalState {
+        vendor: "Lenovo".into(),
+        model_hint: "Lenovo LOQ / Legion".into(),
+        active_mode_id,
+        requires_admin: false,
+        modes,
+    })
+}
+
+pub fn set_oem_thermal_mode(mode_id: u32) -> Result<String, String> {
+    if !matches!(mode_id, 1 | 2 | 3) {
+        return Err(tr("Mode termal OEM tidak valid.", "Invalid OEM thermal mode.").into());
+    }
+    if !detect_lenovo_gamezone() {
+        return Err(tr(
+            "Perangkat ini tidak mendukung kontrol termal OEM Lenovo.",
+            "This device does not support Lenovo OEM thermal control.",
+        )
+        .into());
+    }
+    if !crate::win_telemetry::is_process_elevated_native() {
+        return Err(tr(
+            "Jalankan MyDevice sebagai Admin untuk mengganti mode termal Lenovo.",
+            "Run MyDevice as Admin to switch Lenovo thermal mode.",
+        )
+        .into());
+    }
+    let script = format!(
+        r#"
+$gz = Get-CimInstance -Namespace root/WMI -ClassName LENOVO_GAMEZONE_DATA -ErrorAction Stop | Select-Object -First 1
+if (-not $gz) {{ throw 'LENOVO_GAMEZONE_DATA unavailable' }}
+$null = Invoke-CimMethod -InputObject $gz -MethodName SetSmartFanMode -Arguments @{{ Data = {mode_id} }} -ErrorAction Stop
+'OK'
+"#
+    );
+    let out = run_hidden_powershell(&script).map_err(|e| {
+        if is_en() {
+            format!("Failed to switch Lenovo thermal mode: {e}")
+        } else {
+            format!("Gagal mengganti mode termal Lenovo: {e}")
+        }
+    })?;
+    if !out.contains("OK") {
+        return Err(tr(
+            "Mode termal Lenovo gagal diterapkan.",
+            "Failed to apply Lenovo thermal mode.",
+        )
+        .into());
+    }
+    invalidate_battery_probe_cache();
+    let label = match mode_id {
+        1 => "Quiet",
+        2 => "Balance",
+        _ => "Performance",
+    };
+    Ok(if is_en() {
+        format!("Lenovo thermal mode switched to {label}!")
+    } else {
+        format!("Mode termal Lenovo diganti ke {label}!")
+    })
 }
 
 pub fn get_autostart_enabled() -> bool {
@@ -930,6 +1386,11 @@ th{{color:#94a3b8;font-size:11px;text-transform:uppercase}}
 
 #[derive(Debug, Clone, Default)]
 struct StaticBatteryInfo {
+    probed: bool,
+    has_battery: bool,
+    name: String,
+    power_plan: String,
+    voltage_mv: Option<u32>,
     design_capacity_mwh: Option<u64>,
     full_charge_capacity_mwh: Option<u64>,
     cycle_count: Option<u32>,
@@ -944,21 +1405,128 @@ pub fn get_battery_health(refresh: bool) -> Result<BatteryHealthReport, String> 
     } else {
         cache.lock().ok().and_then(|g| g.clone())
     };
-    let has_full_cache = cached_static
+
+    // Ultra-fast native Win32 path (< 0.2ms, zero PowerShell) after initial probe
+    if !refresh {
+        if let Some(ref prev) = cached_static {
+            if prev.probed {
+                if !prev.has_battery {
+                    return Ok(BatteryHealthReport {
+                        has_battery: false,
+                        name: if prev.name.is_empty() {
+                            "Desktop / No Battery".into()
+                        } else {
+                            prev.name.clone()
+                        },
+                        status: "AC Power".into(),
+                        charge_percent: 100,
+                        design_capacity_mwh: None,
+                        full_charge_capacity_mwh: None,
+                        health_percent: None,
+                        cycle_count: None,
+                        power_plan: prev.power_plan.clone(),
+                        discharge_rate_mw: None,
+                        charge_rate_mw: None,
+                        voltage_mv: None,
+                        remaining_capacity_mwh: None,
+                        power_watts: None,
+                        drain_level: "ac".into(),
+                        wear_history: Vec::new(),
+                    });
+                }
+                if let Some(live) = crate::win_telemetry::get_battery_live_state_native() {
+                    if live.battery_present {
+                        let discharge_mw = if live.rate_mw < 0 && live.rate_mw > -300_000 {
+                            Some((-live.rate_mw) as u32)
+                        } else {
+                            None
+                        };
+                        let charge_mw = if live.rate_mw > 0 && live.rate_mw < 300_000 {
+                            Some(live.rate_mw as u32)
+                        } else {
+                            None
+                        };
+                        let (power_watts, drain_level, status) =
+                            if live.discharging || discharge_mw.is_some() {
+                                if let Some(dmw) = discharge_mw {
+                                    let w = ((dmw as f64 / 1000.0) * 100.0).round() / 100.0;
+                                    let lvl = if w < 10.0 {
+                                        "eco"
+                                    } else if w <= 22.0 {
+                                        "normal"
+                                    } else {
+                                        "heavy"
+                                    };
+                                    (Some(w as f32), lvl.to_string(), "Discharging".to_string())
+                                } else {
+                                    (None, "normal".to_string(), "Discharging".to_string())
+                                }
+                            } else if live.charging || charge_mw.is_some() {
+                                if let Some(cmw) = charge_mw {
+                                    let w = ((cmw as f64 / 1000.0) * 100.0).round() / 100.0;
+                                    (Some(w as f32), "charging".to_string(), "Charging".to_string())
+                                } else {
+                                    (None, "charging".to_string(), "Charging".to_string())
+                                }
+                            } else if live.ac_on_line {
+                                (Some(0.0), "ac".to_string(), "AC Power".to_string())
+                            } else {
+                                (None, "normal".to_string(), "Active".to_string())
+                            };
+                        let full_cap = prev.full_charge_capacity_mwh.or_else(|| {
+                            if live.max_capacity_mwh > 0 {
+                                Some(live.max_capacity_mwh)
+                            } else {
+                                None
+                            }
+                        });
+                        let health_percent = match (prev.design_capacity_mwh, full_cap) {
+                            (Some(d), Some(f)) if d > 0 => {
+                                Some((((f as f64 / d as f64) * 1000.0).round() / 10.0) as f32)
+                            }
+                            _ => None,
+                        };
+                        let wear_history =
+                            record_and_load_battery_wear_history(health_percent, full_cap);
+                        return Ok(BatteryHealthReport {
+                            has_battery: true,
+                            name: prev.name.clone(),
+                            status,
+                            charge_percent: live.charge_percent,
+                            design_capacity_mwh: prev.design_capacity_mwh,
+                            full_charge_capacity_mwh: full_cap,
+                            health_percent,
+                            cycle_count: prev.cycle_count,
+                            power_plan: prev.power_plan.clone(),
+                            discharge_rate_mw: discharge_mw,
+                            charge_rate_mw: charge_mw,
+                            voltage_mv: prev.voltage_mv,
+                            remaining_capacity_mwh: if live.remaining_capacity_mwh > 0 {
+                                Some(live.remaining_capacity_mwh)
+                            } else {
+                                None
+                            },
+                            power_watts,
+                            drain_level,
+                            wear_history,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    let skip_xml_fallback = cached_static
         .as_ref()
-        .map(|c| {
-            c.design_capacity_mwh.is_some()
-                && c.full_charge_capacity_mwh.is_some()
-                && c.cycle_count.is_some()
-        })
+        .map(|c| c.design_capacity_mwh.is_some() && c.full_charge_capacity_mwh.is_some())
         .unwrap_or(false);
 
-    let skip_xml_flag = if has_full_cache { "$true" } else { "$false" };
+    let skip_xml_flag = if skip_xml_fallback { "$true" } else { "$false" };
     let script = format!(
         r#"
 $skipXmlFallback = {skip_xml_flag}
 $b = Get-CimInstance -ClassName Win32_Battery -ErrorAction SilentlyContinue | Select-Object -First 1
-$planRaw = powercfg /getactivescheme 2>$null | Out-String
+$planRaw = & "$env:SystemRoot\System32\powercfg.exe" /getactivescheme 2>$null | Out-String
 $plan = if ($planRaw -match '\((.+)\)') {{ $Matches[1] }} else {{ "Default" }}
 
 if ($null -eq $b) {{
@@ -992,7 +1560,7 @@ if (-not $skipXmlFallback) {{
     $cycleData = Get-CimInstance -Namespace root\wmi -ClassName BatteryCycleCount -ErrorAction SilentlyContinue | Select-Object -First 1
     $design = if ($staticData -and $staticData.DesignedCapacity -gt 0) {{ [uint64]$staticData.DesignedCapacity }} else {{ $null }}
     $full = if ($fullData -and $fullData.FullChargedCapacity -gt 0) {{ [uint64]$fullData.FullChargedCapacity }} else {{ $null }}
-    $cycles = if ($cycleData -and $cycleData.CycleCount -gt 0) {{ [uint32]$cycleData.CycleCount }} else {{ $null }}
+    $cycles = if ($cycleData -and $null -ne $cycleData.CycleCount -and [int]$cycleData.CycleCount -ge 0) {{ [uint32]$cycleData.CycleCount }} else {{ $null }}
 }}
 
 $statusData = Get-CimInstance -Namespace root\wmi -ClassName BatteryStatus -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -1001,14 +1569,14 @@ $statusData = Get-CimInstance -Namespace root\wmi -ClassName BatteryStatus -Erro
 if (-not $skipXmlFallback -and ($null -eq $design -or $null -eq $full -or $null -eq $cycles)) {{
     $xmlPath = Join-Path $env:TEMP ("mydevice-bat-" + $PID + "-" + [guid]::NewGuid().ToString("N") + ".xml")
     try {{
-        powercfg /batteryreport /xml /output $xmlPath 2>$null | Out-Null
+        & "$env:SystemRoot\System32\powercfg.exe" /batteryreport /xml /output $xmlPath 2>$null | Out-Null
         if (Test-Path $xmlPath) {{
             [xml]$rep = Get-Content -Path $xmlPath -Raw -ErrorAction SilentlyContinue
             $batNode = @($rep.BatteryReport.Batteries.Battery) | Where-Object {{ $_.DesignCapacity -or $_.FullChargeCapacity }} | Select-Object -First 1
             if ($batNode) {{
-                if ($null -eq $design -and [uint64]$batNode.DesignCapacity -gt 0) {{ $design = [uint64]$batNode.DesignCapacity }}
-                if ($null -eq $full -and [uint64]$batNode.FullChargeCapacity -gt 0) {{ $full = [uint64]$batNode.FullChargeCapacity }}
-                if ($null -eq $cycles -and [uint32]$batNode.CycleCount -gt 0) {{ $cycles = [uint32]$batNode.CycleCount }}
+                if ($null -eq $design -and $batNode.DesignCapacity -match '^\d+$' -and [uint64]$batNode.DesignCapacity -gt 0) {{ $design = [uint64]$batNode.DesignCapacity }}
+                if ($null -eq $full -and $batNode.FullChargeCapacity -match '^\d+$' -and [uint64]$batNode.FullChargeCapacity -gt 0) {{ $full = [uint64]$batNode.FullChargeCapacity }}
+                if ($null -eq $cycles -and $batNode.CycleCount -match '^\d+$' -and [int]$batNode.CycleCount -ge 0) {{ $cycles = [uint32]$batNode.CycleCount }}
             }}
         }}
     }} catch {{ }} finally {{
@@ -1027,8 +1595,15 @@ $stMap = @{{ 1="Discharging"; 2="AC Power"; 3="Fully Charged"; 4="Low"; 5="Criti
 $stText = $stMap[[int]$b.BatteryStatus]
 if (-not $stText) {{ $stText = "Active" }}
 
+$stCode = [int]$b.BatteryStatus
 $watts = $null
-$drainLevel = "ac"
+$drainLevel = if ($stCode -in @(2, 3)) {{
+    "ac"
+}} elseif ($stCode -in @(6, 7, 8, 9)) {{
+    "charging"
+}} else {{
+    "normal"
+}}
 if ($statusData -and $statusData.Discharging -and $dischargeMw) {{
     $watts = [math]::Round($dischargeMw / 1000.0, 2)
     if ($watts -lt 10) {{ $drainLevel = "eco" }}
@@ -1045,8 +1620,8 @@ if ($statusData -and $statusData.Discharging -and $dischargeMw) {{
 }} elseif ($chargeMw) {{
     $watts = [math]::Round($chargeMw / 1000.0, 2)
     $drainLevel = "charging"
-}} elseif ($null -ne $statusData) {{
-    # AC Bypass / Conservation / Standby: WMI BatteryStatus succeeded with 0 mW charge & discharge
+}} elseif ($null -ne $statusData -and ($statusData.PowerOnline -or $stCode -in @(2, 3))) {{
+    # AC Bypass / Conservation / Standby: WMI BatteryStatus confirmed AC online with 0 mW charge & discharge
     $watts = 0.0
     $drainLevel = "ac"
 }}
@@ -1089,18 +1664,19 @@ $obj | ConvertTo-Json -Compress
                 report.cycle_count = prev.cycle_count;
             }
         }
-        // Save freshly read non-null static fields to cache
-        if report.design_capacity_mwh.is_some()
-            || report.full_charge_capacity_mwh.is_some()
-            || report.cycle_count.is_some()
-        {
-            if let Ok(mut g) = cache.lock() {
-                *g = Some(StaticBatteryInfo {
-                    design_capacity_mwh: report.design_capacity_mwh,
-                    full_charge_capacity_mwh: report.full_charge_capacity_mwh,
-                    cycle_count: report.cycle_count,
-                });
-            }
+        // Cache static probe result (including probed = true) so subsequent polls take
+        // the native powrprof.dll fast path (< 0.2ms, zero PowerShell).
+        if let Ok(mut g) = cache.lock() {
+            *g = Some(StaticBatteryInfo {
+                probed: true,
+                has_battery: true,
+                name: report.name.clone(),
+                power_plan: report.power_plan.clone(),
+                voltage_mv: report.voltage_mv,
+                design_capacity_mwh: report.design_capacity_mwh,
+                full_charge_capacity_mwh: report.full_charge_capacity_mwh,
+                cycle_count: report.cycle_count,
+            });
         }
         if report.health_percent.is_none() {
             if let (Some(design), Some(full)) =
@@ -1112,6 +1688,21 @@ $obj | ConvertTo-Json -Compress
                 }
             }
         }
+        report.wear_history = record_and_load_battery_wear_history(
+            report.health_percent,
+            report.full_charge_capacity_mwh,
+        );
+    } else if let Ok(mut g) = cache.lock() {
+        *g = Some(StaticBatteryInfo {
+            probed: true,
+            has_battery: false,
+            name: report.name.clone(),
+            power_plan: report.power_plan.clone(),
+            voltage_mv: None,
+            design_capacity_mwh: None,
+            full_charge_capacity_mwh: None,
+            cycle_count: None,
+        });
     }
 
     Ok(report)
@@ -1189,6 +1780,7 @@ $adapters = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinu
 
     let mut gpus = Vec::new();
     let mut displays = Vec::new();
+    let reg_vram = crate::win_telemetry::get_all_gpu_registry_vram_mb();
 
     for a in raw.adapters {
         let name = a.name.unwrap_or_default().trim().to_string();
@@ -1199,6 +1791,19 @@ $adapters = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinu
         let is_virtual = lower_name.contains("virtual") || lower_name.contains("remote display");
         if !is_virtual {
             let age_days = a.driver_age_days.filter(|&d| d >= 0);
+            let reg_match = reg_vram.get(&lower_name).copied().or_else(|| {
+                let matches: Vec<u64> = reg_vram
+                    .iter()
+                    .filter(|(k, _)| k.contains(&lower_name) || lower_name.contains(k.as_str()))
+                    .map(|(_, &v)| v)
+                    .collect();
+                if matches.len() == 1 {
+                    Some(matches[0])
+                } else {
+                    None
+                }
+            });
+            let vram_mb = reg_match.filter(|&v| v > 0).or(a.vram_mb);
             gpus.push(GpuDriverInfo {
                 name: name.clone(),
                 driver_version: a
@@ -1209,7 +1814,7 @@ $adapters = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinu
                 driver_date: a.driver_date,
                 driver_age_days: age_days,
                 is_outdated: is_driver_outdated(age_days),
-                vram_mb: a.vram_mb,
+                vram_mb,
             });
         }
         let width = a.width.unwrap_or(0);
@@ -1657,6 +2262,17 @@ pub fn open_path_in_explorer(path_str: &str) -> Result<String, String> {
 pub fn run_quick_action(action: &str) -> Result<ActionResponse, String> {
     match action {
         "flush_dns" => {
+            if crate::win_telemetry::flush_dns_resolver_cache_native() {
+                return Ok(ActionResponse {
+                    ok: true,
+                    message: tr(
+                        "DNS Resolver Cache berhasil dibersihkan.",
+                        "DNS Resolver Cache flushed successfully.",
+                    )
+                    .into(),
+                    output: Some("dnsapi.dll::DnsFlushResolverCache OK".into()),
+                });
+            }
             let mut cmd = Command::new(sysbin::system32_exe("ipconfig.exe"));
             cmd.arg("/flushdns");
             #[cfg(windows)]
@@ -1665,27 +2281,52 @@ pub fn run_quick_action(action: &str) -> Result<ActionResponse, String> {
             let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
             let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
             let ok = out.status.success();
+            let detail = if !stdout.is_empty() { stdout.clone() } else { stderr.clone() };
+            let message = if ok {
+                tr(
+                    "DNS Resolver Cache berhasil dibersihkan.",
+                    "DNS Resolver Cache flushed successfully.",
+                )
+                .into()
+            } else if detail.to_ascii_lowercase().contains("elevation") {
+                tr(
+                    "Gagal membersihkan DNS: memerlukan hak Administrator.",
+                    "Failed to flush DNS: Administrator privileges required.",
+                )
+                .into()
+            } else if !detail.is_empty() {
+                format!(
+                    "{} ({})",
+                    tr(
+                        "Gagal membersihkan DNS Resolver Cache",
+                        "Failed to flush DNS Resolver Cache",
+                    ),
+                    detail
+                )
+            } else {
+                tr(
+                    "Gagal membersihkan DNS Resolver Cache.",
+                    "Failed to flush DNS Resolver Cache.",
+                )
+                .into()
+            };
             Ok(ActionResponse {
                 ok,
-                message: if ok {
-                    tr(
-                        "DNS Resolver Cache berhasil dibersihkan.",
-                        "DNS Resolver Cache flushed successfully.",
-                    )
-                    .into()
-                } else {
-                    tr(
-                        "Gagal membersihkan DNS Resolver Cache.",
-                        "Failed to flush DNS Resolver Cache.",
-                    )
-                    .into()
-                },
-                output: Some(if !stdout.is_empty() { stdout } else { stderr }),
+                message,
+                output: Some(detail),
             })
         }
         "battery_report" => {
-            let temp = std::env::var("TEMP").unwrap_or_else(|_| "C:\\Windows\\Temp".into());
-            let report_path = format!("{}\\mydevice-battery-report.html", temp);
+            let base = std::env::var("LOCALAPPDATA")
+                .map(PathBuf::from)
+                .unwrap_or_else(|_| std::env::temp_dir());
+            let reports_dir = base.join("MyDevice").join("reports");
+            let _ = fs::create_dir_all(&reports_dir);
+            let stamp = Local::now().format("%Y%m%d-%H%M%S");
+            let report_path = reports_dir
+                .join(format!("battery-report-{}-{}.html", stamp, std::process::id()))
+                .to_string_lossy()
+                .to_string();
             let mut cmd = Command::new(sysbin::system32_exe("powercfg.exe"));
             cmd.args(["/batteryreport", "/output", &report_path]);
             #[cfg(windows)]
@@ -1819,6 +2460,24 @@ pub fn run_quick_action(action: &str) -> Result<ActionResponse, String> {
                 output: None,
             })
         }
+        "restart_explorer" => {
+            let mut kill_cmd = Command::new(sysbin::system32_exe("taskkill.exe"));
+            kill_cmd.args(["/F", "/IM", "explorer.exe"]);
+            #[cfg(windows)]
+            kill_cmd.creation_flags(CREATE_NO_WINDOW);
+            let _ = kill_cmd.output();
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            let _ = Command::new(sysbin::windows_exe("explorer.exe")).spawn();
+            Ok(ActionResponse {
+                ok: true,
+                message: tr(
+                    "Windows Explorer berhasil dimulai ulang.",
+                    "Windows Explorer restarted successfully.",
+                )
+                .into(),
+                output: None,
+            })
+        }
         "open_memory_diagnostic" => {
             let mdsched = sysbin::system32_exe("mdsched.exe");
             shell_execute_open(&mdsched.to_string_lossy()).map_err(|e| {
@@ -1874,40 +2533,67 @@ pub fn run_quick_action(action: &str) -> Result<ActionResponse, String> {
     }
 }
 
+pub const ALL_PRIVACY_TWEAK_IDS: [&str; 14] = [
+    // telemetry (6)
+    "advertising_id",
+    "tailored_experiences",
+    "activity_history",
+    "app_launch_tracking",
+    "feedback_popups",
+    "typing_personalization",
+    // ads (5)
+    "start_bing_search",
+    "windows_tips",
+    "lockscreen_ads",
+    "silent_bloatware",
+    "explorer_onedrive_ads",
+    // security (3)
+    "show_file_extensions",
+    "clipboard_cloud_sync",
+    "windows_recall_guard",
+];
+
+fn privacy_status_label(hardened: bool) -> String {
+    if hardened {
+        tr("Terlindungi", "Protected").into()
+    } else {
+        tr("Default Windows", "Windows Default").into()
+    }
+}
+
 pub fn get_privacy_tweaks() -> Vec<PrivacyTweakItem> {
     let mut items = Vec::new();
     #[cfg(windows)]
     {
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
 
-        // 1. Advertising ID
+        // --- Telemetry & Tracking (6) ---
         let adv_enabled: u32 = hkcu
             .open_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\AdvertisingInfo")
             .and_then(|k| k.get_value("Enabled"))
             .unwrap_or(1);
+        let adv_h = adv_enabled == 0;
         items.push(PrivacyTweakItem {
             id: "advertising_id".into(),
+            category: "telemetry".into(),
             title: tr("Matikan Windows Advertising ID", "Disable Windows Advertising ID").into(),
             description: tr(
                 "Mencegah aplikasi melacak ID iklan lintas aplikasi di profil akun Windows Anda.",
                 "Prevents apps from tracking your advertising ID across apps in your Windows profile.",
             )
             .into(),
-            is_hardened: adv_enabled == 0,
-            status_label: if adv_enabled == 0 {
-                tr("Terlindungi", "Protected").into()
-            } else {
-                tr("Default Windows", "Windows Default").into()
-            },
+            is_hardened: adv_h,
+            status_label: privacy_status_label(adv_h),
         });
 
-        // 2. Tailored Experiences
         let tailored: u32 = hkcu
             .open_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Privacy")
             .and_then(|k| k.get_value("TailoredExperiencesWithDiagnosticDataEnabled"))
             .unwrap_or(1);
+        let tail_h = tailored == 0;
         items.push(PrivacyTweakItem {
             id: "tailored_experiences".into(),
+            category: "telemetry".into(),
             title: tr(
                 "Matikan Tailored Experiences (Rekomendasi Diagnostik)",
                 "Disable Tailored Experiences (Diagnostic Recommendations)",
@@ -1918,21 +2604,109 @@ pub fn get_privacy_tweaks() -> Vec<PrivacyTweakItem> {
                 "Stops Microsoft from using diagnostic data to show personalized ads & suggestions.",
             )
             .into(),
-            is_hardened: tailored == 0,
-            status_label: if tailored == 0 {
-                tr("Terlindungi", "Protected").into()
-            } else {
-                tr("Default Windows", "Windows Default").into()
-            },
+            is_hardened: tail_h,
+            status_label: privacy_status_label(tail_h),
         });
 
-        // 3. Start Menu Bing Web Search Suggestions
+        let cdp_key = hkcu.open_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\CDP").ok();
+        let rome: u32 = cdp_key
+            .as_ref()
+            .and_then(|k| k.get_value("RomeSdkChannelUserAuthzPolicy").ok())
+            .unwrap_or(1);
+        let track_docs: u32 = hkcu
+            .open_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced")
+            .and_then(|k| k.get_value("Start_TrackDocs"))
+            .unwrap_or(1);
+        let act_h = rome == 0 && track_docs == 0;
+        items.push(PrivacyTweakItem {
+            id: "activity_history".into(),
+            category: "telemetry".into(),
+            title: tr(
+                "Matikan Activity History & Timeline",
+                "Disable Activity History & Timeline",
+            )
+            .into(),
+            description: tr(
+                "Mencegah Windows menyimpan dan menyinkronkan riwayat aktivitas/dokumen terakhir.",
+                "Prevents Windows from storing and syncing recent activity/document history.",
+            )
+            .into(),
+            is_hardened: act_h,
+            status_label: privacy_status_label(act_h),
+        });
+
+        let track_progs: u32 = hkcu
+            .open_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced")
+            .and_then(|k| k.get_value("Start_TrackProgs"))
+            .unwrap_or(1);
+        let prog_h = track_progs == 0;
+        items.push(PrivacyTweakItem {
+            id: "app_launch_tracking".into(),
+            category: "telemetry".into(),
+            title: tr("Matikan App Launch Tracking", "Disable App Launch Tracking").into(),
+            description: tr(
+                "Menghentikan Windows melacak aplikasi yang paling sering Anda buka.",
+                "Stops Windows from tracking which apps you launch most frequently.",
+            )
+            .into(),
+            is_hardened: prog_h,
+            status_label: privacy_status_label(prog_h),
+        });
+
+        let siuf: Option<u32> = hkcu
+            .open_subkey("Software\\Microsoft\\Siuf\\Rules")
+            .and_then(|k| k.get_value("NumberOfSIUFInPeriod"))
+            .ok();
+        let fb_h = siuf == Some(0);
+        items.push(PrivacyTweakItem {
+            id: "feedback_popups".into(),
+            category: "telemetry".into(),
+            title: tr("Matikan Feedback Popups", "Disable Feedback Popups").into(),
+            description: tr(
+                "Menghilangkan popup survei & permintaan umpan balik dari Microsoft.",
+                "Removes periodic survey and feedback prompts from Microsoft.",
+            )
+            .into(),
+            is_hardened: fb_h,
+            status_label: privacy_status_label(fb_h),
+        });
+
+        let ip_key = hkcu.open_subkey("Software\\Microsoft\\InputPersonalization").ok();
+        let r_text: u32 = ip_key
+            .as_ref()
+            .and_then(|k| k.get_value("RestrictImplicitTextCollection").ok())
+            .unwrap_or(0);
+        let r_ink: u32 = ip_key
+            .as_ref()
+            .and_then(|k| k.get_value("RestrictImplicitInkCollection").ok())
+            .unwrap_or(0);
+        let typ_h = r_text == 1 && r_ink == 1;
+        items.push(PrivacyTweakItem {
+            id: "typing_personalization".into(),
+            category: "telemetry".into(),
+            title: tr(
+                "Matikan Typing & Ink Personalization",
+                "Disable Typing & Ink Personalization",
+            )
+            .into(),
+            description: tr(
+                "Mencegah pengumpulan kamus ketikan dan tulisan tangan pribadi untuk telemetri.",
+                "Prevents collection of personal typing and handwriting dictionaries for telemetry.",
+            )
+            .into(),
+            is_hardened: typ_h,
+            status_label: privacy_status_label(typ_h),
+        });
+
+        // --- Ads & UI Distractions (5) ---
         let bing_off: u32 = hkcu
             .open_subkey("Software\\Policies\\Microsoft\\Windows\\Explorer")
             .and_then(|k| k.get_value("DisableSearchBoxSuggestions"))
             .unwrap_or(0);
+        let bing_h = bing_off == 1;
         items.push(PrivacyTweakItem {
             id: "start_bing_search".into(),
+            category: "ads".into(),
             title: tr(
                 "Matikan Saran Web/Bing di Start Menu",
                 "Disable Start Menu Web/Bing Search Suggestions",
@@ -1943,21 +2717,21 @@ pub fn get_privacy_tweaks() -> Vec<PrivacyTweakItem> {
                 "Makes Start Menu search faster & local without sending keystrokes to Bing.",
             )
             .into(),
-            is_hardened: bing_off == 1,
-            status_label: if bing_off == 1 {
-                tr("Terlindungi", "Protected").into()
-            } else {
-                tr("Default Windows", "Windows Default").into()
-            },
+            is_hardened: bing_h,
+            status_label: privacy_status_label(bing_h),
         });
 
-        // 4. Windows Tips & Suggested Content
-        let tips_on: u32 = hkcu
+        let cdm_key = hkcu
             .open_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager")
-            .and_then(|k| k.get_value("SubscribedContent-338389Enabled"))
+            .ok();
+        let tips_on: u32 = cdm_key
+            .as_ref()
+            .and_then(|k| k.get_value("SubscribedContent-338389Enabled").ok())
             .unwrap_or(1);
+        let tips_h = tips_on == 0;
         items.push(PrivacyTweakItem {
             id: "windows_tips".into(),
+            category: "ads".into(),
             title: tr(
                 "Matikan Tips & Saran Promosi Windows",
                 "Disable Windows Tips & Promotional Suggestions",
@@ -1968,12 +2742,154 @@ pub fn get_privacy_tweaks() -> Vec<PrivacyTweakItem> {
                 "Disables promotional tips and suggested content in Settings & Start Menu.",
             )
             .into(),
-            is_hardened: tips_on == 0,
-            status_label: if tips_on == 0 {
-                tr("Terlindungi", "Protected").into()
-            } else {
-                tr("Default Windows", "Windows Default").into()
-            },
+            is_hardened: tips_h,
+            status_label: privacy_status_label(tips_h),
+        });
+
+        let lock_overlay: u32 = cdm_key
+            .as_ref()
+            .and_then(|k| k.get_value("RotatingLockScreenOverlayEnabled").ok())
+            .unwrap_or(1);
+        let lock_sub: u32 = cdm_key
+            .as_ref()
+            .and_then(|k| k.get_value("SubscribedContent-338387Enabled").ok())
+            .unwrap_or(1);
+        let lock_h = lock_overlay == 0 && lock_sub == 0;
+        items.push(PrivacyTweakItem {
+            id: "lockscreen_ads".into(),
+            category: "ads".into(),
+            title: tr(
+                "Matikan Iklan Lock Screen Spotlight",
+                "Disable Lock Screen Spotlight Ads",
+            )
+            .into(),
+            description: tr(
+                "Menghilangkan fun facts, tips, dan promosi game di layar kunci Windows.",
+                "Removes fun facts, tips, and promotional suggestions from the Windows lock screen.",
+            )
+            .into(),
+            is_hardened: lock_h,
+            status_label: privacy_status_label(lock_h),
+        });
+
+        let silent_apps: u32 = cdm_key
+            .as_ref()
+            .and_then(|k| k.get_value("SilentInstalledAppsEnabled").ok())
+            .unwrap_or(1);
+        let oem_apps: u32 = cdm_key
+            .as_ref()
+            .and_then(|k| k.get_value("OemPreInstalledAppsEnabled").ok())
+            .unwrap_or(1);
+        let bloat_h = silent_apps == 0 && oem_apps == 0;
+        items.push(PrivacyTweakItem {
+            id: "silent_bloatware".into(),
+            category: "ads".into(),
+            title: tr(
+                "Cegah Auto-Install Bloatware",
+                "Block Silent Bloatware Auto-Install",
+            )
+            .into(),
+            description: tr(
+                "Memblokir instalasi diam-diam aplikasi promosi di latar belakang.",
+                "Blocks silent background installation of promoted apps and bloatware.",
+            )
+            .into(),
+            is_hardened: bloat_h,
+            status_label: privacy_status_label(bloat_h),
+        });
+
+        let sync_notif: u32 = hkcu
+            .open_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced")
+            .and_then(|k| k.get_value("ShowSyncProviderNotifications"))
+            .unwrap_or(1);
+        let sync_h = sync_notif == 0;
+        items.push(PrivacyTweakItem {
+            id: "explorer_onedrive_ads".into(),
+            category: "ads".into(),
+            title: tr(
+                "Matikan Iklan OneDrive di Explorer",
+                "Disable OneDrive Ads in File Explorer",
+            )
+            .into(),
+            description: tr(
+                "Membersihkan banner promosi penyimpanan OneDrive di File Explorer.",
+                "Removes promotional OneDrive storage notifications in File Explorer.",
+            )
+            .into(),
+            is_hardened: sync_h,
+            status_label: privacy_status_label(sync_h),
+        });
+
+        // --- Security & Extra Privacy (3) ---
+        let hide_ext: u32 = hkcu
+            .open_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced")
+            .and_then(|k| k.get_value("HideFileExt"))
+            .unwrap_or(1);
+        let ext_h = hide_ext == 0;
+        items.push(PrivacyTweakItem {
+            id: "show_file_extensions".into(),
+            category: "security".into(),
+            title: tr(
+                "Tampilkan Ekstensi File (.exe/.pdf)",
+                "Show File Extensions (.exe/.pdf)",
+            )
+            .into(),
+            description: tr(
+                "Mencegah jebakan malware yang menyamar seperti invoice.pdf.exe.",
+                "Helps prevent malware spoofing attacks like invoice.pdf.exe.",
+            )
+            .into(),
+            is_hardened: ext_h,
+            status_label: privacy_status_label(ext_h),
+        });
+
+        let clip_key = hkcu.open_subkey("Software\\Microsoft\\Clipboard").ok();
+        let clip_cloud: u32 = clip_key
+            .as_ref()
+            .and_then(|k| k.get_value("EnableCloudClipboard").ok())
+            .unwrap_or(1);
+        let clip_auto: u32 = clip_key
+            .as_ref()
+            .and_then(|k| k.get_value("CloudClipboardAutomaticUpload").ok())
+            .unwrap_or(1);
+        let clip_h = clip_cloud == 0 && clip_auto == 0;
+        items.push(PrivacyTweakItem {
+            id: "clipboard_cloud_sync".into(),
+            category: "security".into(),
+            title: tr(
+                "Matikan Clipboard Cloud Sync",
+                "Disable Clipboard Cloud Sync",
+            )
+            .into(),
+            description: tr(
+                "Mencegah password atau teks sensitif hasil copy terkirim ke cloud Microsoft.",
+                "Prevents copied passwords or sensitive text from syncing to the Microsoft cloud.",
+            )
+            .into(),
+            is_hardened: clip_h,
+            status_label: privacy_status_label(clip_h),
+        });
+
+        let recall_off: u32 = hkcu
+            .open_subkey("Software\\Policies\\Microsoft\\Windows\\WindowsAI")
+            .and_then(|k| k.get_value("DisableAIDataAnalysis"))
+            .unwrap_or(0);
+        let recall_h = recall_off == 1;
+        items.push(PrivacyTweakItem {
+            id: "windows_recall_guard".into(),
+            category: "security".into(),
+            title: tr(
+                "Guard Windows Recall / AI Snapshot",
+                "Guard Windows Recall / AI Snapshot",
+            )
+            .into(),
+            description: tr(
+                "Menonaktifkan perekaman snapshot layar AI (Windows 11 Copilot+ PC).",
+                "Disables AI screen snapshot indexing (Windows 11 Copilot+ PCs).",
+            )
+            .into(),
+            is_hardened: recall_h,
+            status_label: privacy_status_label(recall_h),
         });
     }
     items
@@ -1983,11 +2899,12 @@ pub fn set_privacy_tweak(id: &str, harden: bool) -> Result<String, String> {
     #[cfg(windows)]
     {
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        let reg_err = |e| crate::i18n::err("Gagal menulis Registry", "Failed to write Registry", e);
         match id {
             "advertising_id" => {
                 let (k, _) = hkcu
                     .create_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\AdvertisingInfo")
-                    .map_err(|e| crate::i18n::err("Gagal menulis Registry", "Failed to write Registry", e))?;
+                    .map_err(reg_err)?;
                 k.set_value("Enabled", &(if harden { 0u32 } else { 1u32 }))
                     .map_err(|e| crate::i18n::err("Gagal mengubah Advertising ID", "Failed to update Advertising ID", e))?;
                 Ok(if harden {
@@ -1999,7 +2916,7 @@ pub fn set_privacy_tweak(id: &str, harden: bool) -> Result<String, String> {
             "tailored_experiences" => {
                 let (k, _) = hkcu
                     .create_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Privacy")
-                    .map_err(|e| crate::i18n::err("Gagal menulis Registry", "Failed to write Registry", e))?;
+                    .map_err(reg_err)?;
                 k.set_value(
                     "TailoredExperiencesWithDiagnosticDataEnabled",
                     &(if harden { 0u32 } else { 1u32 }),
@@ -2011,11 +2928,70 @@ pub fn set_privacy_tweak(id: &str, harden: bool) -> Result<String, String> {
                     tr("Tailored Experiences dikembalikan ke default.", "Tailored Experiences restored to default.").into()
                 })
             }
+            "activity_history" => {
+                let v = if harden { 0u32 } else { 1u32 };
+                let (cdp, _) = hkcu
+                    .create_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\CDP")
+                    .map_err(reg_err)?;
+                cdp.set_value("RomeSdkChannelUserAuthzPolicy", &v).map_err(reg_err)?;
+                let _ = cdp.set_value("CdpSessionUserAuthzPolicy", &v);
+                let (adv, _) = hkcu
+                    .create_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced")
+                    .map_err(reg_err)?;
+                adv.set_value("Start_TrackDocs", &v).map_err(reg_err)?;
+                Ok(if harden {
+                    tr("Activity History & Timeline dinonaktifkan.", "Activity History & Timeline disabled.").into()
+                } else {
+                    tr("Activity History & Timeline dikembalikan ke default.", "Activity History & Timeline restored to default.").into()
+                })
+            }
+            "app_launch_tracking" => {
+                let (adv, _) = hkcu
+                    .create_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced")
+                    .map_err(reg_err)?;
+                adv.set_value("Start_TrackProgs", &(if harden { 0u32 } else { 1u32 }))
+                    .map_err(reg_err)?;
+                Ok(if harden {
+                    tr("App Launch Tracking dinonaktifkan.", "App Launch Tracking disabled.").into()
+                } else {
+                    tr("App Launch Tracking dikembalikan ke default.", "App Launch Tracking restored to default.").into()
+                })
+            }
+            "feedback_popups" => {
+                if harden {
+                    let (k, _) = hkcu
+                        .create_subkey("Software\\Microsoft\\Siuf\\Rules")
+                        .map_err(reg_err)?;
+                    k.set_value("NumberOfSIUFInPeriod", &0u32).map_err(reg_err)?;
+                    Ok(tr("Feedback Popups dinonaktifkan.", "Feedback Popups disabled.").into())
+                } else {
+                    if let Ok(k) = hkcu.open_subkey_with_flags(
+                        "Software\\Microsoft\\Siuf\\Rules",
+                        KEY_SET_VALUE,
+                    ) {
+                        let _ = k.delete_value("NumberOfSIUFInPeriod");
+                    }
+                    Ok(tr("Feedback Popups dikembalikan ke default.", "Feedback Popups restored to default.").into())
+                }
+            }
+            "typing_personalization" => {
+                let v = if harden { 1u32 } else { 0u32 };
+                let (k, _) = hkcu
+                    .create_subkey("Software\\Microsoft\\InputPersonalization")
+                    .map_err(reg_err)?;
+                k.set_value("RestrictImplicitTextCollection", &v).map_err(reg_err)?;
+                k.set_value("RestrictImplicitInkCollection", &v).map_err(reg_err)?;
+                Ok(if harden {
+                    tr("Typing & Ink Personalization dibatasi.", "Typing & Ink Personalization restricted.").into()
+                } else {
+                    tr("Typing & Ink Personalization dikembalikan ke default.", "Typing & Ink Personalization restored to default.").into()
+                })
+            }
             "start_bing_search" => {
                 if harden {
                     let (k, _) = hkcu
                         .create_subkey("Software\\Policies\\Microsoft\\Windows\\Explorer")
-                        .map_err(|e| crate::i18n::err("Gagal menulis Registry", "Failed to write Registry", e))?;
+                        .map_err(reg_err)?;
                     k.set_value("DisableSearchBoxSuggestions", &1u32)
                         .map_err(|e| crate::i18n::err("Gagal mengubah Start Search", "Failed to update Start Search", e))?;
                     Ok(tr(
@@ -2043,7 +3019,7 @@ pub fn set_privacy_tweak(id: &str, harden: bool) -> Result<String, String> {
                     .create_subkey(
                         "Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager",
                     )
-                    .map_err(|e| crate::i18n::err("Gagal menulis Registry", "Failed to write Registry", e))?;
+                    .map_err(reg_err)?;
                 let v = if harden { 0u32 } else { 1u32 };
                 k.set_value("SubscribedContent-338389Enabled", &v)
                     .map_err(|e| crate::i18n::err("Gagal mengubah Windows Tips", "Failed to update Windows Tips", e))?;
@@ -2062,6 +3038,91 @@ pub fn set_privacy_tweak(id: &str, harden: bool) -> Result<String, String> {
                     .into()
                 })
             }
+            "lockscreen_ads" => {
+                let (k, _) = hkcu
+                    .create_subkey(
+                        "Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager",
+                    )
+                    .map_err(reg_err)?;
+                let v = if harden { 0u32 } else { 1u32 };
+                k.set_value("RotatingLockScreenOverlayEnabled", &v).map_err(reg_err)?;
+                let _ = k.set_value("SubscribedContent-338387Enabled", &v);
+                let _ = k.set_value("SubscribedContent-310093Enabled", &v);
+                Ok(if harden {
+                    tr("Iklan Lock Screen Spotlight dinonaktifkan.", "Lock Screen Spotlight ads disabled.").into()
+                } else {
+                    tr("Iklan Lock Screen Spotlight dikembalikan ke default.", "Lock Screen Spotlight ads restored to default.").into()
+                })
+            }
+            "silent_bloatware" => {
+                let (k, _) = hkcu
+                    .create_subkey(
+                        "Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager",
+                    )
+                    .map_err(reg_err)?;
+                let v = if harden { 0u32 } else { 1u32 };
+                k.set_value("SilentInstalledAppsEnabled", &v).map_err(reg_err)?;
+                let _ = k.set_value("OemPreInstalledAppsEnabled", &v);
+                Ok(if harden {
+                    tr("Auto-install bloatware diblokir.", "Silent bloatware auto-install blocked.").into()
+                } else {
+                    tr("Auto-install bloatware dikembalikan ke default.", "Silent bloatware auto-install restored to default.").into()
+                })
+            }
+            "explorer_onedrive_ads" => {
+                let (adv, _) = hkcu
+                    .create_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced")
+                    .map_err(reg_err)?;
+                adv.set_value("ShowSyncProviderNotifications", &(if harden { 0u32 } else { 1u32 }))
+                    .map_err(reg_err)?;
+                Ok(if harden {
+                    tr("Iklan OneDrive di Explorer dinonaktifkan.", "OneDrive ads in Explorer disabled.").into()
+                } else {
+                    tr("Iklan OneDrive di Explorer dikembalikan ke default.", "OneDrive ads in Explorer restored to default.").into()
+                })
+            }
+            "show_file_extensions" => {
+                let (adv, _) = hkcu
+                    .create_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced")
+                    .map_err(reg_err)?;
+                adv.set_value("HideFileExt", &(if harden { 0u32 } else { 1u32 }))
+                    .map_err(reg_err)?;
+                Ok(if harden {
+                    tr("Ekstensi file (.exe/.pdf) sekarang selalu ditampilkan.", "File extensions (.exe/.pdf) are now always visible.").into()
+                } else {
+                    tr("Pengaturan ekstensi file dikembalikan ke default.", "File extension visibility restored to default.").into()
+                })
+            }
+            "clipboard_cloud_sync" => {
+                let (k, _) = hkcu
+                    .create_subkey("Software\\Microsoft\\Clipboard")
+                    .map_err(reg_err)?;
+                let v = if harden { 0u32 } else { 1u32 };
+                k.set_value("EnableCloudClipboard", &v).map_err(reg_err)?;
+                let _ = k.set_value("CloudClipboardAutomaticUpload", &v);
+                Ok(if harden {
+                    tr("Clipboard Cloud Sync dinonaktifkan.", "Clipboard Cloud Sync disabled.").into()
+                } else {
+                    tr("Clipboard Cloud Sync dikembalikan ke default.", "Clipboard Cloud Sync restored to default.").into()
+                })
+            }
+            "windows_recall_guard" => {
+                if harden {
+                    let (k, _) = hkcu
+                        .create_subkey("Software\\Policies\\Microsoft\\Windows\\WindowsAI")
+                        .map_err(reg_err)?;
+                    k.set_value("DisableAIDataAnalysis", &1u32).map_err(reg_err)?;
+                    Ok(tr("Guard Windows Recall / AI Snapshot diaktifkan.", "Windows Recall / AI Snapshot guard enabled.").into())
+                } else {
+                    if let Ok(k) = hkcu.open_subkey_with_flags(
+                        "Software\\Policies\\Microsoft\\Windows\\WindowsAI",
+                        KEY_SET_VALUE,
+                    ) {
+                        let _ = k.delete_value("DisableAIDataAnalysis");
+                    }
+                    Ok(tr("Guard Windows Recall / AI Snapshot dikembalikan ke default.", "Windows Recall / AI Snapshot guard restored to default.").into())
+                }
+            }
             _ => Err(if is_en() {
                 format!("Unknown privacy setting: {}", id)
             } else {
@@ -2076,14 +3137,31 @@ pub fn set_privacy_tweak(id: &str, harden: bool) -> Result<String, String> {
     }
 }
 
+pub fn apply_all_privacy_tweaks() -> Result<String, String> {
+    let mut failures: Vec<String> = Vec::new();
+    for id in ALL_PRIVACY_TWEAK_IDS {
+        if let Err(e) = set_privacy_tweak(id, true) {
+            failures.push(format!("{}: {}", id, e));
+        }
+    }
+    if failures.is_empty() {
+        Ok(tr(
+            "Semua 14 pengaturan privasi aman berhasil diaktifkan.",
+            "All 14 safe privacy settings enabled successfully.",
+        )
+        .into())
+    } else {
+        Err(if is_en() {
+            format!("Some settings failed to apply: {}", failures.join("; "))
+        } else {
+            format!("Sebagian pengaturan gagal diterapkan: {}", failures.join("; "))
+        })
+    }
+}
+
 pub fn restore_privacy_defaults() -> Result<String, String> {
     let mut failures: Vec<String> = Vec::new();
-    for id in [
-        "advertising_id",
-        "tailored_experiences",
-        "start_bing_search",
-        "windows_tips",
-    ] {
+    for id in ALL_PRIVACY_TWEAK_IDS {
         if let Err(e) = set_privacy_tweak(id, false) {
             failures.push(format!("{}: {}", id, e));
         }
@@ -2133,6 +3211,77 @@ fn sanitize_github_release_url(candidate: Option<&str>, fallback: &str) -> Strin
     fallback.to_string()
 }
 
+pub(crate) fn extract_tag_from_release_url(url: &str) -> Option<String> {
+    let trimmed = url.trim();
+    let marker = "/releases/tag/";
+    let idx = trimmed.find(marker)?;
+    let after = &trimmed[idx + marker.len()..];
+    let clean = after
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("")
+        .trim_end_matches('/')
+        .trim_start_matches(['v', 'V'])
+        .trim();
+    if clean.is_empty() {
+        None
+    } else {
+        Some(clean.to_string())
+    }
+}
+
+static COMMUNITY_STATS_CACHE: OnceLock<Mutex<Option<(std::time::Instant, GithubCommunityStats)>>> =
+    OnceLock::new();
+const COMMUNITY_STATS_TTL_SECS: u64 = 1800; // 30 min cache to avoid GitHub 60 req/hr IP limit
+
+fn build_update_result(current: String, tag: String, url: String) -> UpdateCheckResult {
+    let has_update = match (parse_semver_tuple(&tag), parse_semver_tuple(&current)) {
+        (Some(latest_v), Some(curr_v)) => latest_v > curr_v,
+        _ => !tag.is_empty() && tag != current,
+    };
+    let message = if has_update {
+        if is_en() {
+            format!("New version v{} is available on GitHub Releases!", tag)
+        } else {
+            format!("Versi baru v{} tersedia di GitHub Releases!", tag)
+        }
+    } else if is_en() {
+        format!("MyDevice v{} is up to date.", current)
+    } else {
+        format!("MyDevice v{} sudah versi terbaru.", current)
+    };
+    UpdateCheckResult {
+        current_version: current,
+        latest_version: tag,
+        has_update,
+        release_url: url,
+        message,
+    }
+}
+
+async fn check_github_updates_via_redirect(current: &str, repo_url: &str) -> Option<UpdateCheckResult> {
+    let client = reqwest::Client::builder()
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(8))
+        .user_agent(format!("MyDevice/{}", current))
+        .build()
+        .ok()?;
+    let resp = client
+        .get("https://github.com/mosyahi/mydevice/releases/latest")
+        .send()
+        .await
+        .ok()?;
+    let status = resp.status().as_u16();
+    if !(300..400).contains(&status) {
+        return None;
+    }
+    let location = resp.headers().get(reqwest::header::LOCATION)?.to_str().ok()?;
+    let tag = extract_tag_from_release_url(location)?;
+    let url = sanitize_github_release_url(Some(location), repo_url);
+    Some(build_update_result(current.to_string(), tag, url))
+}
+
 pub async fn check_github_updates() -> Result<UpdateCheckResult, String> {
     let current = env!("CARGO_PKG_VERSION").to_string();
     let repo_url = "https://github.com/mosyahi/mydevice/releases".to_string();
@@ -2145,7 +3294,12 @@ pub async fn check_github_updates() -> Result<UpdateCheckResult, String> {
         .build()
         .map_err(|e| crate::i18n::err("Gagal membuat HTTP client", "Failed to create HTTP client", e))?;
 
-    match client.get(api_url).send().await {
+    match client
+        .get(api_url)
+        .header(reqwest::header::ACCEPT, "application/vnd.github+json")
+        .send()
+        .await
+    {
         Ok(resp) => {
             let status = resp.status().as_u16();
             if status == 404 {
@@ -2162,7 +3316,19 @@ pub async fn check_github_updates() -> Result<UpdateCheckResult, String> {
                 });
             }
             if status != 200 {
-                return Err(if is_en() {
+                // Non-API fallback avoids GitHub's 60 req/hr unauthenticated IP rate limit (HTTP 403/429)
+                if let Some(fallback_res) =
+                    check_github_updates_via_redirect(&current, &repo_url).await
+                {
+                    return Ok(fallback_res);
+                }
+                return Err(if status == 403 || status == 429 {
+                    tr(
+                        "Batas cek API GitHub tercapai sementara (HTTP 403). Silakan buka halaman GitHub Releases secara langsung atau coba beberapa saat lagi.",
+                        "GitHub API rate limit reached temporarily (HTTP 403). Please open GitHub Releases directly or try again later.",
+                    )
+                    .into()
+                } else if is_en() {
                     format!("GitHub API returned HTTP {}.", status)
                 } else {
                     format!("GitHub API mengembalikan status HTTP {}.", status)
@@ -2185,38 +3351,131 @@ pub async fn check_github_updates() -> Result<UpdateCheckResult, String> {
                 .trim_start_matches(['v', 'V'])
                 .to_string();
             let url = sanitize_github_release_url(json["html_url"].as_str(), &repo_url);
-            let has_update = match (parse_semver_tuple(&tag), parse_semver_tuple(&current)) {
-                (Some(latest_v), Some(curr_v)) => latest_v > curr_v,
-                _ => !tag.is_empty() && tag != current,
-            };
-            Ok(UpdateCheckResult {
-                current_version: current.clone(),
-                latest_version: tag.clone(),
-                has_update,
-                release_url: url,
-                message: if has_update {
-                    if is_en() {
-                        format!("New version v{} is available on GitHub Releases!", tag)
-                    } else {
-                        format!("Versi baru v{} tersedia di GitHub Releases!", tag)
-                    }
-                } else if is_en() {
-                    format!("MyDevice v{} is up to date.", current)
-                } else {
-                    format!("MyDevice v{} sudah versi terbaru.", current)
-                },
+            Ok(build_update_result(current, tag, url))
+        }
+        Err(e) => {
+            if let Some(fallback_res) =
+                check_github_updates_via_redirect(&current, &repo_url).await
+            {
+                return Ok(fallback_res);
+            }
+            Err(if is_en() {
+                format!("Failed to check GitHub updates: {}", e)
+            } else {
+                crate::i18n::err("Gagal memeriksa pembaruan GitHub", "Failed to check GitHub updates", e)
             })
         }
-        Err(e) => Err(if is_en() {
-            format!("Failed to check GitHub updates: {}", e)
-        } else {
-            crate::i18n::err("Gagal memeriksa pembaruan GitHub", "Failed to check GitHub updates", e)
-        }),
     }
 }
 
-/// Fetches read-only public GitHub Releases download counts & repository stars (zero telemetry).
+fn community_stats_cache_path() -> Option<PathBuf> {
+    std::env::var("LOCALAPPDATA")
+        .ok()
+        .map(|base| PathBuf::from(base).join("MyDevice").join("community_stats_cache.json"))
+}
+
+fn load_community_stats_disk_cache() -> Option<GithubCommunityStats> {
+    let path = community_stats_cache_path()?;
+    let raw = fs::read_to_string(path).ok()?;
+    serde_json::from_str::<GithubCommunityStats>(&raw).ok()
+}
+
+fn save_community_stats_disk_cache(stats: &GithubCommunityStats) {
+    if let Some(path) = community_stats_cache_path() {
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if let Ok(json) = serde_json::to_string(stats) {
+            let _ = fs::write(path, json);
+        }
+    }
+}
+
+fn parse_compact_count(raw: &str) -> u64 {
+    let cleaned = raw.trim().replace(',', "").to_ascii_lowercase();
+    if cleaned.is_empty() {
+        return 0;
+    }
+    let (num_str, mult) = if let Some(s) = cleaned.strip_suffix('k') {
+        (s.trim(), 1_000.0)
+    } else if let Some(s) = cleaned.strip_suffix('m') {
+        (s.trim(), 1_000_000.0)
+    } else {
+        (cleaned.as_str(), 1.0)
+    };
+    num_str
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        .map(|v| (v * mult).round() as u64)
+        .unwrap_or(0)
+}
+
+async fn fetch_community_stats_via_shields(
+    client: &reqwest::Client,
+    disk_hint: Option<&GithubCommunityStats>,
+) -> Option<GithubCommunityStats> {
+    let dl_req = client
+        .get("https://img.shields.io/github/downloads/mosyahi/mydevice/total.json")
+        .send();
+    let star_req = client
+        .get("https://img.shields.io/github/stars/mosyahi/mydevice.json")
+        .send();
+    let (dl_res, star_res) = tokio::join!(dl_req, star_req);
+
+    let mut total_downloads: u64 = 0;
+    if let Ok(resp) = dl_res {
+        if resp.status().is_success() {
+            if let Ok(val) = resp.json::<serde_json::Value>().await {
+                if let Some(s) = val["message"].as_str().or_else(|| val["value"].as_str()) {
+                    total_downloads = parse_compact_count(s);
+                }
+            }
+        }
+    }
+
+    let mut stars: u64 = 0;
+    if let Ok(resp) = star_res {
+        if resp.status().is_success() {
+            if let Ok(val) = resp.json::<serde_json::Value>().await {
+                if let Some(s) = val["message"].as_str().or_else(|| val["value"].as_str()) {
+                    stars = parse_compact_count(s);
+                }
+            }
+        }
+    }
+
+    if total_downloads == 0 && stars == 0 {
+        return None;
+    }
+
+    let cached_dl = disk_hint.map(|d| d.total_downloads).unwrap_or(0);
+    let cached_stars = disk_hint.map(|d| d.stars).unwrap_or(0);
+    Some(GithubCommunityStats {
+        total_downloads: if total_downloads > 0 {
+            total_downloads.max(cached_dl)
+        } else {
+            cached_dl
+        },
+        latest_release_downloads: disk_hint.map(|d| d.latest_release_downloads).unwrap_or(0),
+        latest_tag: disk_hint.map(|d| d.latest_tag.clone()).unwrap_or_default(),
+        releases_count: disk_hint.map(|d| d.releases_count).unwrap_or(0),
+        stars: if stars > 0 { stars } else { cached_stars },
+    })
+}
+
+/// Fetches read-only public GitHub Releases download counts & repository stars (zero telemetry, 30-min cache + Shields.io CDN & disk fallback).
 pub async fn get_github_community_stats() -> Result<GithubCommunityStats, String> {
+    let cache = COMMUNITY_STATS_CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = cache.lock() {
+        if let Some((ts, ref cached)) = *guard {
+            if ts.elapsed().as_secs() < COMMUNITY_STATS_TTL_SECS {
+                return Ok(cached.clone());
+            }
+        }
+    }
+
+    let disk_cache = load_community_stats_disk_cache();
     let current = env!("CARGO_PKG_VERSION");
     let client = reqwest::Client::builder()
         .https_only(true)
@@ -2227,9 +3486,11 @@ pub async fn get_github_community_stats() -> Result<GithubCommunityStats, String
 
     let releases_req = client
         .get("https://api.github.com/repos/mosyahi/mydevice/releases?per_page=100")
+        .header(reqwest::header::ACCEPT, "application/vnd.github+json")
         .send();
     let repo_req = client
         .get("https://api.github.com/repos/mosyahi/mydevice")
+        .header(reqwest::header::ACCEPT, "application/vnd.github+json")
         .send();
 
     let (rel_res, repo_res) = tokio::join!(releases_req, repo_req);
@@ -2238,27 +3499,28 @@ pub async fn get_github_community_stats() -> Result<GithubCommunityStats, String
     let mut latest_release_downloads: u64 = 0;
     let mut latest_tag = String::new();
     let mut releases_count: usize = 0;
+    let mut api_ok = false;
 
-    let rel_resp = rel_res.map_err(|e| format!("GitHub releases request failed: {e}"))?;
-    if rel_resp.status().is_success() {
-        if let Ok(serde_json::Value::Array(arr)) = rel_resp.json::<serde_json::Value>().await {
-            releases_count = arr.len();
-            for (idx, rel) in arr.iter().enumerate() {
-                let mut rel_dl: u64 = 0;
-                if let Some(assets) = rel["assets"].as_array() {
-                    for asset in assets {
-                        rel_dl = rel_dl.saturating_add(asset["download_count"].as_u64().unwrap_or(0));
+    if let Ok(rel_resp) = rel_res {
+        if rel_resp.status().is_success() {
+            if let Ok(serde_json::Value::Array(arr)) = rel_resp.json::<serde_json::Value>().await {
+                releases_count = arr.len();
+                for (idx, rel) in arr.iter().enumerate() {
+                    let mut rel_dl: u64 = 0;
+                    if let Some(assets) = rel["assets"].as_array() {
+                        for asset in assets {
+                            rel_dl = rel_dl.saturating_add(asset["download_count"].as_u64().unwrap_or(0));
+                        }
+                    }
+                    total_downloads = total_downloads.saturating_add(rel_dl);
+                    if idx == 0 {
+                        latest_release_downloads = rel_dl;
+                        latest_tag = rel["tag_name"].as_str().unwrap_or("").to_string();
                     }
                 }
-                total_downloads = total_downloads.saturating_add(rel_dl);
-                if idx == 0 {
-                    latest_release_downloads = rel_dl;
-                    latest_tag = rel["tag_name"].as_str().unwrap_or("").to_string();
-                }
+                api_ok = total_downloads > 0;
             }
         }
-    } else {
-        return Err(format!("GitHub API HTTP {}", rel_resp.status().as_u16()));
     }
 
     let mut stars: u64 = 0;
@@ -2270,13 +3532,42 @@ pub async fn get_github_community_stats() -> Result<GithubCommunityStats, String
         }
     }
 
-    Ok(GithubCommunityStats {
-        total_downloads,
-        latest_release_downloads,
-        latest_tag,
-        releases_count,
-        stars,
-    })
+    if api_ok {
+        let stats = GithubCommunityStats {
+            total_downloads,
+            latest_release_downloads,
+            latest_tag,
+            releases_count,
+            stars: if stars > 0 {
+                stars
+            } else {
+                disk_cache.as_ref().map(|d| d.stars).unwrap_or(0)
+            },
+        };
+        save_community_stats_disk_cache(&stats);
+        if let Ok(mut guard) = cache.lock() {
+            *guard = Some((std::time::Instant::now(), stats.clone()));
+        }
+        return Ok(stats);
+    }
+
+    // Rate-limited or API unavailable: fall back to CDN-backed Shields.io JSON badges
+    if let Some(fallback) = fetch_community_stats_via_shields(&client, disk_cache.as_ref()).await {
+        save_community_stats_disk_cache(&fallback);
+        if let Ok(mut guard) = cache.lock() {
+            *guard = Some((std::time::Instant::now(), fallback.clone()));
+        }
+        return Ok(fallback);
+    }
+
+    // Offline fallback: return last saved disk cache if available
+    if let Some(saved) = disk_cache {
+        if saved.total_downloads > 0 || saved.stars > 0 {
+            return Ok(saved);
+        }
+    }
+
+    Err("GitHub community stats temporarily unavailable".into())
 }
 
 #[cfg(test)]
@@ -2436,5 +3727,65 @@ None.
         assert!(!can_increase_refresh_rate(144, 144));
         assert!(!can_increase_refresh_rate(0, 144));
         assert!(can_increase_refresh_rate(60, 144));
+    }
+
+    #[test]
+    fn extracts_tag_from_github_redirect_location() {
+        assert_eq!(
+            extract_tag_from_release_url(
+                "https://github.com/mosyahi/mydevice/releases/tag/v3.1.0"
+            )
+            .as_deref(),
+            Some("3.1.0")
+        );
+        assert_eq!(
+            extract_tag_from_release_url(
+                "https://github.com/mosyahi/mydevice/releases/tag/V3.2.1/?ref=main"
+            )
+            .as_deref(),
+            Some("3.2.1")
+        );
+        assert_eq!(
+            extract_tag_from_release_url("https://github.com/mosyahi/mydevice/releases"),
+            None
+        );
+    }
+
+    #[test]
+    fn parses_compact_community_counts() {
+        assert_eq!(parse_compact_count("95"), 95);
+        assert_eq!(parse_compact_count("2.2k"), 2200);
+        assert_eq!(parse_compact_count("2.5K"), 2500);
+        assert_eq!(parse_compact_count("1.5M"), 1_500_000);
+        assert_eq!(parse_compact_count("1,234"), 1234);
+        assert_eq!(parse_compact_count("invalid"), 0);
+    }
+
+    #[test]
+    fn privacy_tweak_registry_has_14_unique_entries() {
+        assert_eq!(ALL_PRIVACY_TWEAK_IDS.len(), 14);
+        let uniq: std::collections::HashSet<&str> =
+            ALL_PRIVACY_TWEAK_IDS.iter().copied().collect();
+        assert_eq!(uniq.len(), 14);
+    }
+
+    #[test]
+    fn parses_fsutil_trim_status_output() {
+        assert_eq!(
+            parse_fsutil_trim_enabled("NTFS DisableDeleteNotify = 0  (Allows TRIM operations)"),
+            Some(true)
+        );
+        assert_eq!(
+            parse_fsutil_trim_enabled("NTFS DisableDeleteNotify = 1  (Disabled)"),
+            Some(false)
+        );
+        assert_eq!(parse_fsutil_trim_enabled("unexpected output"), None);
+    }
+
+    #[test]
+    fn maps_windows_device_error_codes_safely() {
+        assert!(describe_device_error_code(43).contains("driver") || describe_device_error_code(43).contains("masalah"));
+        assert!(describe_device_error_code(10).contains("10"));
+        assert!(!describe_device_error_code(999).is_empty());
     }
 }

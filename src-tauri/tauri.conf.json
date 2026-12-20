@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "MyDevice",
-  "version": "3.1.0",
+  "version": "3.2.0",
   "identifier": "com.mosyahi.mydevice",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -29,6 +29,7 @@
   },
   "bundle": {
     "active": true,
+    "createUpdaterArtifacts": true,
     "targets": "all",
     "icon": [
       "icons/32x32.png",
@@ -36,5 +37,16 @@
       "icons/128x128@2x.png",
       "icons/icon.ico"
     ]
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEY4MzlFNDlGMTczMEYzQzAKUldUQTh6QVhuK1E1K1BEZFQ0QUM0dEFMQVEwUkxja2w1dFJYQzd6dTJJZEkycWtOY0RhQXZxZHQK",
+      "endpoints": [
+        "https://github.com/mosyahi/mydevice/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }

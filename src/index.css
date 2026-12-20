@@ -121,6 +121,8 @@ html.light-theme {
   --color-blue-300: #1d4ed8;
   --color-blue-400: #2563eb;
   --color-sky-400: #0284c7;
+  --color-indigo-400: #4f46e5;
+  --color-teal-400: #0d9488;
 
   /* Semantic soft surface tints replacing dark-only -950/-900 backgrounds */
   --color-emerald-950: #dcfce7;
@@ -176,4 +178,10 @@ body {
   font-family: "Segoe UI Variable", "Segoe UI", "Inter", system-ui, -apple-system, sans-serif;
   background-color: var(--color-slate-950);
   color: var(--color-slate-100);
+}
+
+html.widget-mode,
+html.widget-mode body {
+  background: transparent !important;
+  overflow: hidden;
 }

@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
 use sysinfo::ProcessesToUpdate;
@@ -32,8 +32,25 @@ use winreg::RegKey;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+static SECURITY_AUDIT_CACHE: std::sync::OnceLock<
+    Mutex<Option<(std::time::Instant, bool, bool, SecurityAuditReport)>>,
+> = std::sync::OnceLock::new();
+const SECURITY_AUDIT_TTL_SECS: u64 = 45;
+
 pub fn run_security_audit() -> SecurityAuditReport {
     let is_admin = check_is_admin();
+    let en = is_en();
+    let cache = SECURITY_AUDIT_CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = cache.lock() {
+        if let Some((ts, cached_en, cached_admin, ref report)) = *guard {
+            if cached_en == en
+                && cached_admin == is_admin
+                && ts.elapsed().as_secs() < SECURITY_AUDIT_TTL_SECS
+            {
+                return report.clone();
+            }
+        }
+    }
     let mut checks: Vec<SecurityCheckItem> = Vec::new();
     let mut score: i32 = 100;
 
@@ -77,7 +94,7 @@ if ({check_bl}) {{
         $v = Get-BitLockerVolume -MountPoint "C:" -ErrorAction Stop
         Write-Output ("BITLOCKER|OK|" + $v.ProtectionStatus + "|" + $v.VolumeStatus + "|" + $v.EncryptionPercentage)
     }} catch {{
-        $res = manage-bde -status C: 2>&1 | Out-String
+        $res = & "$env:SystemRoot\System32\manage-bde.exe" -status C: 2>&1 | Out-String
         if ($res -match "Protection On") {{
             Write-Output "BITLOCKER|OK|On|FullyEncrypted|100"
         }} elseif ($res -match "Protection Off") {{
@@ -681,12 +698,16 @@ try {{
         score = score.min(85);
     }
 
-    SecurityAuditReport {
+    let report = SecurityAuditReport {
         score: score.clamp(0, 100) as u8,
         is_admin,
         checked_at: Local::now().format("%H:%M:%S").to_string(),
         checks,
+    };
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some((std::time::Instant::now(), en, is_admin, report.clone()));
     }
+    report
 }
 
 fn parse_ps_json_array<T: serde::de::DeserializeOwned>(raw: &str) -> Result<Vec<T>, serde_json::Error> {
@@ -915,11 +936,71 @@ pub fn list_startup_items() -> Vec<StartupItem> {
     items
 }
 
+pub(crate) fn is_allowed_startup_reg_subkey(scope: &str, subkey: &str) -> bool {
+    match scope {
+        "User" => subkey.eq_ignore_ascii_case(r"Software\Microsoft\Windows\CurrentVersion\Run"),
+        "Machine" => {
+            subkey.eq_ignore_ascii_case(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run")
+                || subkey.eq_ignore_ascii_case(r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run")
+        }
+        _ => false,
+    }
+}
+
+fn is_inside_startup_folder(file_path: &Path) -> bool {
+    let Ok(canon_file) = fs::canonicalize(file_path) else {
+        return false;
+    };
+    let Some(parent) = canon_file.parent() else {
+        return false;
+    };
+    let mut allowed_dirs: Vec<PathBuf> = Vec::new();
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        allowed_dirs.push(
+            PathBuf::from(appdata)
+                .join("Microsoft")
+                .join("Windows")
+                .join("Start Menu")
+                .join("Programs")
+                .join("Startup"),
+        );
+    }
+    if let Ok(program_data) = std::env::var("ProgramData") {
+        allowed_dirs.push(
+            PathBuf::from(program_data)
+                .join("Microsoft")
+                .join("Windows")
+                .join("Start Menu")
+                .join("Programs")
+                .join("Startup"),
+        );
+    }
+    allowed_dirs.into_iter().any(|dir| {
+        fs::canonicalize(dir)
+            .map(|canon_dir| canon_dir == parent)
+            .unwrap_or(false)
+    })
+}
+
 pub fn remove_startup_item(id: &str) -> Result<String, String> {
     if let Some(file_path) = id.strip_prefix("FILE|") {
+        if crate::sysbin::is_unsafe_unc_or_control_path(file_path) {
+            return Err(tr(
+                "Path startup tidak valid atau menggunakan UNC.",
+                "Invalid startup path or UNC path is not allowed.",
+            )
+            .into());
+        }
         let p = Path::new(file_path);
         if !p.exists() {
             return Err(tr("File startup tidak ditemukan.", "Startup file not found.").into());
+        }
+        if !is_inside_startup_folder(p) {
+            return Err(tr(
+                "Ditolak demi keamanan: file berada di luar folder Startup Windows.",
+                "Rejected for security: file is outside the Windows Startup folders.",
+            )
+            .into());
         }
         crate::storage::delete_to_recycle_bin_safe(p)?;
         return Ok(if is_en() {
@@ -938,6 +1019,17 @@ pub fn remove_startup_item(id: &str) -> Result<String, String> {
         let scope = parts[0];
         let subkey = parts[1];
         let value_name = parts[2];
+
+        if !is_allowed_startup_reg_subkey(scope, subkey)
+            || value_name.trim().is_empty()
+            || value_name.chars().any(|c| c.is_control())
+        {
+            return Err(tr(
+                "Ditolak demi keamanan: kunci Registry startup tidak diizinkan.",
+                "Rejected for security: startup Registry key is not allowlisted.",
+            )
+            .into());
+        }
 
         let hive = if scope == "User" {
             HKEY_CURRENT_USER
@@ -963,11 +1055,7 @@ pub fn remove_startup_item(id: &str) -> Result<String, String> {
             if is_en() {
                 format!("Failed to delete entry '{}': {e}", value_name)
             } else {
-                if is_en() {
-                    format!("Failed to delete entry '{}': {e}", value_name)
-                } else {
-                    format!("Gagal menghapus entry '{}': {e}", value_name)
-                }
+                format!("Gagal menghapus entry '{}': {e}", value_name)
             }
         })?;
         return Ok(if is_en() {
@@ -1045,12 +1133,23 @@ pub fn list_network_connections(state: &Mutex<MonitorState>) -> Result<Vec<Netwo
             .lock()
             .map_err(|_| "Gagal mengunci state monitor".to_string())?;
         guard.ensure_initialized();
-        guard
-            .sys
-            .refresh_processes(ProcessesToUpdate::All, true);
+        // Reuse MonitorState process list when fresh (< 2s) instead of running a full All refresh every poll
+        if guard.last_process_refresh.elapsed().as_millis() >= 2000 {
+            guard.sys.refresh_processes_specifics(
+                ProcessesToUpdate::All,
+                true,
+                sysinfo::ProcessRefreshKind::nothing(),
+            );
+            guard.last_process_refresh = std::time::Instant::now();
+        }
         for (pid, proc_) in guard.sys.processes() {
             pid_map.insert(pid.as_u32(), proc_.name().to_string_lossy().to_string());
         }
+    }
+
+    // Native iphlpapi.dll fast path (< 0.3ms, zero netstat.exe spawn)
+    if let Some(native_conns) = crate::win_telemetry::get_network_connections_native(&pid_map) {
+        return Ok(native_conns);
     }
 
     let mut cmd = Command::new(sysbin::system32_exe("netstat.exe"));
@@ -1649,82 +1748,98 @@ fn ping_host_ms(host: &str) -> Option<u32> {
 }
 
 pub fn get_network_diagnostics() -> NetworkDiagnostics {
-    let mut wifi_connected = false;
-    let mut ssid = String::new();
-    let mut signal_percent: Option<u8> = None;
-    let mut radio_type = String::new();
-    let mut rx_mbps = String::new();
-    let mut tx_mbps = String::new();
-
-    let mut wlan_cmd = Command::new(sysbin::system32_exe("netsh.exe"));
-    wlan_cmd.args(["wlan", "show", "interfaces"]);
-    #[cfg(windows)]
-    wlan_cmd.creation_flags(CREATE_NO_WINDOW);
-
-    if let Ok(out) = wlan_cmd.output() {
-        let text = String::from_utf8_lossy(&out.stdout);
-        for line in text.lines() {
-            if let Some((k, v)) = line.split_once(':') {
-                let key = k.trim().to_lowercase();
-                let val = v.trim().to_string();
-                let val_low = val.to_lowercase();
-                if matches!(key.as_str(), "state" | "status" | "keadaan" | "état" | "estado" | "zustand") {
-                    if (val_low.contains("connected")
-                        || val_low.contains("terhubung")
-                        || val_low.contains("verbunden")
-                        || val_low.contains("connecté")
-                        || val_low.contains("conectado"))
-                        && !(val_low.contains("disconnected")
-                            || val_low.contains("terputus")
-                            || val_low.contains("tidak terhubung")
-                            || val_low.contains("getrennt")
-                            || val_low.contains("déconnecté")
-                            || val_low.contains("desconectado"))
-                    {
-                        wifi_connected = true;
-                    }
-                } else if key == "ssid" && ssid.is_empty() && !val.is_empty() {
-                    ssid = val;
-                } else if matches!(key.as_str(), "signal" | "sinyal" | "señal" | "stärke") {
-                    signal_percent = val.trim_end_matches('%').trim().parse::<u8>().ok();
-                } else if key.contains("radio") || key.contains("tipe radio") || key.contains("jenis radio") {
-                    radio_type = val;
-                } else if key.starts_with("receive rate") || key.contains("kecepatan terima") || key.contains("empfangsrate") {
-                    rx_mbps = format!("{} Mbps", val);
-                } else if key.starts_with("transmit rate") || key.contains("kecepatan kirim") || key.contains("übertragungsrate") {
-                    tx_mbps = format!("{} Mbps", val);
-                }
-            }
-        }
-        // Fallback: if SSID + signal were parsed even on an unknown locale's State label, treat as connected
-        if !wifi_connected && !ssid.is_empty() && signal_percent.is_some() {
-            wifi_connected = true;
-        }
-    }
-
     let gw_script = r#"
 $cfg = Get-NetIPConfiguration -ErrorAction SilentlyContinue | Where-Object { $_.IPv4DefaultGateway -ne $null } | Select-Object -First 1
 $gw = if ($cfg) { [string]$cfg.IPv4DefaultGateway.NextHop } else { "-" }
 $dns = if ($cfg) { ($cfg.DNSServer.ServerAddresses | Where-Object { $_ -match '^\d+\.' } | Select-Object -Unique) -join "," } else { "" }
 Write-Output "$gw|$dns"
 "#;
-    let mut gateway = "-".to_string();
-    let mut dns_servers: Vec<String> = Vec::new();
-    if let Ok(out) = run_hidden_powershell(gw_script) {
-        if let Some((g, d)) = out.trim().split_once('|') {
-            if !g.is_empty() {
-                gateway = g.to_string();
-            }
-            dns_servers = d
-                .split(',')
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .collect();
-        }
-    }
 
-    let ping_cloudflare_ms = ping_host_ms("1.1.1.1");
-    let ping_google_ms = ping_host_ms("8.8.8.8");
+    // Run Wi-Fi info, gateway/DNS, and both ICMP pings concurrently (~4x faster wall time)
+    let (wifi_res, gw_res, ping_cloudflare_ms, ping_google_ms) = std::thread::scope(|s| {
+        let h_wifi = s.spawn(|| {
+            let mut wifi_connected = false;
+            let mut ssid = String::new();
+            let mut signal_percent: Option<u8> = None;
+            let mut radio_type = String::new();
+            let mut rx_mbps = String::new();
+            let mut tx_mbps = String::new();
+
+            let mut wlan_cmd = Command::new(sysbin::system32_exe("netsh.exe"));
+            wlan_cmd.args(["wlan", "show", "interfaces"]);
+            #[cfg(windows)]
+            wlan_cmd.creation_flags(CREATE_NO_WINDOW);
+
+            if let Ok(out) = wlan_cmd.output() {
+                let text = String::from_utf8_lossy(&out.stdout);
+                for line in text.lines() {
+                    if let Some((k, v)) = line.split_once(':') {
+                        let key = k.trim().to_lowercase();
+                        let val = v.trim().to_string();
+                        let val_low = val.to_lowercase();
+                        if matches!(key.as_str(), "state" | "status" | "keadaan" | "état" | "estado" | "zustand") {
+                            if (val_low.contains("connected")
+                                || val_low.contains("terhubung")
+                                || val_low.contains("verbunden")
+                                || val_low.contains("connecté")
+                                || val_low.contains("conectado"))
+                                && !(val_low.contains("disconnected")
+                                    || val_low.contains("terputus")
+                                    || val_low.contains("tidak terhubung")
+                                    || val_low.contains("getrennt")
+                                    || val_low.contains("déconnecté")
+                                    || val_low.contains("desconectado"))
+                            {
+                                wifi_connected = true;
+                            }
+                        } else if key == "ssid" && ssid.is_empty() && !val.is_empty() {
+                            ssid = val;
+                        } else if matches!(key.as_str(), "signal" | "sinyal" | "señal" | "stärke") {
+                            signal_percent = val.trim_end_matches('%').trim().parse::<u8>().ok();
+                        } else if key.contains("radio") || key.contains("tipe radio") || key.contains("jenis radio") {
+                            radio_type = val;
+                        } else if key.starts_with("receive rate") || key.contains("kecepatan terima") || key.contains("empfangsrate") {
+                            rx_mbps = format!("{} Mbps", val);
+                        } else if key.starts_with("transmit rate") || key.contains("kecepatan kirim") || key.contains("übertragungsrate") {
+                            tx_mbps = format!("{} Mbps", val);
+                        }
+                    }
+                }
+                if !wifi_connected && !ssid.is_empty() && signal_percent.is_some() {
+                    wifi_connected = true;
+                }
+            }
+            (wifi_connected, ssid, signal_percent, radio_type, rx_mbps, tx_mbps)
+        });
+        let h_gw = s.spawn(|| {
+            let mut gateway = "-".to_string();
+            let mut dns_servers: Vec<String> = Vec::new();
+            if let Ok(out) = run_hidden_powershell(gw_script) {
+                if let Some((g, d)) = out.trim().split_once('|') {
+                    if !g.is_empty() {
+                        gateway = g.to_string();
+                    }
+                    dns_servers = d
+                        .split(',')
+                        .map(|p| p.trim().to_string())
+                        .filter(|p| !p.is_empty())
+                        .collect();
+                }
+            }
+            (gateway, dns_servers)
+        });
+        let h_cf = s.spawn(|| ping_host_ms("1.1.1.1"));
+        let h_gg = s.spawn(|| ping_host_ms("8.8.8.8"));
+        (
+            h_wifi.join().unwrap_or_default(),
+            h_gw.join().unwrap_or_else(|_| ("-".into(), Vec::new())),
+            h_cf.join().ok().flatten(),
+            h_gg.join().ok().flatten(),
+        )
+    });
+
+    let (wifi_connected, ssid, signal_percent, radio_type, rx_mbps, tx_mbps) = wifi_res;
+    let (gateway, dns_servers) = gw_res;
 
     NetworkDiagnostics {
         wifi_connected,
@@ -1772,14 +1887,28 @@ if ($null -eq $events) { Write-Output "[]" } else { ConvertTo-Json -Compress -In
 
 pub async fn inspect_file_security(path_str: String) -> Result<FileSecurityReport, String> {
     let path_clone = path_str.trim().trim_matches('"').to_string();
+    if crate::sysbin::is_unsafe_unc_or_control_path(&path_clone) {
+        return Err(tr(
+            "Path jaringan (UNC) atau karakter kontrol tidak diizinkan.",
+            "Network (UNC) or control-character paths are not allowed.",
+        )
+        .into());
+    }
     let base_report = tauri::async_runtime::spawn_blocking(move || -> Result<FileSecurityReport, String> {
         let p = Path::new(&path_clone);
-        if !p.exists() || !p.is_file() {
+        if !p.exists() || !p.is_file() || crate::storage::is_reparse_point(p) {
             return Err(if is_en() {
                 format!("File not found: {}", path_clone)
             } else {
                 format!("File tidak ditemukan: {}", path_clone)
             });
+        }
+        if crate::storage::is_cloud_only_path(p) {
+            return Err(tr(
+                "File hanya berada di cloud (placeholder OneDrive) dan tidak diunduh otomatis.",
+                "File is cloud-only (OneDrive placeholder) and will not be downloaded automatically.",
+            )
+            .into());
         }
         let meta = fs::metadata(p).map_err(|e| {
             if is_en() {
@@ -1789,6 +1918,14 @@ pub async fn inspect_file_security(path_str: String) -> Result<FileSecurityRepor
             }
         })?;
         let size_bytes = meta.len();
+        const MAX_SCAN_FILE_BYTES: u64 = 2_147_483_648; // 2 GB cap
+        if size_bytes > MAX_SCAN_FILE_BYTES {
+            return Err(tr(
+                "Ukuran file melebihi batas pemindaian 2 GB.",
+                "File size exceeds the 2 GB scanning limit.",
+            )
+            .into());
+        }
         let file_name = p
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
@@ -2041,8 +2178,15 @@ pub fn block_app_firewall(exe_path: &str) -> Result<String, String> {
         .into());
     }
     let trimmed = exe_path.trim().trim_matches('"').trim();
+    if crate::sysbin::is_unsafe_unc_or_control_path(trimmed) {
+        return Err(tr(
+            "Path jaringan (UNC) atau karakter kontrol tidak diizinkan.",
+            "Network (UNC) or control-character paths are not allowed.",
+        )
+        .into());
+    }
     let p = Path::new(trimmed);
-    if !p.exists() || !p.is_file() {
+    if !p.is_absolute() || !p.exists() || !p.is_file() || crate::storage::is_reparse_point(p) {
         return Err(if is_en() {
             format!("Executable file not found: {}", trimmed)
         } else {
@@ -2298,5 +2442,42 @@ Antarmuka: 192.168.1.10 --- 0xc
         assert_eq!(devs.len(), 1);
         assert_eq!(devs[0].ip, "192.168.1.1");
         assert_eq!(devs[0].interface_ip, "192.168.1.10");
+    }
+
+    #[test]
+    fn startup_reg_allowlist_blocks_arbitrary_keys() {
+        assert!(is_allowed_startup_reg_subkey(
+            "User",
+            r"Software\Microsoft\Windows\CurrentVersion\Run"
+        ));
+        assert!(is_allowed_startup_reg_subkey(
+            "Machine",
+            r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run"
+        ));
+        assert!(!is_allowed_startup_reg_subkey(
+            "Machine",
+            r"SOFTWARE\Microsoft\Windows Defender\Exclusions"
+        ));
+        assert!(!is_allowed_startup_reg_subkey(
+            "User",
+            r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options"
+        ));
+        assert!(!is_allowed_startup_reg_subkey(
+            "Other",
+            r"Software\Microsoft\Windows\CurrentVersion\Run"
+        ));
+    }
+
+    #[test]
+    fn startup_file_removal_rejects_outside_startup_folder() {
+        let tmp_file = std::env::temp_dir().join(format!(
+            "mydevice-startup-guard-{}.txt",
+            std::process::id()
+        ));
+        let _ = fs::write(&tmp_file, "test");
+        let id = format!("FILE|{}", tmp_file.to_string_lossy());
+        assert!(remove_startup_item(&id).is_err());
+        assert!(tmp_file.exists());
+        let _ = fs::remove_file(&tmp_file);
     }
 }

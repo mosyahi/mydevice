@@ -8,6 +8,7 @@ import {
   Cpu,
   Flame,
   HardDrive,
+  Lock,
   Maximize2,
   MemoryStick,
   Monitor,
@@ -21,7 +22,7 @@ import type {
   SystemSnapshot,
   WidgetRuntimeConfig,
 } from "../types";
-import { formatBytes, formatSpeed, formatTemp } from "../utils/format";
+import { formatSpeed, formatTemp } from "../utils/format";
 
 const DEFAULT_WIDGET_CONFIG: WidgetRuntimeConfig = {
   style: "classic",
@@ -88,6 +89,14 @@ export const WidgetHud: React.FC = () => {
   const [trimBadge, setTrimBadge] = useState<string | null>(null);
   const [batReport, setBatReport] = useState<BatteryHealthReport | null>(null);
 
+  // Enable true transparent WebView2 surface for Mini HUD window
+  useEffect(() => {
+    document.documentElement.classList.add("widget-mode");
+    return () => {
+      document.documentElement.classList.remove("widget-mode");
+    };
+  }, []);
+
   useEffect(() => {
     document.documentElement.setAttribute("data-accent", cfg.theme);
     document.documentElement.classList.toggle("light-theme", cfg.lightMode);
@@ -98,6 +107,20 @@ export const WidgetHud: React.FC = () => {
     let unlistenVis: (() => void) | null = null;
     let unlistenLang: (() => void) | null = null;
     let unlistenCfg: (() => void) | null = null;
+
+    // Pull authoritative config on mount so cold-created widgets never miss initial emit
+    api
+      .getWidgetConfig()
+      .then((serverCfg) => {
+        if (!disposed && serverCfg) {
+          setCfg((prev) => ({
+            ...prev,
+            ...serverCfg,
+            metrics: { ...prev.metrics, ...(serverCfg.metrics || {}) },
+          }));
+        }
+      })
+      .catch(() => {});
 
     const win = getCurrentWebviewWindow();
     win
@@ -181,16 +204,21 @@ export const WidgetHud: React.FC = () => {
     };
   }, [visible]);
 
-  // Poll battery wattage only when power style is active & visible
+  // Poll battery wattage only when power style is active & visible (with inFlight guard)
   useEffect(() => {
     if (!visible || cfg.style !== "power") return;
     let active = true;
+    let inFlight = false;
     const loadBat = async () => {
+      if (inFlight) return;
+      inFlight = true;
       try {
         const rep = await api.getBatteryHealth(false);
         if (active) setBatReport(rep);
       } catch {
         // silent
+      } finally {
+        inFlight = false;
       }
     };
     loadBat();
@@ -206,7 +234,8 @@ export const WidgetHud: React.FC = () => {
     setTrimming(true);
     try {
       const res = await api.trimRam();
-      setTrimBadge(`+${formatBytes(res.freedBytes, 0)}`);
+      const mb = res.freedBytes / 1_048_576;
+      setTrimBadge(`+${mb >= 1024 ? `${(mb / 1024).toFixed(1)}G` : `${Math.round(mb)}M`}`);
       window.setTimeout(() => setTrimBadge(null), 2600);
     } catch {
       // silent
@@ -217,23 +246,68 @@ export const WidgetHud: React.FC = () => {
 
   const en = cfg.language === "en";
   const m = cfg.metrics;
+  const isLight = cfg.lightMode;
   const alpha = (Math.min(100, Math.max(70, cfg.opacity)) / 100).toFixed(2);
+
+  // Use explicit hex colors so html.light-theme slate inversion never causes white-on-white text
   const bgStyle: React.CSSProperties = {
-    backgroundColor: cfg.lightMode
+    backgroundColor: isLight
       ? `rgba(248, 250, 252, ${alpha})`
       : `rgba(14, 18, 26, ${alpha})`,
   };
-  const cardCls = cfg.lightMode
-    ? "bg-white/80 border-slate-300/80 text-slate-900"
+  const rootTextCls = isLight ? "text-[#0f172a]" : "text-[#eef2f7]";
+  const cardCls = isLight
+    ? "bg-white/85 border-[#cbd5e1] text-[#0f172a]"
     : "bg-[#151b26]/90 border-[#242d3e] text-[#eef2f7]";
-  const textSubCls = cfg.lightMode ? "text-slate-600" : "text-[#8a97ad]";
-  const borderCls = cfg.lightMode ? "border-slate-300/80" : "border-[#2a3345]";
-  const headerTextCls = cfg.lightMode ? "text-slate-800" : "text-[#dce2ec]";
+  const textSubCls = isLight ? "text-[#475569]" : "text-[#8a97ad]";
+  const borderCls = isLight ? "border-[#cbd5e1]" : "border-[#2a3345]";
+  const headerTextCls = isLight ? "text-[#1e293b]" : "text-[#dce2ec]";
+  const iconBtnCls = isLight
+    ? "p-1 rounded hover:bg-[#e2e8f0] text-[#475569] hover:text-[#0f172a] cursor-pointer"
+    : "p-1 rounded hover:bg-[#1e2636] text-[#95a2b8] hover:text-white cursor-pointer";
+  const iconCloseCls = isLight
+    ? "p-1 rounded hover:bg-[#fee2e2] text-[#475569] hover:text-[#dc2626] cursor-pointer"
+    : "p-1 rounded hover:bg-[#1e2636] text-[#95a2b8] hover:text-rose-400 cursor-pointer";
 
   const primaryTemp = snap?.temperatures?.[0]?.celsius ?? null;
   const gpuPct = snap?.gpu?.utilizationPercent ?? null;
   const gpuVramMb = snap?.gpu?.memoryUsedMb ?? null;
   const batPct = snap?.battery?.percent ?? null;
+
+  const renderHeaderActions = (pill = false) => {
+    if (cfg.clickThrough) {
+      return (
+        <span
+          title={en ? "Click-Through Locked" : "Terkunci (Tembus Klik)"}
+          className={`flex items-center gap-1 text-[9px] font-semibold px-1.5 py-0.5 rounded ${
+            isLight
+              ? "bg-[#fef3c7] text-[#b45309] border border-[#fcd34d]"
+              : "bg-amber-500/15 text-amber-300 border border-amber-500/35"
+          }`}
+        >
+          <Lock className="w-2.5 h-2.5" />
+        </span>
+      );
+    }
+    return (
+      <div className="flex items-center gap-0.5 shrink-0">
+        <button
+          onClick={() => api.showMainWindow()}
+          title={en ? "Open MyDevice" : "Buka MyDevice"}
+          className={`${iconBtnCls} ${pill ? "rounded-full" : ""}`}
+        >
+          <Maximize2 className="w-3 h-3" />
+        </button>
+        <button
+          onClick={() => api.setWidgetVisible(false).catch(() => {})}
+          title={en ? "Close Widget" : "Tutup Widget"}
+          className={`${iconCloseCls} ${pill ? "rounded-full" : ""}`}
+        >
+          <X className="w-3 h-3" />
+        </button>
+      </div>
+    );
+  };
 
   const renderSparkline = () => {
     const w = 316;
@@ -248,12 +322,17 @@ export const WidgetHud: React.FC = () => {
         })
         .join(" ");
     };
+    const cpuStroke = isLight ? "#0284c7" : "#22d3ee";
+    const ramStroke = isLight ? "#059669" : "#34d399";
     return (
-      <svg viewBox={`0 0 ${w} ${h}`} className="w-full h-11 rounded-md bg-black/20">
-        <polyline fill="none" stroke="#22d3ee" strokeWidth="1.8" points={toPts(cpuSeries)} />
+      <svg
+        viewBox={`0 0 ${w} ${h}`}
+        className={`w-full h-11 rounded-md ${isLight ? "bg-[#e2e8f0]/75" : "bg-black/25"}`}
+      >
+        <polyline fill="none" stroke={cpuStroke} strokeWidth="1.8" points={toPts(cpuSeries)} />
         <polyline
           fill="none"
-          stroke="#34d399"
+          stroke={ramStroke}
           strokeWidth="1.4"
           strokeDasharray="3 2"
           points={toPts(ramSeries)}
@@ -268,60 +347,60 @@ export const WidgetHud: React.FC = () => {
       <div
         style={bgStyle}
         data-tauri-drag-region
-        className={`h-screen w-screen border ${borderCls} rounded-full px-3.5 flex items-center justify-between gap-2 select-none overflow-hidden cursor-move ${
-          cfg.lightMode ? "text-slate-900" : "text-[#eef2f7]"
-        }`}
+        className={`h-screen w-screen border ${borderCls} rounded-full px-3.5 flex items-center justify-between gap-2 select-none overflow-hidden cursor-move ${rootTextCls}`}
       >
-        <div data-tauri-drag-region className="flex items-center gap-2.5 text-[11px] font-mono min-w-0 overflow-hidden">
-          <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
+        <div
+          data-tauri-drag-region
+          className="flex items-center gap-2.5 text-[11px] font-mono min-w-0 overflow-hidden"
+        >
+          <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
           {m.cpu && (
             <span className="whitespace-nowrap">
-              <span className="text-cyan-400 font-semibold">CPU</span>{" "}
+              <span className={`font-semibold ${isLight ? "text-[#0284c7]" : "text-cyan-400"}`}>
+                CPU
+              </span>{" "}
               {snap ? `${snap.cpuUsage.toFixed(0)}%` : "--"}
             </span>
           )}
           {m.ram && (
             <span className="whitespace-nowrap">
-              <span className="text-emerald-400 font-semibold">RAM</span>{" "}
+              <span className={`font-semibold ${isLight ? "text-[#059669]" : "text-emerald-400"}`}>
+                RAM
+              </span>{" "}
               {snap ? `${snap.memoryPercent.toFixed(0)}%` : "--"}
             </span>
           )}
           {m.gpu && (
             <span className="whitespace-nowrap">
-              <span className="text-violet-400 font-semibold">GPU</span>{" "}
+              <span className={`font-semibold ${isLight ? "text-[#4f46e5]" : "text-violet-400"}`}>
+                GPU
+              </span>{" "}
               {gpuPct != null ? `${gpuPct.toFixed(0)}%` : "N/A"}
             </span>
           )}
           {m.temp && (
-            <span className="whitespace-nowrap text-amber-400 font-semibold">
+            <span
+              className={`whitespace-nowrap font-semibold ${
+                isLight ? "text-[#d97706]" : "text-amber-400"
+              }`}
+            >
               {formatTemp(primaryTemp, cfg.tempUnit)}
             </span>
           )}
           {m.bat && batPct != null && (
-            <span className="whitespace-nowrap opacity-85">{batPct}%</span>
+            <span className={`whitespace-nowrap ${textSubCls}`}>{batPct}%</span>
           )}
           {m.net && snap && (
-            <span className="whitespace-nowrap text-sky-400 text-[10px]">
+            <span
+              className={`whitespace-nowrap text-[10px] ${
+                isLight ? "text-[#0284c7]" : "text-sky-400"
+              }`}
+            >
               ↓{formatSpeed(snap.netRxBytesPerSec)}
             </span>
           )}
         </div>
-        <div className="flex items-center gap-0.5 shrink-0">
-          <button
-            onClick={() => api.showMainWindow()}
-            title={en ? "Open MyDevice" : "Buka MyDevice"}
-            className="p-1 rounded-full hover:bg-white/10 text-slate-400 hover:text-white cursor-pointer"
-          >
-            <Maximize2 className="w-3 h-3" />
-          </button>
-          <button
-            onClick={() => api.setWidgetVisible(false).catch(() => {})}
-            title={en ? "Close Widget" : "Tutup Widget"}
-            className="p-1 rounded-full hover:bg-white/10 text-slate-400 hover:text-rose-400 cursor-pointer"
-          >
-            <X className="w-3 h-3" />
-          </button>
-        </div>
+        {renderHeaderActions(true)}
       </div>
     );
   }
@@ -331,42 +410,34 @@ export const WidgetHud: React.FC = () => {
     return (
       <div
         style={bgStyle}
-        className={`h-screen w-screen border ${borderCls} flex flex-col justify-between p-3 select-none overflow-hidden ${
-          cfg.lightMode ? "text-slate-900" : "text-[#eef2f7]"
-        }`}
+        className={`h-screen w-screen border ${borderCls} rounded-xl flex flex-col justify-between p-3 select-none overflow-hidden ${rootTextCls}`}
       >
         <div
           data-tauri-drag-region
           className={`flex items-center justify-between cursor-move pb-1.5 border-b ${borderCls}`}
         >
           <div data-tauri-drag-region className="flex items-center gap-1.5 min-w-0">
-            <Flame className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-            <span data-tauri-drag-region className={`text-[11px] font-bold tracking-wide truncate ${headerTextCls}`}>
+            <Flame className={`w-3.5 h-3.5 shrink-0 ${isLight ? "text-[#0284c7]" : "text-cyan-400"}`} />
+            <span
+              data-tauri-drag-region
+              className={`text-[11px] font-bold tracking-wide truncate ${headerTextCls}`}
+            >
               GAMER HUD
             </span>
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
+            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
           </div>
-          <div className="flex items-center gap-1">
-            <button
-              onClick={() => api.showMainWindow()}
-              className="p-1 rounded hover:bg-white/10 text-slate-400 hover:text-white cursor-pointer"
-            >
-              <Maximize2 className="w-3 h-3" />
-            </button>
-            <button
-              onClick={() => api.setWidgetVisible(false).catch(() => {})}
-              className="p-1 rounded hover:bg-white/10 text-slate-400 hover:text-rose-400 cursor-pointer"
-            >
-              <X className="w-3 h-3" />
-            </button>
-          </div>
+          {renderHeaderActions(false)}
         </div>
 
         <div className="grid grid-cols-3 gap-1.5 pt-2">
           {m.cpu && (
             <div className={`rounded-lg border px-2 py-1.5 ${cardCls}`}>
               <div className={`text-[9px] font-semibold ${textSubCls}`}>CPU</div>
-              <div className="text-sm font-bold text-cyan-400 tabular-nums">
+              <div
+                className={`text-sm font-bold tabular-nums ${
+                  isLight ? "text-[#0284c7]" : "text-cyan-400"
+                }`}
+              >
                 {snap ? `${snap.cpuUsage.toFixed(0)}%` : "--"}
               </div>
               <div className={`text-[9px] font-mono ${textSubCls}`}>
@@ -377,7 +448,11 @@ export const WidgetHud: React.FC = () => {
           {m.gpu && (
             <div className={`rounded-lg border px-2 py-1.5 ${cardCls}`}>
               <div className={`text-[9px] font-semibold ${textSubCls}`}>GPU</div>
-              <div className="text-sm font-bold text-violet-400 tabular-nums">
+              <div
+                className={`text-sm font-bold tabular-nums ${
+                  isLight ? "text-[#4f46e5]" : "text-violet-400"
+                }`}
+              >
                 {gpuPct != null ? `${gpuPct.toFixed(0)}%` : "N/A"}
               </div>
               <div className={`text-[9px] font-mono truncate ${textSubCls}`}>
@@ -392,7 +467,11 @@ export const WidgetHud: React.FC = () => {
           {m.ram && (
             <div className={`rounded-lg border px-2 py-1.5 ${cardCls}`}>
               <div className={`text-[9px] font-semibold ${textSubCls}`}>RAM</div>
-              <div className="text-sm font-bold text-emerald-400 tabular-nums">
+              <div
+                className={`text-sm font-bold tabular-nums ${
+                  isLight ? "text-[#059669]" : "text-emerald-400"
+                }`}
+              >
                 {snap ? `${snap.memoryPercent.toFixed(0)}%` : "--"}
               </div>
               <div className={`text-[9px] font-mono ${textSubCls}`}>
@@ -407,23 +486,27 @@ export const WidgetHud: React.FC = () => {
         <div className="flex items-center justify-between pt-1.5 gap-2">
           <div className={`flex items-center gap-2 text-[10px] font-mono ${textSubCls}`}>
             {m.temp && (
-              <span className="text-amber-400 font-semibold">
+              <span className={`font-semibold ${isLight ? "text-[#d97706]" : "text-amber-400"}`}>
                 {formatTemp(primaryTemp, cfg.tempUnit)}
               </span>
             )}
             {m.bat && batPct != null && <span>{batPct}%</span>}
             {m.net && snap && (
-              <span className="text-sky-400">↓{formatSpeed(snap.netRxBytesPerSec)}</span>
+              <span className={isLight ? "text-[#0284c7]" : "text-sky-400"}>
+                ↓{formatSpeed(snap.netRxBytesPerSec)}
+              </span>
             )}
           </div>
-          <button
-            onClick={handleTrimRam}
-            disabled={trimming}
-            className="px-2.5 py-1 rounded-md text-[10px] font-bold text-white cursor-pointer disabled:opacity-60 shrink-0"
-            style={{ backgroundColor: "var(--accent-hex)" }}
-          >
-            {trimBadge ? trimBadge : trimming ? "..." : "Trim RAM"}
-          </button>
+          {!cfg.clickThrough && (
+            <button
+              onClick={handleTrimRam}
+              disabled={trimming}
+              className="px-2.5 py-1 rounded-md text-[10px] font-bold text-white cursor-pointer disabled:opacity-60 shrink-0"
+              style={{ backgroundColor: "var(--accent-hex)" }}
+            >
+              {trimBadge ? trimBadge : trimming ? "..." : "Trim RAM"}
+            </button>
+          )}
         </div>
       </div>
     );
@@ -432,58 +515,47 @@ export const WidgetHud: React.FC = () => {
   // ==================== 3. POWER & THERMAL ====================
   if (cfg.style === "power") {
     const wattText =
-      batReport?.powerWatts != null
-        ? `${Math.abs(batReport.powerWatts).toFixed(1)} W`
-        : "-";
+      batReport?.powerWatts != null ? `${Math.abs(batReport.powerWatts).toFixed(1)} W` : "-";
     const voltText =
-      batReport?.voltageMv != null
-        ? `${(batReport.voltageMv / 1000).toFixed(2)} V`
-        : "-";
-    const statusLabel = batReport?.drainLevel === "ac"
-      ? "AC Bypass"
-      : batReport?.drainLevel === "charging"
-      ? en ? "Charging" : "Mengisi"
-      : snap?.battery?.isCharging
-      ? en ? "Charging" : "Mengisi"
-      : en ? "Battery" : "Baterai";
+      batReport?.voltageMv != null ? `${(batReport.voltageMv / 1000).toFixed(2)} V` : "-";
+    const statusLabel =
+      batReport && !batReport.hasBattery
+        ? "AC Power"
+        : batReport?.hasBattery && batReport.drainLevel === "ac" && (batReport.powerWatts ?? 0) <= 0.01
+        ? "AC Bypass"
+        : batReport?.drainLevel === "charging" ||
+          (batReport == null && snap?.battery?.isCharging)
+        ? en
+          ? "Charging"
+          : "Mengisi"
+        : en
+        ? "Battery"
+        : "Baterai";
 
     return (
       <div
         style={bgStyle}
-        className={`h-screen w-screen border ${borderCls} flex flex-col justify-between p-3 select-none overflow-hidden ${
-          cfg.lightMode ? "text-slate-900" : "text-[#eef2f7]"
-        }`}
+        className={`h-screen w-screen border ${borderCls} rounded-xl flex flex-col justify-between p-3 select-none overflow-hidden ${rootTextCls}`}
       >
         <div
           data-tauri-drag-region
           className={`flex items-center justify-between cursor-move pb-1.5 border-b ${borderCls}`}
         >
           <div data-tauri-drag-region className="flex items-center gap-1.5 min-w-0">
-            <Zap className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+            <Zap className={`w-3.5 h-3.5 shrink-0 ${isLight ? "text-[#059669]" : "text-emerald-400"}`} />
             <span data-tauri-drag-region className={`text-[11px] font-bold truncate ${headerTextCls}`}>
               POWER &amp; THERMAL
             </span>
           </div>
-          <div className="flex items-center gap-1">
-            <button
-              onClick={() => api.showMainWindow()}
-              className="p-1 rounded hover:bg-white/10 text-slate-400 hover:text-white cursor-pointer"
-            >
-              <Maximize2 className="w-3 h-3" />
-            </button>
-            <button
-              onClick={() => api.setWidgetVisible(false).catch(() => {})}
-              className="p-1 rounded hover:bg-white/10 text-slate-400 hover:text-rose-400 cursor-pointer"
-            >
-              <X className="w-3 h-3" />
-            </button>
-          </div>
+          {renderHeaderActions(false)}
         </div>
 
         <div className="grid grid-cols-2 gap-2 pt-2">
           <div className={`rounded-lg border px-2.5 py-2 ${cardCls}`}>
             <div className={`flex items-center gap-1 text-[9px] font-semibold ${textSubCls}`}>
-              <BatteryCharging className="w-3 h-3 text-emerald-400" />
+              <BatteryCharging
+                className={`w-3 h-3 ${isLight ? "text-[#059669]" : "text-emerald-400"}`}
+              />
               {statusLabel}
             </div>
             <div className="text-lg font-bold tabular-nums leading-tight mt-0.5">
@@ -492,10 +564,14 @@ export const WidgetHud: React.FC = () => {
           </div>
           <div className={`rounded-lg border px-2.5 py-2 ${cardCls}`}>
             <div className={`flex items-center gap-1 text-[9px] font-semibold ${textSubCls}`}>
-              <Zap className="w-3 h-3 text-amber-400" />
+              <Zap className={`w-3 h-3 ${isLight ? "text-[#d97706]" : "text-amber-400"}`} />
               {en ? "Live Power" : "Daya Watt"}
             </div>
-            <div className="text-lg font-bold text-amber-400 tabular-nums leading-tight mt-0.5">
+            <div
+              className={`text-lg font-bold tabular-nums leading-tight mt-0.5 ${
+                isLight ? "text-[#d97706]" : "text-amber-400"
+              }`}
+            >
               {wattText}
             </div>
           </div>
@@ -503,12 +579,14 @@ export const WidgetHud: React.FC = () => {
 
         <div className="grid grid-cols-3 gap-1.5 pt-2 text-[10px] font-mono">
           <div className={`rounded-md border px-2 py-1 ${cardCls}`}>
-            <div className={`text-[9px] ${textSubCls}`}>{en ? "Volt" : "Volt"}</div>
+            <div className={`text-[9px] ${textSubCls}`}>Volt</div>
             <div className="font-bold tabular-nums">{voltText}</div>
           </div>
           <div className={`rounded-md border px-2 py-1 ${cardCls}`}>
             <div className={`text-[9px] ${textSubCls}`}>{en ? "Temp" : "Suhu"}</div>
-            <div className="font-bold text-cyan-400 tabular-nums">
+            <div
+              className={`font-bold tabular-nums ${isLight ? "text-[#0284c7]" : "text-cyan-400"}`}
+            >
               {formatTemp(primaryTemp, cfg.tempUnit)}
             </div>
           </div>
@@ -532,9 +610,7 @@ export const WidgetHud: React.FC = () => {
   return (
     <div
       style={bgStyle}
-      className={`h-screen w-screen border ${borderCls} flex flex-col justify-between p-3 select-none overflow-hidden ${
-        cfg.lightMode ? "text-slate-900" : "text-[#eef2f7]"
-      }`}
+      className={`h-screen w-screen border ${borderCls} rounded-xl flex flex-col justify-between p-3 select-none overflow-hidden ${rootTextCls}`}
     >
       {/* Draggable Header */}
       <div
@@ -550,26 +626,13 @@ export const WidgetHud: React.FC = () => {
           <span data-tauri-drag-region className={`text-[11px] font-semibold truncate ${headerTextCls}`}>
             {snap?.hostname || "MyDevice"}
           </span>
-          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
+          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
         </div>
         <div className="flex items-center gap-1">
           {m.bat && batPct != null && (
             <span className={`text-[10px] font-mono mr-1 ${textSubCls}`}>{batPct}%</span>
           )}
-          <button
-            onClick={() => api.showMainWindow()}
-            title={en ? "Open MyDevice" : "Buka MyDevice"}
-            className="p-1 rounded hover:bg-white/10 text-slate-400 hover:text-white cursor-pointer"
-          >
-            <Maximize2 className="w-3 h-3" />
-          </button>
-          <button
-            onClick={() => api.setWidgetVisible(false).catch(() => {})}
-            title={en ? "Close Widget" : "Tutup Widget"}
-            className="p-1 rounded hover:bg-white/10 text-slate-400 hover:text-rose-400 cursor-pointer"
-          >
-            <X className="w-3 h-3" />
-          </button>
+          {renderHeaderActions(false)}
         </div>
       </div>
 
@@ -578,7 +641,7 @@ export const WidgetHud: React.FC = () => {
         {m.cpu && (
           <div className={`rounded-lg border px-2.5 py-1.5 ${cardCls}`}>
             <div className={`flex items-center gap-1 text-[10px] font-medium ${textSubCls}`}>
-              <Cpu className="w-3 h-3 text-blue-400" /> CPU
+              <Cpu className={`w-3 h-3 ${isLight ? "text-[#2563eb]" : "text-blue-400"}`} /> CPU
             </div>
             <div className="text-sm font-bold tabular-nums mt-0.5">
               {snap ? `${snap.cpuUsage.toFixed(0)}%` : "--"}
@@ -588,7 +651,7 @@ export const WidgetHud: React.FC = () => {
         {m.ram && (
           <div className={`rounded-lg border px-2.5 py-1.5 ${cardCls}`}>
             <div className={`flex items-center gap-1 text-[10px] font-medium ${textSubCls}`}>
-              <MemoryStick className="w-3 h-3 text-emerald-400" /> RAM
+              <MemoryStick className={`w-3 h-3 ${isLight ? "text-[#059669]" : "text-emerald-400"}`} /> RAM
             </div>
             <div className="text-sm font-bold tabular-nums mt-0.5">
               {snap ? `${snap.memoryPercent.toFixed(0)}%` : "--"}
@@ -598,7 +661,7 @@ export const WidgetHud: React.FC = () => {
         {m.gpu && (
           <div className={`rounded-lg border px-2.5 py-1.5 ${cardCls}`}>
             <div className={`flex items-center gap-1 text-[10px] font-medium ${textSubCls}`}>
-              <Monitor className="w-3 h-3 text-violet-400" /> GPU
+              <Monitor className={`w-3 h-3 ${isLight ? "text-[#4f46e5]" : "text-violet-400"}`} /> GPU
             </div>
             <div className="text-sm font-bold tabular-nums mt-0.5">
               {gpuPct != null ? `${gpuPct.toFixed(0)}%` : "N/A"}
@@ -608,9 +671,14 @@ export const WidgetHud: React.FC = () => {
         {m.temp && (
           <div className={`rounded-lg border px-2.5 py-1.5 ${cardCls}`}>
             <div className={`flex items-center gap-1 text-[10px] font-medium ${textSubCls}`}>
-              <Thermometer className="w-3 h-3 text-amber-400" /> {en ? "Temp" : "Suhu"}
+              <Thermometer className={`w-3 h-3 ${isLight ? "text-[#d97706]" : "text-amber-400"}`} />{" "}
+              {en ? "Temp" : "Suhu"}
             </div>
-            <div className="text-sm font-bold text-amber-400 tabular-nums mt-0.5">
+            <div
+              className={`text-sm font-bold tabular-nums mt-0.5 ${
+                isLight ? "text-[#d97706]" : "text-amber-400"
+              }`}
+            >
               {formatTemp(primaryTemp, cfg.tempUnit)}
             </div>
           </div>
@@ -622,11 +690,11 @@ export const WidgetHud: React.FC = () => {
         <div className={`flex items-center justify-between text-[10px] pt-2 font-mono ${textSubCls}`}>
           {m.net ? (
             <div className="flex items-center gap-2">
-              <span className="flex items-center gap-0.5 text-sky-400">
+              <span className={`flex items-center gap-0.5 ${isLight ? "text-[#0284c7]" : "text-sky-400"}`}>
                 <ArrowDown className="w-3 h-3" />
                 {snap ? formatSpeed(snap.netRxBytesPerSec) : "0 B/s"}
               </span>
-              <span className="flex items-center gap-0.5 text-indigo-400">
+              <span className={`flex items-center gap-0.5 ${isLight ? "text-[#4f46e5]" : "text-indigo-400"}`}>
                 <ArrowUp className="w-3 h-3" />
                 {snap ? formatSpeed(snap.netTxBytesPerSec) : "0 B/s"}
               </span>
@@ -636,7 +704,7 @@ export const WidgetHud: React.FC = () => {
           )}
           {m.disk && (
             <span className="flex items-center gap-1 truncate">
-              <HardDrive className="w-3 h-3 text-amber-400 shrink-0" />
+              <HardDrive className={`w-3 h-3 shrink-0 ${isLight ? "text-[#d97706]" : "text-amber-400"}`} />
               {snap ? formatSpeed(snap.diskReadBytesPerSec + snap.diskWriteBytesPerSec) : "0 B/s"}
             </span>
           )}

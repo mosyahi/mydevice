@@ -55,6 +55,7 @@ pub struct MonitorState {
     pub has_nvidia_smi: Option<bool>,
     pub is_admin: bool,
     pub initialized: bool,
+    pub last_snapshot: Option<(Instant, SystemSnapshot)>,
 }
 
 impl MonitorState {
@@ -91,6 +92,7 @@ impl MonitorState {
             has_nvidia_smi: None,
             is_admin: false,
             initialized: false,
+            last_snapshot: None,
         }
     }
 
@@ -334,7 +336,11 @@ fn fetch_nvidia_gpu_metric(has_nvidia_cache: &mut Option<bool>) -> Option<GpuMet
         return None;
     }
 
-    let mut cmd = Command::new(sysbin::nvidia_smi_exe());
+    let Some(nvidia_smi) = sysbin::nvidia_smi_exe() else {
+        *has_nvidia_cache = Some(false);
+        return None;
+    };
+    let mut cmd = Command::new(nvidia_smi);
     cmd.args([
         "--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu",
         "--format=csv,noheader,nounits",
@@ -393,6 +399,14 @@ pub fn capture_snapshot(state: &Mutex<MonitorState>) -> Result<SystemSnapshot, S
     let mut guard = state
         .lock()
         .map_err(|_| "Gagal mengunci state monitor".to_string())?;
+
+    // Return cached snapshot within 750ms to eliminate double process scans and network delta corruption
+    // when Main Window and Mini HUD Widget poll concurrently.
+    if let Some((ts, ref cached)) = guard.last_snapshot {
+        if ts.elapsed().as_millis() < 750 {
+            return Ok(cached.clone());
+        }
+    }
 
     guard.ensure_initialized();
     if let Some((nv_opt, flag)) = polled_nvidia {
@@ -613,7 +627,7 @@ pub fn capture_snapshot(state: &Mutex<MonitorState>) -> Result<SystemSnapshot, S
         );
     }
 
-    Ok(SystemSnapshot {
+    let snapshot = SystemSnapshot {
         timestamp: Utc::now().timestamp_millis(),
         hostname: guard.cached_hostname.clone(),
         os_version: guard.cached_os_version.clone(),
@@ -644,7 +658,9 @@ pub fn capture_snapshot(state: &Mutex<MonitorState>) -> Result<SystemSnapshot, S
         gpu: guard.cached_gpu.clone(),
         temperatures,
         top_processes,
-    })
+    };
+    guard.last_snapshot = Some((Instant::now(), snapshot.clone()));
+    Ok(snapshot)
 }
 
 pub fn list_processes(state: &Mutex<MonitorState>) -> Result<Vec<ProcessEntry>, String> {

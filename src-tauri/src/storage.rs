@@ -9,6 +9,7 @@ use crate::win_telemetry::{
     empty_recycle_bin_native, is_process_elevated_native, query_recycle_bin_native,
     shell_execute_open_with_args,
 };
+#[cfg(not(windows))]
 use jwalk::WalkDir as JWalkDir;
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
@@ -326,42 +327,58 @@ fn dir_stats(paths: &[PathBuf]) -> (u64, usize) {
 }
 
 fn dir_stats_with_age(paths: &[PathBuf], min_age_secs: u64) -> (u64, usize) {
-    let mut total_bytes: u64 = 0;
-    let mut count: usize = 0;
-    for root in paths {
-        if !root.exists() || is_reparse_point(root) {
-            continue;
+    #[cfg(windows)]
+    {
+        let mut total_bytes: u64 = 0;
+        let mut count: usize = 0;
+        for root in paths {
+            if !root.exists() || is_reparse_point(root) {
+                continue;
+            }
+            let (b, c) = crate::win_telemetry::scan_dir_stats_native(root, min_age_secs);
+            total_bytes = total_bytes.saturating_add(b);
+            count += c;
         }
-        // Serial traversal inside dir_stats avoids Rayon global thread-pool deadlock
-        // when called from outer Rayon `into_par_iter()` (scan_cleaner_targets / scan_dev_project_junk).
-        // Prune NTFS junctions/reparse points to avoid double-counting or cycles.
-        for entry in JWalkDir::new(root)
-            .parallelism(jwalk::Parallelism::Serial)
-            .skip_hidden(false)
-            .follow_links(false)
-            .process_read_dir(|_depth, _path, _state, children| {
-                children.iter_mut().for_each(|res| {
-                    if let Ok(de) = res {
-                        if de.file_type().is_dir() && is_reparse_point(&de.path()) {
-                            de.read_children_path = None;
+        return (total_bytes, count);
+    }
+
+    #[cfg(not(windows))]
+    {
+        let mut total_bytes: u64 = 0;
+        let mut count: usize = 0;
+        let now = SystemTime::now();
+        for root in paths {
+            if !root.exists() || is_reparse_point(root) {
+                continue;
+            }
+            for entry in JWalkDir::new(root)
+                .parallelism(jwalk::Parallelism::Serial)
+                .skip_hidden(false)
+                .follow_links(false)
+                .into_iter()
+                .flatten()
+            {
+                if entry.file_type().is_file() {
+                    if let Ok(meta) = entry.metadata() {
+                        let old = if min_age_secs == 0 {
+                            true
+                        } else {
+                            meta.modified()
+                                .ok()
+                                .and_then(|m| now.duration_since(m).ok())
+                                .map(|age| age.as_secs() >= min_age_secs)
+                                .unwrap_or(false)
+                        };
+                        if old {
+                            total_bytes = total_bytes.saturating_add(meta.len());
+                            count += 1;
                         }
-                    }
-                });
-            })
-            .into_iter()
-            .flatten()
-        {
-            if entry.file_type().is_file() && !is_reparse_point(&entry.path()) {
-                if let Ok(meta) = entry.metadata() {
-                    if is_file_older_than(&meta, min_age_secs) {
-                        total_bytes = total_bytes.saturating_add(meta.len());
-                        count += 1;
                     }
                 }
             }
         }
+        (total_bytes, count)
     }
-    (total_bytes, count)
 }
 
 fn query_recycle_bin_stats() -> (u64, usize) {
@@ -371,12 +388,38 @@ fn query_recycle_bin_stats() -> (u64, usize) {
 
 pub fn scan_cleaner_targets() -> Vec<CleanerCategory> {
     let defs = build_cleaner_targets();
-    defs.into_par_iter()
-        .map(|def| {
+    // Flatten (category_idx, path) tasks so heavy multi-path categories (browser/dev caches)
+    // utilize all CPU cores evenly instead of stalling on one thread per category.
+    let mut path_tasks: Vec<(usize, PathBuf, u64)> = Vec::new();
+    for (idx, def) in defs.iter().enumerate() {
+        if !def.is_recycle_bin {
+            for p in &def.paths {
+                path_tasks.push((idx, p.clone(), def.min_age_secs));
+            }
+        }
+    }
+
+    let path_results: Vec<(usize, u64, usize)> = path_tasks
+        .into_par_iter()
+        .map(|(idx, p, age)| {
+            let (b, c) = dir_stats_with_age(&[p], age);
+            (idx, b, c)
+        })
+        .collect();
+
+    let mut totals = vec![(0u64, 0usize); defs.len()];
+    for (idx, b, c) in path_results {
+        totals[idx].0 = totals[idx].0.saturating_add(b);
+        totals[idx].1 += c;
+    }
+
+    defs.into_iter()
+        .enumerate()
+        .map(|(idx, def)| {
             let (size_bytes, file_count) = if def.is_recycle_bin {
                 query_recycle_bin_stats()
             } else {
-                dir_stats_with_age(&def.paths, def.min_age_secs)
+                totals[idx]
             };
 
             CleanerCategory {
@@ -398,19 +441,25 @@ pub fn scan_cleaner_targets() -> Vec<CleanerCategory> {
         .collect()
 }
 
-/// Fast single-pass estimator for Dashboard: scans only Safe non-admin user temp (>24h), crash dumps & browser caches
-/// (skips GPU shader caches, developer toolchains, Recycle Bin & Windows Update).
+/// Fast parallel estimator for Dashboard: scans only Safe non-admin user temp (>24h), crash dumps & browser caches.
 pub fn scan_quick_cleaner_bytes() -> u64 {
-    build_cleaner_targets()
+    let tasks: Vec<(PathBuf, u64)> = build_cleaner_targets()
         .into_iter()
         .filter(|d| !d.requires_admin && d.group == "system" && d.risk_level == "Safe" && !d.is_recycle_bin)
-        .map(|d| dir_stats_with_age(&d.paths, d.min_age_secs).0)
+        .flat_map(|d| {
+            let age = d.min_age_secs;
+            d.paths.into_iter().map(move |p| (p, age))
+        })
+        .collect();
+    tasks
+        .into_par_iter()
+        .map(|(p, age)| dir_stats_with_age(&[p], age).0)
         .sum()
 }
 
 /// Returns true if the path is a symlink or Windows NTFS reparse point / directory junction.
 /// Prevents symlink/junction traversal attacks inside %TEMP% or cleaner targets.
-fn is_reparse_point(path: &Path) -> bool {
+pub(crate) fn is_reparse_point(path: &Path) -> bool {
     let Ok(meta) = fs::symlink_metadata(path) else {
         return false;
     };
@@ -817,6 +866,13 @@ pub fn execute_clean(category_ids: Vec<String>) -> CleanResult {
 }
 
 pub fn analyze_storage_path(root_str: &str) -> Result<StorageAnalysis, String> {
+    if sysbin::is_unsafe_unc_or_control_path(root_str) {
+        return Err(tr(
+            "Path jaringan (UNC) atau karakter kontrol tidak diizinkan.",
+            "Network (UNC) or control-character paths are not allowed.",
+        )
+        .into());
+    }
     let start = Instant::now();
     let root = PathBuf::from(root_str);
     if !root.exists() {
@@ -827,65 +883,97 @@ pub fn analyze_storage_path(root_str: &str) -> Result<StorageAnalysis, String> {
         });
     }
 
-    let mut direct_children_sizes: HashMap<PathBuf, (u64, usize, bool)> = HashMap::new();
+    let mut direct_children_sizes: HashMap<std::ffi::OsString, (u64, usize, bool)> = HashMap::new();
     let mut largest_files: Vec<(u64, PathBuf)> = Vec::new();
     let mut total_bytes: u64 = 0;
-    let mut total_files: usize = 0;
-    let mut total_dirs: usize = 0;
+    let total_files: usize;
+    let total_dirs: usize;
 
-    for entry in JWalkDir::new(&root)
-        .skip_hidden(false)
-        .follow_links(false)
-        .process_read_dir(|_depth, _path, _state, children| {
-            children.iter_mut().for_each(|res| {
-                if let Ok(de) = res {
-                    if de.file_type().is_dir() && is_reparse_point(&de.path()) {
-                        de.read_children_path = None;
-                    }
-                }
-            });
-        })
-        .into_iter()
-        .flatten()
+    #[cfg(windows)]
     {
-        if entry.depth() == 0 {
-            continue;
-        }
-        let path = entry.path();
-        if entry.file_type().is_dir() {
-            total_dirs += 1;
-            if entry.depth() == 1 {
-                direct_children_sizes.entry(path).or_insert((0, 0, true));
-            }
-            continue;
-        }
-        if entry.file_type().is_file() {
-            let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+        let (files, dirs) = crate::win_telemetry::walk_local_files_native(&root, &|_| false);
+        total_dirs = dirs;
+        total_files = files.len();
+        for f in files {
+            let size = f.size;
             total_bytes = total_bytes.saturating_add(size);
-            total_files += 1;
 
             if largest_files.len() < 50 {
-                largest_files.push((size, path.clone()));
+                largest_files.push((size, f.path.clone()));
                 if largest_files.len() == 50 {
                     largest_files.sort_by(|a, b| b.0.cmp(&a.0));
                 }
             } else if size > largest_files.last().map(|x| x.0).unwrap_or(0) {
                 largest_files.pop();
-                largest_files.push((size, path.clone()));
+                largest_files.push((size, f.path.clone()));
                 largest_files.sort_by(|a, b| b.0.cmp(&a.0));
             }
 
-            if let Ok(rel) = path.strip_prefix(&root) {
-                if let Some(first_comp) = rel.components().next() {
-                    let child_path = root.join(first_comp.as_os_str());
-                    let is_dir = rel.components().count() > 1;
-                    let slot = direct_children_sizes
-                        .entry(child_path)
-                        .or_insert((0, 0, is_dir));
-                    slot.0 = slot.0.saturating_add(size);
-                    slot.1 += 1;
-                    if is_dir {
-                        slot.2 = true;
+            if let Ok(rel) = f.path.strip_prefix(&root) {
+                let mut comps = rel.components();
+                if let Some(first_comp) = comps.next() {
+                    let is_dir = comps.next().is_some();
+                    let key = first_comp.as_os_str();
+                    if let Some(slot) = direct_children_sizes.get_mut(key) {
+                        slot.0 = slot.0.saturating_add(size);
+                        slot.1 += 1;
+                        if is_dir {
+                            slot.2 = true;
+                        }
+                    } else {
+                        direct_children_sizes.insert(key.to_os_string(), (size, 1, is_dir));
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(not(windows))]
+    {
+        for entry in JWalkDir::new(&root)
+            .skip_hidden(false)
+            .follow_links(false)
+            .into_iter()
+            .flatten()
+        {
+            if entry.depth() == 0 {
+                continue;
+            }
+            let path = entry.path();
+            if entry.file_type().is_dir() {
+                total_dirs += 1;
+                continue;
+            }
+            if entry.file_type().is_file() {
+                let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+                total_bytes = total_bytes.saturating_add(size);
+                total_files += 1;
+
+                if largest_files.len() < 50 {
+                    largest_files.push((size, path.clone()));
+                    if largest_files.len() == 50 {
+                        largest_files.sort_by(|a, b| b.0.cmp(&a.0));
+                    }
+                } else if size > largest_files.last().map(|x| x.0).unwrap_or(0) {
+                    largest_files.pop();
+                    largest_files.push((size, path.clone()));
+                    largest_files.sort_by(|a, b| b.0.cmp(&a.0));
+                }
+
+                if let Ok(rel) = path.strip_prefix(&root) {
+                    let mut comps = rel.components();
+                    if let Some(first_comp) = comps.next() {
+                        let is_dir = comps.next().is_some();
+                        let key = first_comp.as_os_str();
+                        if let Some(slot) = direct_children_sizes.get_mut(key) {
+                            slot.0 = slot.0.saturating_add(size);
+                            slot.1 += 1;
+                            if is_dir {
+                                slot.2 = true;
+                            }
+                        } else {
+                            direct_children_sizes.insert(key.to_os_string(), (size, 1, is_dir));
+                        }
                     }
                 }
             }
@@ -896,7 +984,8 @@ pub fn analyze_storage_path(root_str: &str) -> Result<StorageAnalysis, String> {
 
     let mut top_children: Vec<StorageEntry> = direct_children_sizes
         .into_iter()
-        .map(|(p, (sz, cnt, is_dir))| {
+        .map(|(name, (sz, cnt, is_dir))| {
+            let p = root.join(&name);
             let pct = if total_bytes > 0 {
                 (sz as f64 / total_bytes as f64 * 100.0) as f32
             } else {
@@ -980,30 +1069,23 @@ fn is_cloud_only_metadata(meta: &fs::Metadata) -> bool {
     }
 }
 
-fn is_cloud_only_path(path: &Path) -> bool {
+pub(crate) fn is_cloud_only_path(path: &Path) -> bool {
     fs::symlink_metadata(path)
         .map(|m| is_cloud_only_metadata(&m))
         .unwrap_or(false)
 }
 
-fn partial_blake3_hash(path: &Path) -> Option<[u8; 32]> {
-    // Defense-in-depth: never open cloud-only placeholders or symlinks (prevents OneDrive auto-download)
-    if is_cloud_only_path(path) || is_reparse_point(path) {
-        return None;
-    }
+fn partial_blake3_hash_fast(path: &Path) -> Option<[u8; 32]> {
     let mut file = File::open(path).ok()?;
     let mut buf = [0u8; 8192];
     let n = file.read(&mut buf).ok()?;
     Some(*blake3::hash(&buf[..n]).as_bytes())
 }
 
-fn full_blake3_hash(path: &Path) -> Option<String> {
-    if is_cloud_only_path(path) || is_reparse_point(path) {
-        return None;
-    }
+fn full_blake3_hash_fast(path: &Path) -> Option<String> {
     let mut file = File::open(path).ok()?;
     let mut hasher = blake3::Hasher::new();
-    let mut buf = vec![0u8; 65536];
+    let mut buf = vec![0u8; 262_144]; // 256 KB buffer for fast NVMe sequential reads
     loop {
         let n = file.read(&mut buf).ok()?;
         if n == 0 {
@@ -1043,28 +1125,15 @@ fn looks_like_copy_filename(path_str: &str) -> bool {
 }
 
 fn sort_duplicate_group_files(files: &mut [String]) {
-    files.sort_by(|a, b| {
-        let a_copy = looks_like_copy_filename(a);
-        let b_copy = looks_like_copy_filename(b);
-        let a_name_len = Path::new(a)
+    files.sort_by_cached_key(|path_str| {
+        let copy_rank = looks_like_copy_filename(path_str);
+        let name_len = Path::new(path_str)
             .file_name()
             .map(|n| n.len())
-            .unwrap_or(a.len());
-        let b_name_len = Path::new(b)
-            .file_name()
-            .map(|n| n.len())
-            .unwrap_or(b.len());
-        let a_depth = a.matches(['\\', '/']).count();
-        let b_depth = b.matches(['\\', '/']).count();
-        let a_mtime = fs::metadata(a).and_then(|m| m.modified()).ok();
-        let b_mtime = fs::metadata(b).and_then(|m| m.modified()).ok();
-
-        a_copy
-            .cmp(&b_copy)
-            .then_with(|| a_name_len.cmp(&b_name_len))
-            .then_with(|| a_depth.cmp(&b_depth))
-            .then_with(|| a_mtime.cmp(&b_mtime))
-            .then_with(|| a.cmp(b))
+            .unwrap_or(path_str.len());
+        let depth = path_str.matches(['\\', '/']).count();
+        let mtime = fs::metadata(path_str).and_then(|m| m.modified()).ok();
+        (copy_rank, name_len, depth, mtime, path_str.clone())
     });
 }
 
@@ -1098,6 +1167,13 @@ fn is_protected_app_binary_extension(path: &Path) -> bool {
 }
 
 pub fn find_duplicate_files(root_str: &str, min_size_bytes: u64) -> Result<DuplicateScanResult, String> {
+    if sysbin::is_unsafe_unc_or_control_path(root_str) {
+        return Err(tr(
+            "Path jaringan (UNC) atau karakter kontrol tidak diizinkan.",
+            "Network (UNC) or control-character paths are not allowed.",
+        )
+        .into());
+    }
     let start = Instant::now();
     let root = PathBuf::from(root_str);
     if !root.exists() {
@@ -1123,126 +1199,140 @@ pub fn find_duplicate_files(root_str: &str, min_size_bytes: u64) -> Result<Dupli
     let mut by_size: HashMap<u64, Vec<PathBuf>> = HashMap::new();
     let mut scanned_files: usize = 0;
 
-    for entry in JWalkDir::new(&root)
-        .skip_hidden(false)
-        .follow_links(false)
-        .process_read_dir(move |_depth, _path, _state, children| {
-            children.iter_mut().for_each(|dir_entry_res| {
-                if let Ok(dir_entry) = dir_entry_res {
-                    let ft = dir_entry.file_type();
-                    if ft.is_dir() {
-                        let name = dir_entry.file_name().to_string_lossy().to_lowercase();
-                        let should_skip_dir = matches!(
-                            name.as_str(),
-                            ".git"
-                                | "$recycle.bin"
-                                | "system volume information"
-                                | "winsxs"
-                                | "node_modules"
-                                | ".cargo"
-                                | ".gradle"
-                                | ".rustup"
-                                | "recovery"
-                                | "$windows.~bt"
-                                | "$windows.~ws"
-                                | "msocache"
-                                | "steam"
-                                | "steamlibrary"
-                                | "steamapps"
-                                | "epic games"
-                                | "riot games"
-                                | "ubisoft"
-                                | "ea games"
-                                | "origin games"
-                                | "gog galaxy"
-                                | "battle.net"
-                                | "xboxgames"
-                                | "windowsapps"
-                        ) || (skip_appdata && name == "appdata")
-                            || (skip_os_dirs
-                                && matches!(
-                                    name.as_str(),
-                                    "windows"
-                                        | "program files"
-                                        | "program files (x86)"
-                                        | "programdata"
-                                ));
+    let should_skip_dir = |p: &Path| -> bool {
+        let name = p
+            .file_name()
+            .map(|n| n.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        matches!(
+            name.as_str(),
+            ".git"
+                | "$recycle.bin"
+                | "system volume information"
+                | "winsxs"
+                | "node_modules"
+                | "target"
+                | ".venv"
+                | "venv"
+                | ".cargo"
+                | ".gradle"
+                | ".m2"
+                | ".nuget"
+                | ".rustup"
+                | "recovery"
+                | "$windows.~bt"
+                | "$windows.~ws"
+                | "msocache"
+                | "steam"
+                | "steamlibrary"
+                | "steamapps"
+                | "epic games"
+                | "riot games"
+                | "ubisoft"
+                | "ubisoft game launcher"
+                | "ea games"
+                | "origin games"
+                | "gog galaxy"
+                | "battle.net"
+                | "xboxgames"
+                | "windowsapps"
+        ) || (skip_appdata && name == "appdata")
+            || (skip_os_dirs
+                && matches!(
+                    name.as_str(),
+                    "windows" | "program files" | "program files (x86)" | "programdata"
+                ))
+    };
 
-                        if should_skip_dir || is_reparse_point(&dir_entry.path()) {
-                            dir_entry.read_children_path = None;
-                        }
-                    }
-                }
-            });
-        })
-        .into_iter()
-        .flatten()
+    #[cfg(windows)]
     {
-        if entry.file_type().is_file() {
-            let path = entry.path();
-            // Never flag executable/library/game archive binaries as removable duplicates
-            if is_protected_app_binary_extension(&path) {
+        let (walked, _dirs) = crate::win_telemetry::walk_local_files_native(&root, &should_skip_dir);
+        let min_sz = min_size_bytes.max(1024);
+        for f in walked {
+            if is_protected_app_binary_extension(&f.path) {
                 continue;
             }
-            if let Ok(meta) = entry.metadata() {
-                // Skip OneDrive / iCloud cloud-only placeholders & symlinks before counting or hashing
-                if is_cloud_only_metadata(&meta) || is_reparse_point(&path) {
+            scanned_files += 1;
+            if f.size >= min_sz {
+                by_size.entry(f.size).or_default().push(f.path);
+            }
+        }
+    }
+
+    #[cfg(not(windows))]
+    {
+        for entry in JWalkDir::new(&root)
+            .skip_hidden(false)
+            .follow_links(false)
+            .into_iter()
+            .flatten()
+        {
+            if entry.file_type().is_file() {
+                let path = entry.path();
+                if is_protected_app_binary_extension(&path) {
                     continue;
                 }
-                scanned_files += 1;
-                let sz = meta.len();
-                if sz >= min_size_bytes.max(1024) {
-                    by_size.entry(sz).or_default().push(path);
+                if let Ok(meta) = entry.metadata() {
+                    if is_cloud_only_metadata(&meta) || is_reparse_point(&path) {
+                        continue;
+                    }
+                    scanned_files += 1;
+                    let sz = meta.len();
+                    if sz >= min_size_bytes.max(1024) {
+                        by_size.entry(sz).or_default().push(path);
+                    }
                 }
             }
         }
     }
 
-    let size_candidates: Vec<(u64, Vec<PathBuf>)> = by_size
+    // Flatten candidate files across size buckets so every CPU core stays busy during partial & full BLAKE3 hashing
+    let partial_tasks: Vec<(u64, PathBuf)> = by_size
         .into_iter()
         .filter(|(_, paths)| paths.len() > 1)
+        .flat_map(|(size, paths)| paths.into_iter().map(move |p| (size, p)))
         .collect();
 
-    let partial_groups: Vec<(u64, Vec<PathBuf>)> = size_candidates
+    let partial_hashed: Vec<(u64, [u8; 32], PathBuf)> = partial_tasks
         .into_par_iter()
-        .flat_map(|(size, paths)| {
-            let mut map: HashMap<[u8; 32], Vec<PathBuf>> = HashMap::new();
-            for p in paths {
-                if let Some(h) = partial_blake3_hash(&p) {
-                    map.entry(h).or_default().push(p);
-                }
-            }
-            map.into_values()
-                .filter(|v| v.len() > 1)
-                .map(|v| (size, v))
-                .collect::<Vec<_>>()
+        .filter_map(|(size, p)| partial_blake3_hash_fast(&p).map(|h| (size, h, p)))
+        .collect();
+
+    let mut by_partial: HashMap<(u64, [u8; 32]), Vec<PathBuf>> = HashMap::new();
+    for (size, h, p) in partial_hashed {
+        by_partial.entry((size, h)).or_default().push(p);
+    }
+
+    let full_tasks: Vec<(u64, PathBuf)> = by_partial
+        .into_iter()
+        .filter(|(_, paths)| paths.len() > 1)
+        .flat_map(|((size, _), paths)| paths.into_iter().map(move |p| (size, p)))
+        .collect();
+
+    let full_hashed: Vec<(u64, String, String)> = full_tasks
+        .into_par_iter()
+        .filter_map(|(size, p)| {
+            full_blake3_hash_fast(&p).map(|h| (size, h, p.to_string_lossy().to_string()))
         })
         .collect();
 
-    let mut groups: Vec<DuplicateGroup> = partial_groups
-        .into_par_iter()
-        .flat_map(|(size, paths)| {
-            let mut map: HashMap<String, Vec<String>> = HashMap::new();
-            for p in paths {
-                if let Some(h) = full_blake3_hash(&p) {
-                    map.entry(h)
-                        .or_default()
-                        .push(p.to_string_lossy().to_string());
-                }
+    let mut by_full: HashMap<(u64, String), Vec<String>> = HashMap::new();
+    for (size, h, p_str) in full_hashed {
+        by_full.entry((size, h)).or_default().push(p_str);
+    }
+
+    let mut groups: Vec<DuplicateGroup> = by_full
+        .into_iter()
+        .filter(|(_, v)| v.len() > 1)
+        .map(|((size, hash), mut files)| {
+            sort_duplicate_group_files(&mut files);
+            let wasted = size.saturating_mul((files.len() as u64).saturating_sub(1));
+            DuplicateGroup {
+                hash,
+                file_size: size,
+                wasted_bytes: wasted,
+                files,
             }
-            map.into_iter()
-                .filter(|(_, v)| v.len() > 1)
-                .map(|(hash, mut files)| {
-                    sort_duplicate_group_files(&mut files);
-                    let wasted = size.saturating_mul((files.len() as u64).saturating_sub(1));
-                    DuplicateGroup {
-                        hash,
-                        file_size: size,
-                        wasted_bytes: wasted,
-                        files,
-                    }
-                })
-                .collect::<Vec<_>>()
         })
         .collect();
 
@@ -1261,6 +1351,13 @@ pub fn find_duplicate_files(root_str: &str, min_size_bytes: u64) -> Result<Dupli
 
 /// Scans a workspace root for heavy developer build/dependency folders (node_modules, target, .venv, .next, dist).
 pub fn scan_dev_project_junk(root_str: &str) -> Result<DevJunkScanResult, String> {
+    if sysbin::is_unsafe_unc_or_control_path(root_str) {
+        return Err(tr(
+            "Path jaringan (UNC) atau karakter kontrol tidak diizinkan.",
+            "Network (UNC) or control-character paths are not allowed.",
+        )
+        .into());
+    }
     let start = Instant::now();
     let root = PathBuf::from(root_str);
     if !root.exists() {
@@ -1551,8 +1648,27 @@ pub fn launch_uninstaller(uninstall_string: &str) -> Result<String, String> {
         )
         .into());
     }
+    if sysbin::is_unsafe_unc_or_control_path(trimmed) {
+        return Err(tr(
+            "Perintah uninstall ditolak demi keamanan (path UNC atau karakter kontrol).",
+            "Uninstall command rejected for security (UNC path or control characters).",
+        )
+        .into());
+    }
 
-    let (exe, params) = split_windows_command_line(trimmed).ok_or_else(|| {
+    // Verify uninstall_string strictly matches an installed app registered in Windows Uninstall Registry
+    let registered_match = list_installed_apps()
+        .into_iter()
+        .any(|app| app.uninstall_string.trim().eq_ignore_ascii_case(trimmed));
+    if !registered_match {
+        return Err(tr(
+            "Perintah uninstall tidak cocok dengan entri Registry Windows yang terdaftar.",
+            "Uninstall command does not match any registered Windows Uninstall Registry entry.",
+        )
+        .into());
+    }
+
+    let (raw_exe, params) = split_windows_command_line(trimmed).ok_or_else(|| {
         tr(
             "Perintah uninstall ditolak demi keamanan karena mengandung karakter shell tidak valid.",
             "Uninstall command rejected for security due to invalid shell characters.",
@@ -1560,21 +1676,34 @@ pub fn launch_uninstaller(uninstall_string: &str) -> Result<String, String> {
         .to_string()
     })?;
 
-    let lower_exe = exe.to_ascii_lowercase();
+    if sysbin::is_unsafe_unc_or_control_path(&raw_exe) {
+        return Err(tr(
+            "Perintah uninstall ditolak demi keamanan (path jaringan UNC).",
+            "Uninstall command rejected for security (UNC network path).",
+        )
+        .into());
+    }
+
+    let lower_exe = raw_exe.to_ascii_lowercase();
     let is_msiexec = lower_exe == "msiexec"
         || lower_exe == "msiexec.exe"
         || lower_exe.ends_with("\\msiexec.exe");
 
-    if !is_msiexec {
-        let p = Path::new(&exe);
-        if !p.exists() || !p.is_file() || is_reparse_point(p) {
+    let exe = if is_msiexec {
+        sysbin::system32_exe("msiexec.exe")
+            .to_string_lossy()
+            .to_string()
+    } else {
+        let p = Path::new(&raw_exe);
+        if !p.is_absolute() || !p.exists() || !p.is_file() || is_reparse_point(p) {
             return Err(if is_en() {
-                format!("Uninstaller executable not found or invalid: {}", exe)
+                format!("Uninstaller executable not found or invalid: {}", raw_exe)
             } else {
-                format!("File uninstaller tidak ditemukan atau tidak valid: {}", exe)
+                format!("File uninstaller tidak ditemukan atau tidak valid: {}", raw_exe)
             });
         }
-    }
+        raw_exe
+    };
 
     // Launch via native ShellExecuteW on COM STA thread (zero cmd.exe, automatically handles UAC manifests!)
     shell_execute_open_with_args(&exe, params.as_deref()).map_err(|e| {
@@ -1713,7 +1842,21 @@ pub fn parse_winget_upgrade_output(raw: &str) -> Vec<WingetOutdatedApp> {
 pub fn check_winget_updates() -> WingetUpgradeList {
     let start = Instant::now();
 
-    let mut ver_cmd = Command::new(sysbin::winget_exe());
+    let Some(winget_path) = sysbin::winget_exe() else {
+        return WingetUpgradeList {
+            winget_available: false,
+            winget_version: String::new(),
+            elapsed_ms: start.elapsed().as_millis(),
+            message: tr(
+                "Winget (Windows Package Manager) belum terpasang. Pasang 'App Installer' dari Microsoft Store untuk mengaktifkan update 1-klik.",
+                "Winget (Windows Package Manager) is not installed. Install 'App Installer' from Microsoft Store to enable 1-click updates.",
+            )
+            .into(),
+            apps: Vec::new(),
+        };
+    };
+
+    let mut ver_cmd = Command::new(&winget_path);
     ver_cmd.arg("--version");
     #[cfg(windows)]
     ver_cmd.creation_flags(CREATE_NO_WINDOW);
@@ -1737,7 +1880,7 @@ pub fn check_winget_updates() -> WingetUpgradeList {
         }
     };
 
-    let mut cmd = Command::new(sysbin::winget_exe());
+    let mut cmd = Command::new(&winget_path);
     cmd.args([
         "upgrade",
         "--accept-source-agreements",
@@ -1803,7 +1946,14 @@ pub fn upgrade_winget_app(package_id: &str) -> Result<ActionResponse, String> {
         .into());
     }
 
-    let mut cmd = Command::new(sysbin::winget_exe());
+    let Some(winget_path) = sysbin::winget_exe() else {
+        return Err(tr(
+            "Winget (Windows Package Manager) tidak ditemukan.",
+            "Winget (Windows Package Manager) was not found.",
+        )
+        .into());
+    };
+    let mut cmd = Command::new(winget_path);
     cmd.args([
         "upgrade",
         "--id",
@@ -1936,7 +2086,10 @@ pub fn move_paths_to_trash(paths: Vec<String>) -> Result<CleanResult, String> {
             continue;
         }
         let p = Path::new(&p_str);
-        if is_protected_system_path(p) || is_reparse_point(p) {
+        if sysbin::is_unsafe_unc_or_control_path(&p_str)
+            || is_protected_system_path(p)
+            || is_reparse_point(p)
+        {
             skipped += 1;
             details.push(if en {
                 format!("Blocked for safety (system path/symlink): {}", p_str)

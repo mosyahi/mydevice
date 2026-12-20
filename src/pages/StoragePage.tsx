@@ -137,11 +137,12 @@ export const StoragePage: React.FC<StoragePageProps> = ({
         setDupPath("C:\\Users");
         setDevPath("C:\\");
       });
-    handleScanCleaner();
   }, []);
 
   useEffect(() => {
-    if (subTab === "apps" && apps.length === 0) {
+    if (subTab === "cleaner" && categories.length === 0) {
+      handleScanCleaner();
+    } else if (subTab === "apps" && apps.length === 0) {
       loadInstalledApps();
     }
   }, [subTab]);

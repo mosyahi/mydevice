@@ -3,12 +3,15 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type {
   ActionResponse,
+  ActiveShieldConfig,
+  ActiveShieldScanResult,
   AppBandwidthEntry,
   AppLanguage,
   BatteryHealthReport,
   CleanResult,
   CleanerCategory,
   DevJunkScanResult,
+  DeviceDriverHealthReport,
   DiagnosticReport,
   DiskHealthInfo,
   DnsStatusReport,
@@ -24,6 +27,7 @@ import type {
   LanDevice,
   NetworkConnection,
   NetworkDiagnostics,
+  OemThermalState,
   PowerPlanInfo,
   PrivacyAccessEntry,
   PrivacyTweakItem,
@@ -53,6 +57,7 @@ export const api = {
   getTrayTempMode: () => invoke<boolean>("get_tray_temp_mode"),
   setCloseToTray: (enabled: boolean) => invoke<boolean>("set_close_to_tray", { enabled }),
   configureWidget: (config: WidgetRuntimeConfig) => invoke<boolean>("configure_widget", { config }),
+  getWidgetConfig: () => invoke<WidgetRuntimeConfig>("get_widget_config"),
   getProcesses: () => invoke<ProcessEntry[]>("get_processes"),
   killProcess: (pid: number, killTree = false) =>
     invoke<string>("kill_process", { pid, killTree }),
@@ -85,6 +90,8 @@ export const api = {
   deleteStartupItem: (id: string) => invoke<string>("delete_startup_item", { id }),
   getNetworkConnections: () => invoke<NetworkConnection[]>("get_network_connections"),
   scanSuspiciousProcesses: () => invoke<SuspiciousProcess[]>("scan_suspicious_processes"),
+  runActiveShieldScan: (config: ActiveShieldConfig, manualScan = false) =>
+    invoke<ActiveShieldScanResult>("run_active_shield_scan", { config, manualScan }),
   getScheduledTasks: () => invoke<ScheduledTaskItem[]>("get_scheduled_tasks"),
   getPrivacyAccess: () => invoke<PrivacyAccessEntry[]>("get_privacy_access"),
   getNetworkDiagnostics: () => invoke<NetworkDiagnostics>("get_network_diagnostics"),
@@ -110,14 +117,19 @@ export const api = {
   setPrivacyTweak: (id: string, harden: boolean) =>
     invoke<string>("set_privacy_tweak", { id, harden }),
   restorePrivacyDefaults: () => invoke<string>("restore_privacy_defaults"),
+  applyAllPrivacyTweaks: () => invoke<string>("apply_all_privacy_tweaks"),
   checkGithubUpdates: () => invoke<UpdateCheckResult>("check_github_updates"),
   getGithubCommunityStats: () => invoke<GithubCommunityStats>("get_github_community_stats"),
 
   getHardwareSpec: () => invoke<HardwareSpec>("get_hardware_spec"),
   getDiskHealth: () => invoke<DiskHealthInfo[]>("get_disk_health"),
+  getDeviceDriverHealth: (refresh = false) =>
+    invoke<DeviceDriverHealthReport>("get_device_driver_health", { refresh }),
   getRamHealth: (refresh = false) => invoke<RamHealthReport>("get_ram_health", { refresh }),
   getPowerPlans: () => invoke<PowerPlanInfo[]>("get_power_plans"),
   setPowerPlan: (guid: string) => invoke<string>("set_power_plan", { guid }),
+  getOemThermalMode: () => invoke<OemThermalState | null>("get_oem_thermal_mode"),
+  setOemThermalMode: (modeId: number) => invoke<string>("set_oem_thermal_mode", { modeId }),
   getAutostart: () => invoke<boolean>("get_autostart"),
   setAutostart: (enabled: boolean) => invoke<string>("set_autostart", { enabled }),
   exportHealthReport: () => invoke<string>("export_health_report"),

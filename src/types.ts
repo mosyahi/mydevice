@@ -307,12 +307,54 @@ export interface DiskHealthInfo {
   powerOnHours: number | null;
   readErrors: number | null;
   writeErrors: number | null;
+  totalBytesWritten?: number | null;
+  totalBytesRead?: number | null;
+  availableSparePercent?: number | null;
+  unsafeShutdowns?: number | null;
+  mediaErrors?: number | null;
+  trimEnabled?: boolean | null;
 }
 
 export interface PowerPlanInfo {
   guid: string;
   name: string;
   isActive: boolean;
+  kind?: string;
+}
+
+export interface OemThermalOption {
+  id: number;
+  label: string;
+  subtitle: string;
+  accent: string;
+}
+
+export interface OemThermalState {
+  vendor: string;
+  modelHint: string;
+  activeModeId: number;
+  requiresAdmin: boolean;
+  modes: OemThermalOption[];
+}
+
+export interface BatteryWearPoint {
+  date: string;
+  healthPercent: number;
+  fullChargeMwh: number;
+}
+
+export interface DeviceDriverIssue {
+  name: string;
+  deviceClass: string;
+  manufacturer: string;
+  errorCode: number;
+  errorSummary: string;
+}
+
+export interface DeviceDriverHealthReport {
+  totalDevices: number;
+  errorCount: number;
+  issues: DeviceDriverIssue[];
 }
 
 export interface BatteryHealthReport {
@@ -331,6 +373,7 @@ export interface BatteryHealthReport {
   remainingCapacityMwh?: number | null;
   powerWatts?: number | null;
   drainLevel?: "eco" | "normal" | "heavy" | "charging" | "ac" | string;
+  wearHistory?: BatteryWearPoint[];
 }
 
 export interface ActionResponse {
@@ -359,6 +402,7 @@ export interface PrivacyTweakItem {
   description: string;
   isHardened: boolean;
   statusLabel: string;
+  category?: "telemetry" | "ads" | "security" | string;
 }
 
 export interface UpdateCheckResult {
@@ -490,12 +534,69 @@ export interface HistoryPoint {
   diskBytesPerSec: number;
 }
 
+export interface ActiveShieldConfig {
+  lolbinsGuard: boolean;
+  outboundC2Guard: boolean;
+  hostsPersistenceGuard: boolean;
+  arpMitmGuard: boolean;
+  privacyGuard?: boolean;
+  whitelist: string[];
+}
+
+export interface ActiveShieldAlert {
+  fingerprint: string;
+  sensor: "lolbins" | "outbound_c2" | "hosts" | "arp_mitm" | string;
+  severity: "high" | "warning" | "info";
+  title: string;
+  detail: string;
+  pid?: number | null;
+  processName?: string | null;
+  exePath?: string | null;
+  remoteAddr?: string | null;
+}
+
+export interface ActiveShieldScanResult {
+  alerts: ActiveShieldAlert[];
+  gatewayIp: string | null;
+  gatewayMac: string | null;
+  hostsHash: string;
+  scannedProcesses: number;
+  scannedConnections: number;
+  scanDurationMs: number;
+}
+
+export interface ActiveShieldMeta {
+  gatewayIp: string | null;
+  gatewayMac: string | null;
+  hostsHash: string;
+  scannedProcesses: number;
+  scannedConnections: number;
+  scanDurationMs: number;
+  lastScanTime: string | null;
+}
+
+export interface AlertHistoryItem {
+  id: number;
+  time: string;
+  severity: "high" | "warning" | "info";
+  source: "shield" | "system";
+  title: string;
+  detail: string;
+  read: boolean;
+}
+
 export interface WatchdogEvent {
   id: number;
   time: string;
-  severity: "warning" | "info";
+  severity: "high" | "warning" | "info";
   title: string;
   detail: string;
+  sensor?: "lolbins" | "outbound_c2" | "hosts" | "arp_mitm" | "privacy" | "startup" | "system";
+  pid?: number;
+  processName?: string;
+  exePath?: string;
+  remoteAddr?: string;
+  fingerprint?: string;
 }
 
 export type NavTab =

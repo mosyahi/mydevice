@@ -31,6 +31,8 @@ import {
 } from "lucide-react";
 import { api } from "../api";
 import type {
+  ActiveShieldConfig,
+  ActiveShieldMeta,
   AppLanguage,
   DnsStatusReport,
   FileSecurityReport,
@@ -54,6 +56,17 @@ interface SecurityPageProps {
   initialSubTab?: SecurityTab;
   watchdogEvents: WatchdogEvent[];
   onClearWatchdog: () => void;
+  shieldEnabled?: boolean;
+  onToggleShieldEnabled?: () => void;
+  shieldConfig?: ActiveShieldConfig;
+  onUpdateShieldConfig?: (
+    updater: ActiveShieldConfig | ((prev: ActiveShieldConfig) => ActiveShieldConfig)
+  ) => void;
+  shieldMeta?: ActiveShieldMeta;
+  shieldScanning?: boolean;
+  onManualShieldScan?: () => void;
+  onWhitelistAlert?: (fingerprint: string, eventId: number) => void;
+  onDismissWatchdogEvent?: (eventId: number) => void;
   onToast: (type: "success" | "error" | "info", text: string) => void;
 }
 
@@ -75,6 +88,22 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
   initialSubTab,
   watchdogEvents,
   onClearWatchdog,
+  shieldEnabled = true,
+  onToggleShieldEnabled,
+  shieldConfig = {
+    lolbinsGuard: true,
+    outboundC2Guard: true,
+    hostsPersistenceGuard: true,
+    arpMitmGuard: true,
+    privacyGuard: true,
+    whitelist: [],
+  },
+  onUpdateShieldConfig,
+  shieldMeta,
+  shieldScanning = false,
+  onManualShieldScan,
+  onWhitelistAlert,
+  onDismissWatchdogEvent,
   onToast,
 }) => {
   const en = language === "en";
@@ -374,9 +403,11 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
   };
 
   useEffect(() => {
-    loadAudit();
-    loadPrivacy();
-  }, []);
+    if (subTab === "audit" && !loadedTabsRef.current.has("audit")) {
+      loadedTabsRef.current.add("audit");
+      loadAudit();
+    }
+  }, [subTab]);
 
   const prevLangRef = useRef<AppLanguage>(language);
   useEffect(() => {
@@ -399,7 +430,10 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
       return;
     }
     if (loadedTabsRef.current.has(subTab)) return;
-    if (subTab === "threats") {
+    if (subTab === "audit") {
+      loadedTabsRef.current.add("audit");
+      loadAudit();
+    } else if (subTab === "threats") {
       loadedTabsRef.current.add("threats");
       loadThreats();
     } else if (subTab === "startup") {
@@ -595,7 +629,10 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
               { id: "audit", label: "Audit", icon: ShieldCheck },
               {
                 id: "watchdog",
-                label: watchdogEvents.length > 0 ? `Watchdog (${watchdogEvents.length})` : "Watchdog",
+                label:
+                  watchdogEvents.length > 0
+                    ? `Active Shield (${watchdogEvents.length})`
+                    : "Active Shield",
                 icon: BellRing,
               },
               { id: "firewall", label: "Firewall Blocker", icon: Ban },
@@ -754,64 +791,433 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
         </div>
       )}
 
-      {/* SUBTAB WATCHDOG FEED */}
-      {subTab === "watchdog" && (
-        <div className="space-y-4">
-          <div className="rounded-xl bg-slate-900 border border-slate-800 p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
-            <div className="text-slate-300">
-              {en ? (
-                <>
-                  <strong>Live Security &amp; Privacy Watchdog</strong> monitors new
-                  Camera/Microphone activations and Registry Startup additions in real time in the
-                  background.
-                </>
-              ) : (
-                <>
-                  <strong>Live Security &amp; Privacy Watchdog</strong> memantau aktivasi
-                  Kamera/Mikrofon baru dan penambahan item Registry Startup secara real-time di
-                  background.
-                </>
-              )}
-            </div>
-            {watchdogEvents.length > 0 && (
-              <button
-                onClick={onClearWatchdog}
-                className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-medium cursor-pointer"
-              >
-                {en ? "Clear Log" : "Bersihkan Log"}
-              </button>
-            )}
-          </div>
-          {watchdogEvents.length === 0 ? (
-            <div className="rounded-xl bg-slate-900 border border-slate-800 p-8 text-center space-y-2">
-              <ShieldCheck className="w-9 h-9 text-emerald-400 mx-auto" />
-              <div className="text-sm font-semibold text-slate-100">
-                {en ? "No Suspicious Activity Yet" : "Belum Ada Aktivitas Mencurigakan"}
-              </div>
-              <p className="text-xs text-slate-400">
-                {en
-                  ? "Watchdog is actively guarding. Whenever a new app accesses your camera/microphone or adds a startup entry, logs and Windows notifications will appear here."
-                  : "Watchdog aktif berjaga. Setiap kali ada aplikasi baru mengakses kamera/mikrofon atau menambah startup, log dan notifikasi Windows akan muncul di sini."}
-              </p>
-            </div>
-          ) : (
-            <div className="space-y-2">
-              {watchdogEvents.map((ev) => (
+      {/* SUBTAB ACTIVE SHIELD (REAL-TIME) */}
+      {subTab === "watchdog" && (() => {
+        const activeSensors = [
+          shieldConfig.lolbinsGuard,
+          shieldConfig.outboundC2Guard,
+          shieldConfig.hostsPersistenceGuard,
+          shieldConfig.arpMitmGuard,
+          shieldConfig.privacyGuard !== false,
+        ].filter(Boolean).length;
+        const highCount = watchdogEvents.filter((e) => e.severity === "high").length;
+
+        const sensors = [
+          {
+            key: "lolbinsGuard" as const,
+            enabled: shieldConfig.lolbinsGuard,
+            title: en ? "1. LOLBins & Temp Exec" : "1. LOLBins & Temp Exec",
+            desc: en
+              ? "Watches unknown apps in %TEMP%/Downloads & encoded PowerShell/mshta/certutil."
+              : "Pantau app tak dikenal di %TEMP%/Downloads & PowerShell/mshta/certutil.",
+            meta: en ? "Native Process Check" : "Native Process Check",
+          },
+          {
+            key: "outboundC2Guard" as const,
+            enabled: shieldConfig.outboundC2Guard,
+            title: en ? "2. Outbound C2 Monitor" : "2. Outbound C2 Monitor",
+            desc: en
+              ? "Flags public IP connections on suspicious C2 ports or from Temp/Downloads."
+              : "Deteksi koneksi IP publik ke port C2/mencurigakan atau dari Temp/Downloads.",
+            meta: "iphlpapi.dll",
+          },
+          {
+            key: "hostsPersistenceGuard" as const,
+            enabled: shieldConfig.hostsPersistenceGuard,
+            title: en ? "3. Hosts & Persistence" : "3. Hosts & Persistence",
+            desc: en
+              ? "Watches Windows hosts SHA-256 hash & new Registry Startup entries."
+              : "Pantau hash file hosts & penambahan entri Registry Startup baru.",
+            meta: shieldMeta?.hostsHash ? `hosts: ${shieldMeta.hostsHash.slice(0, 8)}` : "BLAKE3 Hash",
+          },
+          {
+            key: "arpMitmGuard" as const,
+            enabled: shieldConfig.arpMitmGuard,
+            title: en ? "4. ARP / MITM Guard" : "4. ARP / MITM Guard",
+            desc: en
+              ? "Alerts when your Wi-Fi Gateway MAC address changes unexpectedly."
+              : "Peringatan instan jika MAC address Gateway Wi-Fi berubah mendadak.",
+            meta: shieldMeta?.gatewayIp ? `${shieldMeta.gatewayIp}` : "LAN Watch",
+          },
+          {
+            key: "privacyGuard" as const,
+            enabled: shieldConfig.privacyGuard !== false,
+            title: en ? "5. Cam & Mic Privacy" : "5. Privasi Kam & Mic",
+            desc: en
+              ? "Logs & notifies whenever an app starts using your camera or microphone."
+              : "Catat & beri tahu setiap aplikasi yang mengakses kamera atau mikrofon.",
+            meta: en ? "Privacy Log" : "Privacy Log",
+          },
+        ];
+
+        const toggleSensor = (key: keyof ActiveShieldConfig) => {
+          onUpdateShieldConfig?.((prev) => ({
+            ...prev,
+            [key]: key === "privacyGuard" ? prev.privacyGuard === false : !prev[key],
+          }));
+        };
+
+        return (
+          <div className="space-y-4">
+            {/* Hero Status Banner */}
+            <div
+              className={`rounded-2xl border p-4 flex flex-wrap items-center justify-between gap-4 ${
+                !shieldEnabled
+                  ? "bg-slate-900 border-slate-800"
+                  : highCount > 0
+                  ? "bg-gradient-to-br from-rose-500/12 via-slate-900 to-slate-950 border-rose-500/35"
+                  : "bg-gradient-to-br from-emerald-500/12 via-slate-900 to-slate-950 border-emerald-500/35"
+              }`}
+            >
+              <div className="flex items-center gap-3 min-w-[240px]">
                 <div
-                  key={ev.id}
-                  className="rounded-xl bg-slate-900 border border-amber-500/35 p-3.5 flex items-start justify-between gap-3 text-xs"
+                  className={`w-11 h-11 rounded-xl border flex items-center justify-center shrink-0 ${
+                    !shieldEnabled
+                      ? "bg-slate-800 border-slate-700 text-slate-400"
+                      : highCount > 0
+                      ? "bg-rose-500/15 border-rose-500/40 text-rose-400"
+                      : "bg-emerald-500/15 border-emerald-500/40 text-emerald-400"
+                  }`}
                 >
-                  <div>
-                    <div className="font-semibold text-amber-300">{ev.title}</div>
-                    <div className="text-slate-300 mt-0.5">{ev.detail}</div>
+                  {highCount > 0 ? (
+                    <ShieldAlert className="w-5 h-5" />
+                  ) : (
+                    <ShieldCheck className="w-5 h-5" />
+                  )}
+                </div>
+                <div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span
+                      className={`text-sm font-bold ${
+                        !shieldEnabled
+                          ? "text-slate-300"
+                          : highCount > 0
+                          ? "text-rose-300"
+                          : "text-emerald-300"
+                      }`}
+                    >
+                      {!shieldEnabled
+                        ? en
+                          ? "Active Shield: PAUSED"
+                          : "Active Shield: DIJEDA"
+                        : highCount > 0
+                        ? en
+                          ? `Active Shield: ${highCount} High Alert(s)`
+                          : `Active Shield: ${highCount} Peringatan Tinggi`
+                        : en
+                        ? "Active Shield: ACTIVE"
+                        : "Active Shield: AKTIF"}
+                    </span>
+                    {onToggleShieldEnabled && (
+                      <button
+                        type="button"
+                        onClick={onToggleShieldEnabled}
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold border cursor-pointer ${
+                          shieldEnabled
+                            ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/35"
+                            : "bg-slate-800 text-slate-400 border-slate-700"
+                        }`}
+                      >
+                        {shieldEnabled ? (en ? "ON" : "AKTIF") : en ? "OFF" : "NONAKTIF"}
+                      </button>
+                    )}
                   </div>
-                  <span className="font-mono text-[11px] text-slate-500 shrink-0">{ev.time}</span>
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    {en
+                      ? "Lightweight local threat detection complementing Windows Defender — zero cloud, zero telemetry."
+                      : "Deteksi perilaku mencurigakan lokal & ringan (pendamping Windows Defender, tanpa cloud/telemetri)."}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="px-3 py-1.5 rounded-lg bg-slate-950/75 border border-slate-800 text-center min-w-[76px]">
+                  <div className="text-xs font-bold text-emerald-400">
+                    {shieldEnabled ? activeSensors : 0} / 5
+                  </div>
+                  <div className="text-[9.5px] text-slate-400">
+                    {en ? "Sensors" : "Sensor"}
+                  </div>
+                </div>
+                <div className="px-3 py-1.5 rounded-lg bg-slate-950/75 border border-slate-800 text-center min-w-[76px]">
+                  <div className="text-xs font-bold text-cyan-400">
+                    {shieldMeta ? `${shieldMeta.scanDurationMs} ms` : "< 5 ms"}
+                  </div>
+                  <div className="text-[9.5px] text-slate-400">
+                    {en ? "Last Scan" : "Waktu Pindai"}
+                  </div>
+                </div>
+                <div className="px-3 py-1.5 rounded-lg bg-slate-950/75 border border-slate-800 text-center min-w-[76px]">
+                  <div
+                    className={`text-xs font-bold ${
+                      highCount > 0 ? "text-rose-400" : "text-amber-300"
+                    }`}
+                  >
+                    {watchdogEvents.length}
+                  </div>
+                  <div className="text-[9.5px] text-slate-400">
+                    {en ? "Alerts" : "Temuan"}
+                  </div>
+                </div>
+                {onManualShieldScan && (
+                  <button
+                    type="button"
+                    disabled={shieldScanning}
+                    onClick={onManualShieldScan}
+                    className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 text-xs font-semibold text-white cursor-pointer transition"
+                  >
+                    {shieldScanning ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <RefreshCw className="w-3.5 h-3.5" />
+                    )}
+                    {en ? "Scan Now" : "Pindai Sekarang"}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* 5 Interactive Sensor Cards */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+              {sensors.map((s) => (
+                <div
+                  key={s.key}
+                  className="rounded-xl bg-slate-900/80 border border-slate-800 p-3 flex flex-col justify-between gap-2.5"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-[11.5px] font-bold text-slate-100 leading-tight">
+                        {s.title}
+                      </div>
+                      <p className="text-[10px] text-slate-400 mt-1 leading-snug">{s.desc}</p>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={s.enabled}
+                      onClick={() => toggleSensor(s.key)}
+                      className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition cursor-pointer ${
+                        s.enabled
+                          ? "bg-emerald-500 border-emerald-500"
+                          : "bg-slate-800 border-slate-700"
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-3.5 w-3.5 transform rounded-full transition-transform ${
+                          s.enabled ? "translate-x-4 bg-white" : "translate-x-0.5 bg-slate-400"
+                        }`}
+                      />
+                    </button>
+                  </div>
+                  <div
+                    className={`text-[9.5px] font-semibold truncate ${
+                      shieldEnabled && s.enabled ? "text-emerald-400" : "text-slate-500"
+                    }`}
+                    title={
+                      s.key === "arpMitmGuard" && shieldMeta?.gatewayMac
+                        ? `${shieldMeta.gatewayIp} (${shieldMeta.gatewayMac})`
+                        : s.meta
+                    }
+                  >
+                    ● {s.enabled ? s.meta : en ? "Paused" : "Dijeda"}
+                  </div>
                 </div>
               ))}
             </div>
-          )}
-        </div>
-      )}
+
+            {/* Live Threat & Activity Feed */}
+            <div className="rounded-2xl bg-slate-900/80 border border-slate-800 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs font-bold text-slate-100 flex items-center gap-1.5">
+                    <BellRing className="w-3.5 h-3.5 text-cyan-400" />
+                    {en ? "Live Threat & Activity Feed" : "Live Threat & Activity Feed"}
+                  </div>
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    {en
+                      ? "1-click containment directly from Active Shield alerts."
+                      : "Tindakan cepat 1-klik langsung dari peringatan Active Shield."}
+                  </p>
+                </div>
+                {watchdogEvents.length > 0 && (
+                  <button
+                    onClick={onClearWatchdog}
+                    className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 font-medium cursor-pointer"
+                  >
+                    {en ? "Clear Log" : "Bersihkan Log"}
+                  </button>
+                )}
+              </div>
+
+              {watchdogEvents.length === 0 ? (
+                <div className="rounded-xl bg-slate-950/60 border border-slate-800/80 p-7 text-center space-y-1.5">
+                  <ShieldCheck className="w-8 h-8 text-emerald-400 mx-auto" />
+                  <div className="text-sm font-semibold text-slate-100">
+                    {en ? "No Active Threats Detected" : "Tidak Ada Ancaman Aktif"}
+                  </div>
+                  <p className="text-xs text-slate-400 max-w-md mx-auto">
+                    {shieldMeta?.gatewayIp && shieldMeta?.gatewayMac
+                      ? en
+                        ? `Gateway ${shieldMeta.gatewayIp} (${shieldMeta.gatewayMac}) verified. Monitoring ${shieldMeta.scannedProcesses} processes & ${shieldMeta.scannedConnections} connections.`
+                        : `Gateway ${shieldMeta.gatewayIp} (${shieldMeta.gatewayMac}) terverifikasi. Memantau ${shieldMeta.scannedProcesses} proses & ${shieldMeta.scannedConnections} koneksi.`
+                      : en
+                      ? "All enabled Active Shield sensors are watching in the background."
+                      : "Semua sensor Active Shield yang aktif sedang berjaga di latar belakang."}
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {watchdogEvents.map((ev) => {
+                    const isHigh = ev.severity === "high";
+                    const isWarn = ev.severity === "warning";
+                    return (
+                      <div
+                        key={ev.id}
+                        className={`rounded-xl border p-3.5 flex flex-wrap items-start justify-between gap-3 text-xs ${
+                          isHigh
+                            ? "bg-rose-500/8 border-rose-500/40"
+                            : isWarn
+                            ? "bg-amber-500/8 border-amber-500/35"
+                            : "bg-slate-950 border-slate-800"
+                        }`}
+                      >
+                        <div className="min-w-[200px] flex-1">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[9.5px] font-bold uppercase ${
+                                isHigh
+                                  ? "bg-rose-500/20 text-rose-300 border border-rose-500/35"
+                                  : isWarn
+                                  ? "bg-amber-500/20 text-amber-300 border border-amber-500/35"
+                                  : "bg-emerald-500/15 text-emerald-300 border border-emerald-500/30"
+                              }`}
+                            >
+                              {isHigh
+                                ? en
+                                  ? "High"
+                                  : "Tinggi"
+                                : isWarn
+                                ? en
+                                  ? "Medium"
+                                  : "Sedang"
+                                : "Info"}
+                            </span>
+                            <span className="font-semibold text-slate-100">{ev.title}</span>
+                            <span className="font-mono text-[10px] text-slate-500">{ev.time}</span>
+                          </div>
+                          <div className="text-[11px] font-mono text-slate-300 mt-1 break-all">
+                            {ev.detail}
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                          {ev.exePath && (
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  const msg = await api.blockAppFirewall(ev.exePath!);
+                                  onToast("success", msg);
+                                } catch (e) {
+                                  onToast("error", String(e));
+                                }
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 text-rose-300 text-[11px] font-semibold cursor-pointer"
+                            >
+                              {en ? "Block Firewall" : "Blokir Firewall"}
+                            </button>
+                          )}
+                          {ev.pid && (
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  const msg = await api.killProcess(ev.pid!);
+                                  onToast("success", msg);
+                                  onDismissWatchdogEvent?.(ev.id);
+                                } catch (e) {
+                                  onToast("error", String(e));
+                                }
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-300 text-[11px] font-semibold cursor-pointer"
+                            >
+                              {en ? "End Process" : "Akhiri Proses"}
+                            </button>
+                          )}
+                          {ev.exePath && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSubTab("scanner");
+                                handleScanFile(ev.exePath!);
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-cyan-300 text-[11px] font-semibold cursor-pointer"
+                            >
+                              {en ? "Check Hash" : "Cek Hash"}
+                            </button>
+                          )}
+                          {ev.sensor === "hosts" && (
+                            <button
+                              type="button"
+                              onClick={() => setSubTab("dns")}
+                              className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[11px] font-medium cursor-pointer"
+                            >
+                              {en ? "Open DNS & Hosts" : "Buka DNS & Hosts"}
+                            </button>
+                          )}
+                          {ev.sensor === "startup" && (
+                            <button
+                              type="button"
+                              onClick={() => setSubTab("startup")}
+                              className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[11px] font-medium cursor-pointer"
+                            >
+                              {en ? "Review Startup" : "Tinjau Startup"}
+                            </button>
+                          )}
+                          {ev.fingerprint && onWhitelistAlert && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onWhitelistAlert(ev.fingerprint!, ev.id);
+                                onToast(
+                                  "info",
+                                  en ? "Added to Active Shield whitelist." : "Ditambahkan ke whitelist Active Shield."
+                                );
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 text-[11px] font-semibold cursor-pointer"
+                            >
+                              {en ? "Allow" : "Izinkan"}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {shieldConfig.whitelist.length > 0 && (
+                <div className="pt-2 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+                  <span>
+                    {en
+                      ? `${shieldConfig.whitelist.length} allowed rule(s) in whitelist.`
+                      : `${shieldConfig.whitelist.length} aturan diizinkan di whitelist.`}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateShieldConfig?.((prev) => ({ ...prev, whitelist: [] }))
+                    }
+                    className="text-rose-400 hover:text-rose-300 font-semibold cursor-pointer"
+                  >
+                    {en ? "Reset Whitelist" : "Reset Whitelist"}
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
 
       {/* SUBTAB APP FIREWALL BLOCKER */}
       {subTab === "firewall" && (

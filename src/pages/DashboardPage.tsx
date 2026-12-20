@@ -179,13 +179,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   };
 
   useEffect(() => {
-    // Sync Rust backend language BEFORE initial Security Audit so EN startup never caches ID strings
-    api
-      .setAppLanguage(language)
-      .catch(() => {})
-      .finally(() => {
-        loadSecondaryTelemetry(false);
-      });
+    loadSecondaryTelemetry(false);
   }, []);
 
   // Re-fetch localized secondary cache when language changes
@@ -215,6 +209,58 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     }
   };
 
+  const [optimizing, setOptimizing] = useState(false);
+  const [optimizeSummary, setOptimizeSummary] = useState<string | null>(null);
+
+  const handleOptimizeNow = async () => {
+    if (optimizing) return;
+    setOptimizing(true);
+    try {
+      const [ramRes, cleanRes, dnsRes] = await Promise.all([
+        api.trimRam().catch(() => null),
+        api.runCleaner(["user_temp", "windows_temp"]).catch(() => null),
+        api.runQuickAction("flush_dns").catch(() => null),
+      ]);
+      const freshBytes = await api.scanQuickCleanerBytes().catch(() => null);
+      if (freshBytes != null) {
+        setCleanableBytes(freshBytes);
+        if (dashboardSecondaryCache) {
+          dashboardSecondaryCache = { ...dashboardSecondaryCache, cleanableBytes: freshBytes };
+        }
+      }
+      const parts: string[] = [];
+      if (ramRes) {
+        parts.push(
+          en
+            ? `RAM freed ${formatBytes(ramRes.freedBytes)}`
+            : `RAM dilepas ${formatBytes(ramRes.freedBytes)}`
+        );
+      }
+      if (cleanRes) {
+        parts.push(
+          en
+            ? `Temp cleaned ${formatBytes(cleanRes.freedBytes)}`
+            : `Temp bersih ${formatBytes(cleanRes.freedBytes)}`
+        );
+      }
+      if (dnsRes?.ok) {
+        parts.push(en ? "DNS flushed" : "DNS segar");
+      }
+      const msg =
+        parts.length > 0
+          ? `${en ? "Optimization complete:" : "Optimasi selesai:"} ${parts.join(" · ")}`
+          : en
+          ? "System already optimized."
+          : "Sistem sudah optimal.";
+      setOptimizeSummary(msg);
+      onToast("success", msg);
+    } catch (e) {
+      onToast("error", String(e));
+    } finally {
+      setOptimizing(false);
+    }
+  };
+
   const handleQuickCleanTemp = async () => {
     try {
       const res = await api.runCleaner(["user_temp", "browser_cache"]);
@@ -224,7 +270,13 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           ? `Quick Clean finished: ${formatBytes(res.freedBytes)} freed (${res.deletedFiles} files).`
           : `Quick Clean selesai: ${formatBytes(res.freedBytes)} dibebaskan (${res.deletedFiles} file).`
       );
-      loadSecondaryTelemetry(true);
+      const freshBytes = await api.scanQuickCleanerBytes().catch(() => null);
+      if (freshBytes != null) {
+        setCleanableBytes(freshBytes);
+        if (dashboardSecondaryCache) {
+          dashboardSecondaryCache = { ...dashboardSecondaryCache, cleanableBytes: freshBytes };
+        }
+      }
     } catch (e) {
       onToast("error", String(e));
     }
@@ -372,6 +424,21 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       </div>
 
       {/* System Health Insight Banner + Quick Actions Strip */}
+      {optimizeSummary && (
+        <div className="rounded-lg bg-emerald-500/10 border border-emerald-500/30 px-3 py-1.5 text-[11px] text-emerald-300 flex items-center justify-between gap-2">
+          <span className="flex items-center gap-1.5">
+            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+            {optimizeSummary}
+          </span>
+          <button
+            type="button"
+            onClick={() => setOptimizeSummary(null)}
+            className="text-emerald-400/70 hover:text-emerald-200 cursor-pointer font-semibold"
+          >
+            &times;
+          </button>
+        </div>
+      )}
       <div className="rounded-xl bg-slate-900 border border-slate-800 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2 text-xs min-w-0">
           {primaryInsight.tone === "ok" ? (
@@ -383,6 +450,25 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            onClick={handleOptimizeNow}
+            disabled={optimizing}
+            title={
+              en
+                ? "Safe 1-click maintenance: Trim RAM + Temp (>24h) + Flush DNS"
+                : "Perawatan aman 1-klik: Trim RAM + Temp (>24 jam) + Flush DNS"
+            }
+            className="flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 border border-emerald-500/60 text-[11px] font-semibold text-white transition cursor-pointer"
+          >
+            <Zap className="w-3 h-3" />
+            {optimizing
+              ? en
+                ? "Optimizing..."
+                : "Mengoptimalkan..."
+              : en
+              ? "Optimize Now"
+              : "Optimalkan"}
+          </button>
           <button
             onClick={onOpenDiagnose}
             title={

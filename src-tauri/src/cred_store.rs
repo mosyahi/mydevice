@@ -16,7 +16,7 @@ fn validate_secret(raw: &str) -> Result<String, String> {
         )
         .into());
     }
-    if trimmed.len() > MAX_SECRET_BYTES || trimmed.chars().any(|c| c.is_control()) {
+    if trimmed.len() > MAX_SECRET_BYTES || !trimmed.bytes().all(|b| b.is_ascii_graphic()) {
         return Err(tr(
             "Format API key tidak valid.",
             "Invalid API key format.",
@@ -229,6 +229,8 @@ mod tests {
         assert_eq!(validate_secret("  abc123  ").unwrap(), "abc123");
         assert!(validate_secret("   ").is_err());
         assert!(validate_secret("abc\n123").is_err());
+        assert!(validate_secret("abc 123").is_err());
+        assert!(validate_secret("abcé123").is_err());
         assert!(validate_secret(&"a".repeat(MAX_SECRET_BYTES + 1)).is_err());
     }
 
