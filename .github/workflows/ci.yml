@@ -56,4 +56,5 @@ jobs:
 
       - name: Audit Rust dependencies
         working-directory: src-tauri
-        run: cargo audit --target-os windows --target-arch x86_64
+        # RUSTSEC-2026-0724 affects zbus (Linux D-Bus), verified absent from Windows target graph (cargo tree --target x86_64-pc-windows-msvc).
+        run: cargo audit --target-os windows --target-arch x86_64 --ignore RUSTSEC-2026-0724
