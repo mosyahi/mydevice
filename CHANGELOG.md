@@ -2,6 +2,13 @@
 
 All notable changes to **MyDevice** are documented here.
 
+## [3.3.2] - 2026-12-28
+
+### Fixed
+- **Active Shield False Positives on Signed Updaters:** Added lazy, mtime-cached Windows Authenticode verification (`Get-AuthenticodeSignature` via safe stdin helper, zero `MonitorState` lock contention, UNC/control-char guards) so `Valid` binaries signed by trusted publishers (e.g., Microsoft Corporation Visual Studio `BackgroundDownload.exe` in `%TEMP%`) no longer trigger false drop-zone or high-severity outbound alerts, while suspicious C2 ports and LOLBin command-line detections remain strictly enforced.
+- **Outbound Alert Spam & Multi-IP Aggregation:** Grouped outbound Active Shield alerts per `(PID, rule)` so multi-endpoint connections from one process collapse into a single summary alert card (e.g., `(6 connections) — 13.85.16.224:443 & 5 more`), with a 10-minute TTL dedup window.
+- **1-Click Whitelist & Alert Center Cleanup:** Extended Active Shield whitelist matching to support full executable paths in addition to process names and fingerprints, deduplicated unread shield alerts in Alert Center, and made `+ Trust (Whitelist)` dismiss all matching threat cards and mark matching unread alerts as read in one click.
+
 ## [3.3.1] - 2026-12-28
 
 ### Fixed

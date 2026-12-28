@@ -36,7 +36,7 @@ export const HelpPage: React.FC<HelpPageProps> = ({
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [communityStats, setCommunityStats] = useState<GithubCommunityStats | null>(null);
-  const [appVersion, setAppVersion] = useState<string>("3.3.1");
+  const [appVersion, setAppVersion] = useState<string>("3.3.2");
   const [showSupportModal, setShowSupportModal] = useState(false);
   const isEn = language === "en";
   const saweriaUrl = "https://saweria.co/mosyahi";
