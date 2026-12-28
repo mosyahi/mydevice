@@ -289,7 +289,7 @@ export default function App() {
   const [updateProgressPct, setUpdateProgressPct] = useState(0);
 
   // Post-Update "What's New" Banner & Modal state
-  const [appVersion, setAppVersion] = useState("3.2.0");
+  const [appVersion, setAppVersion] = useState("3.3.0");
   const [postUpdateNotes, setPostUpdateNotes] = useState("");
   const [showPostUpdateBanner, setShowPostUpdateBanner] = useState(false);
   const [showWhatsNewModal, setShowWhatsNewModal] = useState(false);

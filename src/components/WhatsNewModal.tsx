@@ -42,54 +42,54 @@ export const WhatsNewModal: React.FC<WhatsNewModalProps> = ({
   const defaultHighlights = en
     ? [
         {
-          title: "1-Click Signed Auto-Updater",
-          desc: "Future releases show a 'Restart to Update' button right in the Titlebar with Ed25519 signature verification.",
+          title: "System Tray Pro Menu",
+          desc: "Live checkmarks, Taskbar Icon Mode submenu (Temp °C / CPU % / Logo), adaptive Power & OEM Thermal menu, Quick Clean, Active Shield Scan, and quick page navigation.",
         },
         {
-          title: "Adaptive Power Mode & OEM Thermal",
-          desc: "Universal Windows Power Mode Overlays (Best Efficiency / Balanced / Best Performance) plus auto-detected Lenovo LOQ/Legion thermal control.",
+          title: "Custom Keyboard Shortcuts",
+          desc: "New Shortcuts tab in Settings with a Click-to-Record editor for Global and In-App hotkeys, live OS re-registration, and duplicate/reserved guards.",
         },
         {
-          title: "Active Shield & Titlebar Alert Center",
-          desc: "5 local real-time sensors (LOLBins, Outbound C2, Hosts hash, ARP/MITM, Cam/Mic) with 1-click containment and unified alert history.",
+          title: "Windows Defender Custom Scan & Update",
+          desc: "On-demand Folder, File, or USB scans and 1-click Defender signature updates directly inside Security → Audit.",
         },
         {
-          title: "Privacy Hardening (14 Safe Tweaks)",
-          desc: "Expanded reversible HKCU privacy controls with live Privacy Score and 1-click Apply All Safe.",
+          title: "Active Shield Whitelist & Reliability",
+          desc: "Manage trusted processes/fingerprints directly in Security → Active Shield, plus live scan pulse and async background stability fixes.",
         },
         {
-          title: "Hardware Health+ & Optimize Now",
-          desc: "Unified Health Score banner, NVMe Deep S.M.A.R.T. (TBW, Media Errors, TRIM), Battery Wear History, Device Driver Checker, and 1-click Overview optimization.",
+          title: "Low-RAM Mode (Lite Mode)",
+          desc: "Toggle Lite Mode from the Titlebar, Status Bar, or Settings to throttle polling (≥ 3.5s), simplify visual effects, and trim WebView2 memory.",
         },
         {
-          title: "Native Win32 Turbo Performance",
-          desc: "Direct Win32 calls for battery polling, parallel file scanning, and TCP/UDP tables — dramatically faster and lighter.",
+          title: "Live Status Bar & UI Polish",
+          desc: "Desktop-native bottom bar showing Active Shield, Lite Mode, temperature, free RAM, CPU %, battery, and version with refined Dark/Light contrast.",
         },
       ]
     : [
         {
-          title: "Auto-Updater Resmi 1-Klik (Signed)",
-          desc: "Rilis berikutnya otomatis memunculkan tombol 'Restart to Update' di Titlebar dengan verifikasi tanda tangan kriptografi Ed25519.",
+          title: "System Tray Pro",
+          desc: "Indikator centang live, submenu Mode Ikon Taskbar (Suhu °C / CPU % / Logo), Power & Thermal OEM, Quick Clean, Pindai Active Shield, dan navigasi cepat.",
         },
         {
-          title: "Mode Daya Adaptif & Thermal OEM",
-          desc: "Overlay Mode Daya Windows universal (Hemat Daya / Seimbang / Performa Maks) ditambah deteksi otomatis kontrol termal Lenovo LOQ/Legion.",
+          title: "Pintasan Keyboard Kustom",
+          desc: "Tab Shortcuts baru di Pengaturan dengan editor Klik-untuk-Rekam untuk hotkey Global & In-App, registrasi ulang real-time, serta proteksi duplikat.",
         },
         {
-          title: "Active Shield & Alert Center di Titlebar",
-          desc: "5 sensor lokal real-time (LOLBins, Outbound C2, hash file hosts, ARP/MITM, Kamera/Mic) lengkap dengan aksi cepat 1-klik dan riwayat peringatan.",
+          title: "Pindai Kustom & Update Defender",
+          desc: "Pindai Folder, File, atau USB sesuai pilihan dan perbarui definisi Windows Defender 1-klik langsung dari Security → Audit.",
         },
         {
-          title: "Privacy Hardening (14 Tweak Aman)",
-          desc: "Kontrol privasi HKCU diperluas dengan Skor Privasi dan tombol Terapkan Semua Aman.",
+          title: "Whitelist Active Shield & Stabilitas",
+          desc: "Kelola daftar proses/fingerprint tepercaya langsung di Security → Active Shield, lengkap dengan pulse scan live dan perbaikan state async.",
         },
         {
-          title: "Hardware Health+ & Optimalkan 1-Klik",
-          desc: "Skor Kesehatan terpadu, NVMe Deep S.M.A.R.T. (TBW, Media Errors, TRIM), Riwayat Kesehatan Baterai, Pengecekan Driver, dan tombol Optimalkan di Overview.",
+          title: "Mode Hemat RAM (Lite Mode)",
+          desc: "Aktifkan dari Titlebar, Status Bar, atau Pengaturan untuk membatasi polling (≥ 3,5 dtk), meringankan efek visual, dan memangkas memori WebView2.",
         },
         {
-          title: "Performa Turbo Native Win32",
-          desc: "Migrasi polling baterai, scan folder paralel, dan inspeksi jaringan ke Win32 native agar jauh lebih cepat dan ringan.",
+          title: "Live Status Bar & Poles UI",
+          desc: "Bar status desktop di bagian bawah menampilkan Active Shield, Lite Mode, suhu, RAM bebas, CPU %, baterai, dan versi dengan kontras Dark/Light lebih rapi.",
         },
       ];
 

@@ -2,6 +2,27 @@
 
 All notable changes to **MyDevice** are documented here.
 
+## [3.3.0] - 2026-12-28
+
+### Added
+- **System Tray Pro:** Redesigned the native Windows System Tray menu with live `CheckMenuItem` state indicators, a **Taskbar Icon Mode** submenu (*Temp °C* / *CPU %* / *Logo*), adaptive **Power & OEM Thermal** submenu (with fast Lenovo LOQ/Legion detection), 1-click **Quick Clean (`%TEMP%` + Recycle Bin)**, **Active Shield Scan**, **Focus Mode**, quick page jump, system actions, and dynamic shortcut hints.
+- **Custom Keyboard Shortcuts (Global & In-App):** Added `shortcuts.rs` and a dedicated **Shortcuts** tab in Settings featuring a Click-to-Record keybinding editor, real-time OS re-registration for Global hotkeys (*Toggle Window*, *Toggle Mini HUD*, *Trim RAM*, *Quick Diagnose*), customizable In-App navigation/action hotkeys, and OS-reserved/duplicate guards.
+- **Antivirus Companion (Windows Defender Custom Scan & Signature Update):** Added native `defender.rs` (`MpCmdRun.exe`) integration inside *Security → Audit* for on-demand Folder, File, or USB drive scans (`-Scan -ScanType 3 -File`) and 1-click Defender definition updates (`-SignatureUpdate`).
+- **Active Shield Whitelist Manager & Live Pulse:** Added `ActiveShieldWhitelist` management UI, a `+ Trust (Whitelist)` button per alert (trusts process name or fingerprint), and live scan pulse/metadata inside *Security → Active Shield*.
+- **Mode Hemat RAM (Lite Mode):** Added a low-RAM toggle across the Titlebar, Status Bar, and Settings that slows polling (`≥ 3.5s` visible / `≥ 15s` tray), strips compositor-heavy CSS blur/shadows/animations (`html.lite-mode`), and trims WebView2 working set on activation (`trim_app_memory`).
+- **Live Status Bar Footer & Dark/Light UI Polish:** Added a desktop-native `StatusBar` footer showing Active Shield status, Lite Mode toggle, Focus/Boost badge, primary temperature, free RAM, CPU %, battery, and version, plus refined Light Theme card elevation, border contrast, `<kbd>` readability, and `prefers-reduced-motion` support.
+
+### Fixed
+- **Active Shield State Lookup & Async Execution:** Fixed `run_active_shield_scan` Tauri state lookup panic (`State<'_, Arc<Mutex<MonitorState>>>`) and moved scanning off the UI thread (`async fn` + `spawn_blocking`).
+- **Decoupled LOLBins Refresh Cadence:** Separated `last_cmd_refresh` from snapshot polling inside `ShieldBaseline` so background Active Shield scans are never starved by UI telemetry ticks.
+- **Auto-Updater Post-Update Flag:** Persisted `mydevice_post_update_v1` only after download/install finishes, with cleanup on error.
+- **Localization & Consistency Polish:** Wrapped remaining hardcoded Indonesian Rust error messages with `tr()` / `i18n::err()`, synced `privacyMask` to the Mini HUD Classic header, and removed the legacy `"MyDevice Pro"` heading from exported HTML health reports.
+
+### Security & Dependencies
+- **Expanded Main-Window IPC Guards:** Enforced `ensure_main_window` across all new and hardened privileged commands (`run_defender_custom_scan`, `run_defender_signature_update`, `run_active_shield_scan`, `update_global_shortcuts`, `sync_tray_focus_state`, `trim_app_memory`, `toggle_widget`, `set_app_language`, `send_desktop_notification`).
+- **Defender Scan Target Hardening:** Enforced absolute `MpCmdRun.exe` resolution, `CREATE_NO_WINDOW`, zero `cmd.exe`, and strict UNC/control-char/non-absolute/symlink rejection for custom scan paths.
+- **Compatible Dependency Updates:** Updated `package-lock.json` and `Cargo.lock` compatible SemVer packages (`@types/react`, `field-offset`, `zbus`, `chrono`, `tokio`, `rustls`, `trash`, `hyper`, `tauri-plugin`, `muda`) with `0` npm vulnerabilities.
+
 ## [3.2.0] - 2026-12-20
 
 ### Added
