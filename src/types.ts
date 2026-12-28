@@ -647,6 +647,7 @@ export interface WidgetRuntimeConfig {
   lightMode: boolean;
   language: AppLanguage;
   metrics: WidgetMetricsConfig;
+  privacyMask?: boolean;
 }
 
 export interface AppSettings {

@@ -1197,7 +1197,8 @@ fn hide_to_tray(window: tauri::Window) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn toggle_widget(app: AppHandle) -> Result<bool, String> {
+async fn toggle_widget(window: tauri::WebviewWindow, app: AppHandle) -> Result<bool, String> {
+    ensure_main_window(&window)?;
     toggle_widget_internal(&app)
 }
 
@@ -1241,18 +1242,26 @@ async fn find_running_matching_app(
 
 #[tauri::command]
 fn set_app_language(
+    window: tauri::WebviewWindow,
     app: AppHandle,
     tray_menu: State<'_, Arc<TrayMenuState>>,
     language: String,
-) -> bool {
+) -> Result<bool, String> {
+    ensure_main_window(&window)?;
     let en = i18n::set_language(&language);
     tray_menu.apply_language(en);
     let _ = app.emit("mydevice://language-changed", if en { "en" } else { "id" });
-    en
+    Ok(en)
 }
 
 #[tauri::command]
-fn send_desktop_notification(app: AppHandle, title: String, body: String) -> Result<(), String> {
+fn send_desktop_notification(
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+    title: String,
+    body: String,
+) -> Result<(), String> {
+    ensure_main_window(&window)?;
     app.notification()
         .builder()
         .title(&title)

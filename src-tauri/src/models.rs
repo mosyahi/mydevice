@@ -425,6 +425,8 @@ pub struct WidgetRuntimeConfig {
     pub language: String,
     #[serde(default)]
     pub metrics: WidgetMetricsConfig,
+    #[serde(default)]
+    pub privacy_mask: bool,
 }
 
 impl Default for WidgetRuntimeConfig {
@@ -439,6 +441,7 @@ impl Default for WidgetRuntimeConfig {
             light_mode: false,
             language: "id".to_string(),
             metrics: WidgetMetricsConfig::default(),
+            privacy_mask: false,
         }
     }
 }

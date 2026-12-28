@@ -380,6 +380,7 @@ export default function App() {
         lightMode: settings.lightMode,
         language: settings.language,
         metrics: settings.widgetMetrics,
+        privacyMask: settings.defaultPrivacyMask,
       })
       .catch(() => {});
   }, [
@@ -392,6 +393,7 @@ export default function App() {
     settings.lightMode,
     settings.language,
     settings.widgetMetrics,
+    settings.defaultPrivacyMask,
   ]);
 
   // Auto-show Mini HUD widget on startup when enabled (configure first to avoid default-config race)
@@ -409,6 +411,7 @@ export default function App() {
           lightMode: cur.lightMode,
           language: cur.language,
           metrics: cur.widgetMetrics,
+          privacyMask: cur.defaultPrivacyMask,
         })
         .catch(() => {})
         .finally(() => {
@@ -503,7 +506,7 @@ export default function App() {
     setUpdateProgressPct(0);
     let totalBytes = 0;
     let downloadedBytes = 0;
-    try {
+    const persistPostUpdate = () => {
       try {
         localStorage.setItem(
           "mydevice_post_update_v1",
@@ -516,6 +519,8 @@ export default function App() {
       } catch {
         // ignore
       }
+    };
+    try {
       await upd.downloadAndInstall((event) => {
         if (event.event === "Started") {
           totalBytes = event.data.contentLength ?? 0;
@@ -527,13 +532,21 @@ export default function App() {
             setUpdateProgressPct(Math.min(100, Math.round((downloadedBytes / totalBytes) * 100)));
           }
         } else if (event.event === "Finished") {
+          // Persist here because Windows NSIS passive mode may terminate the process before relaunch()
+          persistPostUpdate();
           setUpdateProgressPct(100);
           setUpdateStage("installing");
         }
       });
+      persistPostUpdate();
       setUpdateStage("installing");
       await relaunch();
     } catch (e) {
+      try {
+        localStorage.removeItem("mydevice_post_update_v1");
+      } catch {
+        // ignore
+      }
       setUpdateStage("available");
       pushToast(
         "error",

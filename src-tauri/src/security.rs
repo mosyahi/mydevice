@@ -1131,7 +1131,7 @@ pub fn list_network_connections(state: &Mutex<MonitorState>) -> Result<Vec<Netwo
     {
         let mut guard = state
             .lock()
-            .map_err(|_| "Gagal mengunci state monitor".to_string())?;
+            .map_err(|_| tr("Gagal mengunci state monitor.", "Failed to lock monitor state.").to_string())?;
         guard.ensure_initialized();
         // Reuse MonitorState process list when fresh (< 2s) instead of running a full All refresh every poll
         if guard.last_process_refresh.elapsed().as_millis() >= 2000 {
@@ -1349,7 +1349,7 @@ pub fn scan_suspicious_processes(state: &Mutex<MonitorState>) -> Result<Vec<Susp
     let candidates: Vec<(u32, String, String, bool)> = {
         let mut guard = state
             .lock()
-            .map_err(|_| "Gagal mengunci state monitor".to_string())?;
+            .map_err(|_| tr("Gagal mengunci state monitor.", "Failed to lock monitor state.").to_string())?;
         guard.ensure_initialized();
         guard.sys.refresh_processes(ProcessesToUpdate::All, true);
 
@@ -2011,7 +2011,7 @@ if ($p.Length -gt 0) {
         })
     })
     .await
-    .map_err(|e| format!("Task gagal: {e}"))??;
+    .map_err(|e| crate::i18n::err("Pindai file gagal", "File security scan failed", e))??;
 
     let mut report = base_report;
 
@@ -2224,7 +2224,7 @@ pub fn block_app_firewall(exe_path: &str) -> Result<String, String> {
     let script = r#"
 $p = if ($__md_lines.Count -ge 1) { $__md_lines[0].Trim() } else { '' }
 $h = if ($__md_lines.Count -ge 2) { $__md_lines[1].Trim() } else { '' }
-if ($p.Length -eq 0) { throw "Path kosong" }
+if ($p.Length -eq 0) { throw "Empty path" }
 $name = [System.IO.Path]::GetFileName($p)
 $suffix = if ($h.Length -gt 0) { " [$h]" } else { '' }
 $ruleOut = "MyDevice Block - $name$suffix (Outbound)"
@@ -2265,11 +2265,14 @@ pub fn unblock_app_firewall(display_name: &str) -> Result<String, String> {
     let script = r#"
 $dn = $__md_payload.Trim()
 $matched = @(Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -eq $dn })
-if ($matched.Count -eq 0) { throw "Rule tidak ditemukan." }
+if ($matched.Count -eq 0) { Write-Output "NOT_FOUND"; exit 0 }
 $matched | Remove-NetFirewallRule -ErrorAction Stop | Out-Null
 Write-Output "OK"
 "#;
-    run_hidden_powershell_with_stdin(script, trimmed)?;
+    let out = run_hidden_powershell_with_stdin(script, trimmed)?;
+    if out.trim() == "NOT_FOUND" {
+        return Err(tr("Rule firewall tidak ditemukan.", "Firewall rule not found.").into());
+    }
     Ok(if is_en() {
         format!("Rule '{}' removed (unblocked).", trimmed)
     } else {
