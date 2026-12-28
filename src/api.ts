@@ -10,6 +10,7 @@ import type {
   BatteryHealthReport,
   CleanResult,
   CleanerCategory,
+  DefenderScanResult,
   DevJunkScanResult,
   DeviceDriverHealthReport,
   DiagnosticReport,
@@ -99,6 +100,10 @@ export const api = {
   getSystemEvents: () => invoke<SystemEventItem[]>("get_system_events"),
   scanFileSecurity: (path: string) =>
     invoke<FileSecurityReport>("scan_file_security", { path }),
+  runDefenderCustomScan: (path: string) =>
+    invoke<DefenderScanResult>("run_defender_custom_scan", { path }),
+  runDefenderSignatureUpdate: () =>
+    invoke<ActionResponse>("run_defender_signature_update"),
   saveVtApiKey: (key: string) => invoke<string>("save_vt_api_key", { key }),
   hasVtApiKey: () => invoke<boolean>("has_vt_api_key"),
   clearVtApiKey: () => invoke<string>("clear_vt_api_key"),

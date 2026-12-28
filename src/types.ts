@@ -575,6 +575,16 @@ export interface ActiveShieldMeta {
   lastScanTime: string | null;
 }
 
+export interface DefenderScanResult {
+  targetPath: string;
+  status: "clean" | "threat" | "error";
+  threatsFound: number;
+  exitCode: number;
+  durationMs: number;
+  summary: string;
+  detail: string;
+}
+
 export interface AlertHistoryItem {
   id: number;
   time: string;

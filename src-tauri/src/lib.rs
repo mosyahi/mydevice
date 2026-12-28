@@ -1,4 +1,5 @@
 mod active_shield;
+mod defender;
 mod diagnostics;
 mod file_lock;
 mod history;
@@ -17,7 +18,7 @@ mod win_telemetry;
 
 use models::{
     ActionResponse, ActiveShieldConfig, ActiveShieldScanResult, AppBandwidthEntry,
-    BatteryHealthReport, CleanResult, CleanerCategory, DeviceDriverHealthReport,
+    BatteryHealthReport, CleanResult, CleanerCategory, DefenderScanResult, DeviceDriverHealthReport,
     DevJunkScanResult, DiagnosticReport, DiskHealthInfo, DnsStatusReport, DuplicateScanResult,
     FileLockReport, FileSecurityReport, FirewallRuleItem, GithubCommunityStats, HardwareSpec,
     HistoryPoint, HostsReport,
@@ -1089,6 +1090,39 @@ async fn get_system_events() -> Result<Vec<SystemEventItem>, String> {
 #[tauri::command]
 async fn scan_file_security(path: String) -> Result<FileSecurityReport, String> {
     security::inspect_file_security(path).await
+}
+
+#[tauri::command]
+async fn run_defender_custom_scan(
+    window: tauri::WebviewWindow,
+    path: String,
+) -> Result<DefenderScanResult, String> {
+    ensure_main_window(&window)?;
+    tauri::async_runtime::spawn_blocking(move || defender::run_defender_custom_scan(&path))
+        .await
+        .map_err(|e| {
+            i18n::err(
+                "Pemindaian kustom Defender gagal",
+                "Defender custom scan failed",
+                e,
+            )
+        })?
+}
+
+#[tauri::command]
+async fn run_defender_signature_update(
+    window: tauri::WebviewWindow,
+) -> Result<ActionResponse, String> {
+    ensure_main_window(&window)?;
+    tauri::async_runtime::spawn_blocking(defender::run_defender_signature_update)
+        .await
+        .map_err(|e| {
+            i18n::err(
+                "Pembaruan definisi Defender gagal",
+                "Defender definition update failed",
+                e,
+            )
+        })?
 }
 
 #[tauri::command]
@@ -2200,6 +2234,8 @@ pub fn run() {
             get_network_diagnostics,
             get_system_events,
             scan_file_security,
+            run_defender_custom_scan,
+            run_defender_signature_update,
             save_vt_api_key,
             has_vt_api_key,
             clear_vt_api_key,

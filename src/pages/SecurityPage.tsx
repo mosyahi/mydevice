@@ -30,6 +30,8 @@ import {
   FileCode2,
 } from "lucide-react";
 import { api } from "../api";
+import { ActiveShieldWhitelist } from "../components/ActiveShieldWhitelist";
+import { DefenderScanCard } from "../components/DefenderScanCard";
 import type {
   ActiveShieldConfig,
   ActiveShieldMeta,
@@ -741,6 +743,8 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
             </div>
           </div>
 
+          <DefenderScanCard language={language} onToast={onToast} />
+
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
             {audit?.checks.map((item) => {
               const badge =
@@ -927,6 +931,11 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
                       ? "Lightweight local threat detection complementing Windows Defender — zero cloud, zero telemetry."
                       : "Deteksi perilaku mencurigakan lokal & ringan (pendamping Windows Defender, tanpa cloud/telemetri)."}
                   </p>
+                  {shieldMeta?.lastScanTime && (
+                    <p className="text-[10.5px] font-mono text-emerald-400/90 mt-1">
+                      ● {en ? "Last scan" : "Terakhir dipindai"}: {shieldMeta.lastScanTime} · {shieldMeta.scanDurationMs} ms · {shieldMeta.scannedProcesses} {en ? "procs" : "proses"} · {shieldMeta.scannedConnections} {en ? "conns" : "koneksi"}
+                    </p>
+                  )}
                 </div>
               </div>
 
@@ -1178,15 +1187,18 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
                             <button
                               type="button"
                               onClick={() => {
-                                onWhitelistAlert(ev.fingerprint!, ev.id);
+                                const key = ev.processName?.trim() || ev.fingerprint!;
+                                onWhitelistAlert(key, ev.id);
                                 onToast(
                                   "info",
-                                  en ? "Added to Active Shield whitelist." : "Ditambahkan ke whitelist Active Shield."
+                                  en
+                                    ? `Added '${key}' to Active Shield whitelist.`
+                                    : `'${key}' ditambahkan ke whitelist Active Shield.`
                                 );
                               }}
                               className="px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 text-[11px] font-semibold cursor-pointer"
                             >
-                              {en ? "Allow" : "Izinkan"}
+                              {en ? "+ Trust (Whitelist)" : "+ Percayai (Whitelist)"}
                             </button>
                           )}
                         </div>
@@ -1196,24 +1208,14 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
                 </div>
               )}
 
-              {shieldConfig.whitelist.length > 0 && (
-                <div className="pt-2 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
-                  <span>
-                    {en
-                      ? `${shieldConfig.whitelist.length} allowed rule(s) in whitelist.`
-                      : `${shieldConfig.whitelist.length} aturan diizinkan di whitelist.`}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onUpdateShieldConfig?.((prev) => ({ ...prev, whitelist: [] }))
-                    }
-                    className="text-rose-400 hover:text-rose-300 font-semibold cursor-pointer"
-                  >
-                    {en ? "Reset Whitelist" : "Reset Whitelist"}
-                  </button>
-                </div>
-              )}
+              <ActiveShieldWhitelist
+                whitelist={shieldConfig.whitelist}
+                language={language}
+                onChange={(nextList) =>
+                  onUpdateShieldConfig?.((prev) => ({ ...prev, whitelist: nextList }))
+                }
+                onToast={onToast}
+              />
             </div>
           </div>
         );

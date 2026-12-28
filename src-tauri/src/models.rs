@@ -929,3 +929,15 @@ pub struct ActiveShieldScanResult {
     pub scanned_connections: usize,
     pub scan_duration_ms: u64,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DefenderScanResult {
+    pub target_path: String,
+    pub status: String,
+    pub threats_found: u32,
+    pub exit_code: i32,
+    pub duration_ms: u64,
+    pub summary: String,
+    pub detail: String,
+}
