@@ -289,7 +289,7 @@ export default function App() {
   const [updateProgressPct, setUpdateProgressPct] = useState(0);
 
   // Post-Update "What's New" Banner & Modal state
-  const [appVersion, setAppVersion] = useState("3.3.0");
+  const [appVersion, setAppVersion] = useState("3.3.1");
   const [postUpdateNotes, setPostUpdateNotes] = useState("");
   const [showPostUpdateBanner, setShowPostUpdateBanner] = useState(false);
   const [showWhatsNewModal, setShowWhatsNewModal] = useState(false);
@@ -781,17 +781,15 @@ export default function App() {
     };
   }, []);
 
-  // Signed Tauri v2 Auto-Updater background check (6s after startup, then every 6 hours)
-  useEffect(() => {
-    let active = true;
-    const checkForUpdates = async () => {
-      try {
-        const upd = await check();
-        if (!active) return;
-        if (upd) {
-          pendingUpdateRef.current = upd;
-          setUpdateAvailableVersion(upd.version);
-          setUpdateStage((prev) => (prev === "idle" ? "available" : prev));
+  const checkForUpdates = useCallback(async () => {
+    try {
+      const upd = await check();
+      if (upd) {
+        const isNew = pendingUpdateRef.current?.version !== upd.version;
+        pendingUpdateRef.current = upd;
+        setUpdateAvailableVersion(upd.version);
+        setUpdateStage((prev) => (prev === "idle" ? "available" : prev));
+        if (isNew) {
           const isEn = settingsRef.current.language === "en";
           pushAlertHistory(
             "info",
@@ -802,18 +800,25 @@ export default function App() {
               : "Klik 'Restart untuk Update' di Titlebar untuk memasang dan restart otomatis."
           );
         }
-      } catch {
-        // Offline, dev build, or endpoint unavailable — fail silently
       }
-    };
-    const startTimer = window.setTimeout(checkForUpdates, 6000);
-    const intervalTimer = window.setInterval(checkForUpdates, 6 * 60 * 60 * 1000);
+    } catch {
+      // Offline, dev build, or endpoint unavailable — fail silently
+    }
+  }, [pushAlertHistory]);
+
+  // Signed Tauri v2 Auto-Updater background check (6s after startup, then every 6 hours)
+  useEffect(() => {
+    const startTimer = window.setTimeout(() => {
+      checkForUpdates().catch(() => {});
+    }, 6000);
+    const intervalTimer = window.setInterval(() => {
+      checkForUpdates().catch(() => {});
+    }, 6 * 60 * 60 * 1000);
     return () => {
-      active = false;
       window.clearTimeout(startTimer);
       window.clearInterval(intervalTimer);
     };
-  }, [pushAlertHistory]);
+  }, [checkForUpdates]);
 
   const fireSmartAlert = useCallback(
     (key: string, title: string, body: string) => {
@@ -1683,7 +1688,11 @@ export default function App() {
                 />
               )}
               {activeTab === "help" && (
-                <HelpPage language={settings.language} onToast={pushToast} />
+                <HelpPage
+                  language={settings.language}
+                  onToast={pushToast}
+                  onCheckAutoUpdater={checkForUpdates}
+                />
               )}
               {activeTab === "settings" && (
                 <SettingsPage

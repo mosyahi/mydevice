@@ -25,13 +25,18 @@ import type { AppLanguage, GithubCommunityStats, UpdateCheckResult } from "../ty
 interface HelpPageProps {
   language: AppLanguage;
   onToast: (type: "success" | "error" | "info", text: string) => void;
+  onCheckAutoUpdater?: () => Promise<void>;
 }
 
-export const HelpPage: React.FC<HelpPageProps> = ({ language, onToast }) => {
+export const HelpPage: React.FC<HelpPageProps> = ({
+  language,
+  onToast,
+  onCheckAutoUpdater,
+}) => {
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [communityStats, setCommunityStats] = useState<GithubCommunityStats | null>(null);
-  const [appVersion, setAppVersion] = useState<string>("3.3.0");
+  const [appVersion, setAppVersion] = useState<string>("3.3.1");
   const [showSupportModal, setShowSupportModal] = useState(false);
   const isEn = language === "en";
   const saweriaUrl = "https://saweria.co/mosyahi";
@@ -70,6 +75,7 @@ export const HelpPage: React.FC<HelpPageProps> = ({ language, onToast }) => {
   const handleCheckUpdate = async () => {
     setCheckingUpdate(true);
     try {
+      onCheckAutoUpdater?.().catch(() => {});
       const res = await api.checkGithubUpdates();
       setUpdateInfo(res);
       onToast(res.hasUpdate ? "info" : "success", res.message);

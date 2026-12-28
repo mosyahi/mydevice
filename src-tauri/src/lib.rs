@@ -42,6 +42,7 @@ use tauri::{
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use tauri_plugin_notification::NotificationExt;
 
+#[derive(Clone)]
 struct TrayMenuItems {
     show: MenuItem<Wry>,
     diagnose: MenuItem<Wry>,
@@ -82,137 +83,136 @@ impl TrayMenuState {
         }
     }
 
+    fn snapshot_items(&self) -> Option<TrayMenuItems> {
+        self.items.lock().ok().and_then(|g| g.clone())
+    }
+
     fn apply_language(&self, en: bool, sc: &GlobalShortcutsConfig) {
-        if let Ok(guard) = self.items.lock() {
-            if let Some(items) = guard.as_ref() {
-                let _ = items.show.set_text(format_label_with_shortcut(
-                    if en { "Open MyDevice" } else { "Buka MyDevice" },
-                    &sc.toggle_window,
-                ));
-                let _ = items.diagnose.set_text(format_label_with_shortcut(
-                    if en { "Quick Diagnose" } else { "Diagnosa Cepat" },
-                    &sc.quick_diagnose,
-                ));
-                let _ = items.trim_ram.set_text(format_label_with_shortcut(
-                    if en { "Safe RAM Trim" } else { "Trim RAM Aman" },
-                    &sc.trim_ram,
-                ));
-                let _ = items.flush_dns.set_text("Flush DNS Cache");
-                let _ = items.quick_clean.set_text(if en {
-                    "Quick Clean (%TEMP% + Recycle Bin)"
-                } else {
-                    "Quick Clean (%TEMP% + Recycle Bin)"
-                });
-                let _ = items.shield_scan.set_text(if en {
-                    "Run Active Shield Scan"
-                } else {
-                    "Pindai Active Shield Sekarang"
-                });
-                let _ = items.widget.set_text(format_label_with_shortcut(
-                    "Mini HUD Widget",
-                    &sc.toggle_widget,
-                ));
-                let _ = items.unlock_widget.set_text(if en {
-                    "Unlock Widget (Click-Through)"
-                } else {
-                    "Buka Kunci Widget"
-                });
-                let _ = items.focus_mode.set_text(if en {
-                    "Focus Mode (Mute Alerts)"
-                } else {
-                    "Focus Mode (Redam Notifikasi)"
-                });
-                let _ = items.tray_icon_submenu.set_text(if en {
-                    "Taskbar Icon Mode"
-                } else {
-                    "Mode Taskbar Icon"
-                });
-                let _ = items.mode_temp.set_text(if en {
-                    "Temperature (°C)"
-                } else {
-                    "Suhu (°C)"
-                });
-                let _ = items.mode_cpu.set_text(if en {
-                    "CPU Load (%)"
-                } else {
-                    "Beban CPU (%)"
-                });
-                let _ = items.mode_logo.set_text("Logo MyDevice");
-                let _ = items.power_submenu.set_text("Power & Thermal Mode");
-                let _ = items.plan_saver.set_text(if en {
-                    "Best Efficiency (Power Saver)"
-                } else {
-                    "Hemat Daya (Best Efficiency)"
-                });
-                let _ = items.plan_balanced.set_text(if en {
-                    "Balanced"
-                } else {
-                    "Seimbang (Balanced)"
-                });
-                let _ = items.plan_high.set_text(if en {
-                    "Best Performance"
-                } else {
-                    "Performa Maks (Best Performance)"
-                });
-                let _ = items.nav_submenu.set_text(if en {
-                    "Quick Jump"
-                } else {
-                    "Buka Halaman Cepat"
-                });
-                let _ = items.nav_health.set_text("Hardware Health");
-                let _ = items.nav_storage.set_text("Storage & Clean");
-                let _ = items.nav_security.set_text("Security & Active Shield");
-                let _ = items.nav_settings.set_text(if en {
-                    "Settings"
-                } else {
-                    "Pengaturan"
-                });
-                let _ = items.sys_submenu.set_text(if en {
-                    "System Actions"
-                } else {
-                    "Aksi Sistem"
-                });
-                let _ = items.sys_defender.set_text("Defender Quick Scan");
-                let _ = items.sys_restart_explorer.set_text("Restart Windows Explorer");
-                let _ = items.quit.set_text(if en { "Quit" } else { "Keluar" });
-            }
-        }
+        let Some(items) = self.snapshot_items() else {
+            return;
+        };
+        let _ = items.show.set_text(format_label_with_shortcut(
+            if en { "Open MyDevice" } else { "Buka MyDevice" },
+            &sc.toggle_window,
+        ));
+        let _ = items.diagnose.set_text(format_label_with_shortcut(
+            if en { "Quick Diagnose" } else { "Diagnosa Cepat" },
+            &sc.quick_diagnose,
+        ));
+        let _ = items.trim_ram.set_text(format_label_with_shortcut(
+            if en { "Safe RAM Trim" } else { "Trim RAM Aman" },
+            &sc.trim_ram,
+        ));
+        let _ = items.flush_dns.set_text("Flush DNS Cache");
+        let _ = items.quick_clean.set_text(if en {
+            "Quick Clean (%TEMP% + Recycle Bin)"
+        } else {
+            "Quick Clean (%TEMP% + Recycle Bin)"
+        });
+        let _ = items.shield_scan.set_text(if en {
+            "Run Active Shield Scan"
+        } else {
+            "Pindai Active Shield Sekarang"
+        });
+        let _ = items.widget.set_text(format_label_with_shortcut(
+            "Mini HUD Widget",
+            &sc.toggle_widget,
+        ));
+        let _ = items.unlock_widget.set_text(if en {
+            "Unlock Widget (Click-Through)"
+        } else {
+            "Buka Kunci Widget"
+        });
+        let _ = items.focus_mode.set_text(if en {
+            "Focus Mode (Mute Alerts)"
+        } else {
+            "Focus Mode (Redam Notifikasi)"
+        });
+        let _ = items.tray_icon_submenu.set_text(if en {
+            "Taskbar Icon Mode"
+        } else {
+            "Mode Taskbar Icon"
+        });
+        let _ = items.mode_temp.set_text(if en {
+            "Temperature (°C)"
+        } else {
+            "Suhu (°C)"
+        });
+        let _ = items.mode_cpu.set_text(if en {
+            "CPU Load (%)"
+        } else {
+            "Beban CPU (%)"
+        });
+        let _ = items.mode_logo.set_text("Logo MyDevice");
+        let _ = items.power_submenu.set_text("Power & Thermal Mode");
+        let _ = items.plan_saver.set_text(if en {
+            "Best Efficiency (Power Saver)"
+        } else {
+            "Hemat Daya (Best Efficiency)"
+        });
+        let _ = items.plan_balanced.set_text(if en {
+            "Balanced"
+        } else {
+            "Seimbang (Balanced)"
+        });
+        let _ = items.plan_high.set_text(if en {
+            "Best Performance"
+        } else {
+            "Performa Maks (Best Performance)"
+        });
+        let _ = items.nav_submenu.set_text(if en {
+            "Quick Jump"
+        } else {
+            "Buka Halaman Cepat"
+        });
+        let _ = items.nav_health.set_text("Hardware Health");
+        let _ = items.nav_storage.set_text("Storage & Clean");
+        let _ = items.nav_security.set_text("Security & Active Shield");
+        let _ = items.nav_settings.set_text(if en {
+            "Settings"
+        } else {
+            "Pengaturan"
+        });
+        let _ = items.sys_submenu.set_text(if en {
+            "System Actions"
+        } else {
+            "Aksi Sistem"
+        });
+        let _ = items.sys_defender.set_text("Defender Quick Scan");
+        let _ = items.sys_restart_explorer.set_text("Restart Windows Explorer");
+        let _ = items.quit.set_text(if en { "Quit" } else { "Keluar" });
     }
 
     fn set_widget_checked(&self, visible: bool) {
-        if let Ok(guard) = self.items.lock() {
-            if let Some(items) = guard.as_ref() {
-                let _ = items.widget.set_checked(visible);
-            }
-        }
+        let Some(items) = self.snapshot_items() else {
+            return;
+        };
+        let _ = items.widget.set_checked(visible);
     }
 
     fn set_focus_checked(&self, active: bool) {
-        if let Ok(guard) = self.items.lock() {
-            if let Some(items) = guard.as_ref() {
-                let _ = items.focus_mode.set_checked(active);
-            }
-        }
+        let Some(items) = self.snapshot_items() else {
+            return;
+        };
+        let _ = items.focus_mode.set_checked(active);
     }
 
     fn set_tray_mode_checked(&self, mode: TrayIconMode) {
-        if let Ok(guard) = self.items.lock() {
-            if let Some(items) = guard.as_ref() {
-                let _ = items.mode_temp.set_checked(mode == TrayIconMode::Temp);
-                let _ = items.mode_cpu.set_checked(mode == TrayIconMode::Cpu);
-                let _ = items.mode_logo.set_checked(mode == TrayIconMode::Logo);
-            }
-        }
+        let Some(items) = self.snapshot_items() else {
+            return;
+        };
+        let _ = items.mode_temp.set_checked(mode == TrayIconMode::Temp);
+        let _ = items.mode_cpu.set_checked(mode == TrayIconMode::Cpu);
+        let _ = items.mode_logo.set_checked(mode == TrayIconMode::Logo);
     }
 
     fn set_power_checked(&self, plan_id: &str) {
-        if let Ok(guard) = self.items.lock() {
-            if let Some(items) = guard.as_ref() {
-                let _ = items.plan_saver.set_checked(plan_id == "saver");
-                let _ = items.plan_balanced.set_checked(plan_id == "balanced");
-                let _ = items.plan_high.set_checked(plan_id == "high");
-            }
-        }
+        let Some(items) = self.snapshot_items() else {
+            return;
+        };
+        let _ = items.plan_saver.set_checked(plan_id == "saver");
+        let _ = items.plan_balanced.set_checked(plan_id == "balanced");
+        let _ = items.plan_high.set_checked(plan_id == "high");
     }
 }
 
@@ -1453,7 +1453,7 @@ async fn find_running_matching_app(
 }
 
 #[tauri::command]
-fn set_app_language(
+async fn set_app_language(
     window: tauri::WebviewWindow,
     app: AppHandle,
     tray_menu: State<'_, Arc<TrayMenuState>>,
@@ -1469,7 +1469,7 @@ fn set_app_language(
 }
 
 #[tauri::command]
-fn update_global_shortcuts(
+async fn update_global_shortcuts(
     window: tauri::WebviewWindow,
     app: AppHandle,
     shortcuts_state: State<'_, Arc<GlobalShortcutsState>>,
@@ -1507,7 +1507,7 @@ fn update_global_shortcuts(
 }
 
 #[tauri::command]
-fn sync_tray_focus_state(
+async fn sync_tray_focus_state(
     window: tauri::WebviewWindow,
     tray_menu: State<'_, Arc<TrayMenuState>>,
     active: bool,
@@ -2320,5 +2320,17 @@ mod tests {
         assert_eq!(widget_dimensions_for_style("gamer"), (352.0, 228.0));
         assert_eq!(widget_dimensions_for_style("power"), (326.0, 204.0));
         assert_eq!(widget_dimensions_for_style("other"), (332.0, 186.0));
+    }
+
+    #[test]
+    fn tray_menu_state_is_non_blocking_before_init() {
+        let state = TrayMenuState::new();
+        assert!(state.snapshot_items().is_none());
+        let sc = GlobalShortcutsConfig::default();
+        state.apply_language(true, &sc);
+        state.set_widget_checked(true);
+        state.set_focus_checked(true);
+        state.set_tray_mode_checked(TrayIconMode::Temp);
+        state.set_power_checked("balanced");
     }
 }
