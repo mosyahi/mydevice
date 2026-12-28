@@ -4,6 +4,7 @@ import {
   Bell,
   Cpu,
   EyeOff,
+  Feather,
   Flame,
   Gauge,
   Keyboard,
@@ -624,6 +625,26 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               <ToggleSwitch
                 checked={settings.compactMode}
                 onToggle={() => onChange((prev) => ({ ...prev, compactMode: !prev.compactMode }))}
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-3 rounded-xl bg-slate-950/70 border border-slate-800 p-3.5">
+              <div className="flex items-start gap-2.5">
+                <Feather className="w-4 h-4 text-emerald-400 mt-0.5 shrink-0" />
+                <div>
+                  <p className="text-xs font-semibold text-slate-100">
+                    {en ? "Low-RAM Mode (Lite Mode)" : "Mode Hemat RAM (Lite Mode)"}
+                  </p>
+                  <p className="text-[11px] text-slate-400">
+                    {en
+                      ? "Polling ≥ 3.5s, disables blur/animations & trims WebView2 working set."
+                      : "Polling ≥ 3,5 dtk, matikan blur/animasi & pangkas memori WebView2."}
+                  </p>
+                </div>
+              </div>
+              <ToggleSwitch
+                checked={settings.liteMode}
+                onToggle={() => onChange((prev) => ({ ...prev, liteMode: !prev.liteMode }))}
               />
             </div>
 

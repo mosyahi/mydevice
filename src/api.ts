@@ -148,6 +148,7 @@ export const api = {
   runQuickAction: (action: string) => invoke<ActionResponse>("run_quick_action", { action }),
   getUserHome: () => invoke<string>("get_user_home"),
   hideToTray: () => invoke<void>("hide_to_tray"),
+  trimAppMemory: () => invoke<void>("trim_app_memory"),
   toggleWidget: () => invoke<boolean>("toggle_widget"),
   setWidgetVisible: (visible: boolean) => invoke<boolean>("set_widget_visible", { visible }),
   isWidgetVisible: () => invoke<boolean>("is_widget_visible"),

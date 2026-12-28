@@ -1402,6 +1402,13 @@ fn hide_to_tray(window: tauri::Window) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn trim_app_memory(window: tauri::WebviewWindow) -> Result<(), String> {
+    ensure_main_window(&window)?;
+    schedule_background_memory_trim();
+    Ok(())
+}
+
+#[tauri::command]
 async fn toggle_widget(window: tauri::WebviewWindow, app: AppHandle) -> Result<bool, String> {
     ensure_main_window(&window)?;
     toggle_widget_internal(&app)
@@ -2268,6 +2275,7 @@ pub fn run() {
             run_quick_action,
             get_user_home,
             hide_to_tray,
+            trim_app_memory,
             toggle_widget,
             set_widget_visible,
             is_widget_visible,

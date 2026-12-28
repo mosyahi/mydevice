@@ -696,6 +696,7 @@ export interface AppSettings {
   diskLowGbThreshold: number;
   cpuAlertThreshold: number;
   compactMode: boolean;
+  liteMode: boolean;
   autoCleanEnabled: boolean;
   autoCleanIntervalDays: number;
   autoCleanLowDiskGb: number;

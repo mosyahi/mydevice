@@ -1316,7 +1316,7 @@ th{{color:#94a3b8;font-size:11px;text-transform:uppercase}}
 .critical{{background:#7f1d1d;color:#f87171}} .unknown{{background:#334155;color:#cbd5e1}}
 @media print{{body{{background:#fff;color:#0f172a}} .card,.kpi div{{background:#fff;border-color:#cbd5e1}}}}
 </style></head><body><div class="wrap">
-<h1>MyDevice Pro — {title_h1}</h1>
+<h1>MyDevice — {title_h1}</h1>
 <div class="sub">Host: <strong>{host}</strong> &middot; User: {user} &middot; {generated_lbl}: {now}</div>
 <div class="kpi">
 <div><small>{kpi_sec}</small><strong>{score}/100</strong></div>

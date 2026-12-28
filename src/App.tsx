@@ -19,6 +19,7 @@ import type {
 } from "./types";
 import { Titlebar } from "./components/Titlebar";
 import { Sidebar } from "./components/Sidebar";
+import { StatusBar } from "./components/StatusBar";
 import { ToastContainer } from "./components/Toast";
 import { WhatsNewModal } from "./components/WhatsNewModal";
 import { SaweriaPromptModal } from "./components/SaweriaPromptModal";
@@ -117,6 +118,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   diskLowGbThreshold: 15,
   cpuAlertThreshold: 95,
   compactMode: false,
+  liteMode: false,
   autoCleanEnabled: false,
   autoCleanIntervalDays: 7,
   autoCleanLowDiskGb: 20,
@@ -164,6 +166,7 @@ function loadSettings(): AppSettings {
       return {
         ...DEFAULT_SETTINGS,
         ...parsed,
+        liteMode: Boolean(parsed?.liteMode),
         trayIconMode,
         widgetMetrics: {
           ...DEFAULT_SETTINGS.widgetMetrics,
@@ -365,10 +368,21 @@ export default function App() {
     []
   );
 
+  const prevLiteModeRef = useRef(settings.liteMode);
+
   useEffect(() => {
     document.documentElement.setAttribute("data-accent", settings.theme);
     document.documentElement.classList.toggle("light-theme", settings.lightMode);
-  }, [settings.theme, settings.lightMode]);
+    document.documentElement.classList.toggle("lite-mode", settings.liteMode);
+  }, [settings.theme, settings.lightMode, settings.liteMode]);
+
+  // Trim WebView2 & app working set whenever Lite Mode transitions OFF -> ON
+  useEffect(() => {
+    if (settings.liteMode && !prevLiteModeRef.current) {
+      api.trimAppMemory().catch(() => {});
+    }
+    prevLiteModeRef.current = settings.liteMode;
+  }, [settings.liteMode]);
 
   // Sync live System Tray icon mode with Rust backend
   useEffect(() => {
@@ -867,9 +881,11 @@ export default function App() {
     let active = true;
     let inFlight = false;
     const effectiveIntervalMs = windowVisible
-      ? settings.pollIntervalMs
+      ? settings.liteMode
+        ? Math.max(settings.pollIntervalMs, 3500)
+        : settings.pollIntervalMs
       : settings.alertsEnabled
-      ? Math.max(settings.pollIntervalMs, 10000)
+      ? Math.max(settings.pollIntervalMs, settings.liteMode ? 15000 : 10000)
       : 60000;
 
     const poll = async () => {
@@ -997,7 +1013,14 @@ export default function App() {
       active = false;
       clearInterval(interval);
     };
-  }, [settings.pollIntervalMs, settings.alertsEnabled, settings.autoCleanEnabled, fireSmartAlert, windowVisible]);
+  }, [
+    settings.pollIntervalMs,
+    settings.liteMode,
+    settings.alertsEnabled,
+    settings.autoCleanEnabled,
+    fireSmartAlert,
+    windowVisible,
+  ]);
 
   const runShieldScanNow = useCallback(
     async (manual = true) => {
@@ -1304,6 +1327,22 @@ export default function App() {
     }
   };
 
+  const handleToggleLiteMode = useCallback(() => {
+    const next = !settingsRef.current.liteMode;
+    const isEn = settingsRef.current.language === "en";
+    updateSettings((prev) => ({ ...prev, liteMode: next }));
+    pushToast(
+      "info",
+      next
+        ? isEn
+          ? "Low-RAM Lite Mode enabled — polling ≥ 3.5s, visuals simplified & WebView2 memory trimmed."
+          : "Mode Hemat RAM (Lite) aktif — polling ≥ 3.5 dtk, efek visual diringankan & memori WebView2 dipangkas."
+        : isEn
+        ? "Low-RAM Lite Mode disabled — full visual mode restored."
+        : "Mode Hemat RAM (Lite) dimatikan — mode tampilan penuh aktif."
+    );
+  }, [updateSettings, pushToast]);
+
   const handleToggleWidget = async () => {
     try {
       const open = await api.toggleWidget();
@@ -1491,6 +1530,8 @@ export default function App() {
         }
         focusMode={focusMode}
         onToggleFocusMode={handleToggleFocusMode}
+        liteMode={settings.liteMode}
+        onToggleLiteMode={handleToggleLiteMode}
         watchdogEnabled={settings.watchdogEnabled}
         activeBoostApp={activeBoostApp}
         alertHistory={alertHistory}
@@ -1667,6 +1708,23 @@ export default function App() {
           </div>
         </main>
       </div>
+
+      <StatusBar
+        language={settings.language}
+        snapshot={snapshot}
+        tempUnit={settings.tempUnit}
+        watchdogEnabled={settings.watchdogEnabled}
+        shieldScanning={shieldScanning}
+        watchdogCount={watchdogEvents.length}
+        liteMode={settings.liteMode}
+        focusMode={focusMode}
+        activeBoostApp={activeBoostApp}
+        appVersion={appVersion}
+        onOpenActiveShield={() => handleNavigate("security", "watchdog")}
+        onToggleLiteMode={handleToggleLiteMode}
+        onOpenHealth={() => handleNavigate("health", "thermal")}
+        onOpenProcesses={() => handleNavigate("processes")}
+      />
 
       {showPalette && (
         <Suspense fallback={null}>

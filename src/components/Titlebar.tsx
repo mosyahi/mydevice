@@ -4,6 +4,7 @@ import {
   Bell,
   CheckCheck,
   Download,
+  Feather,
   Flame,
   Globe,
   Loader2,
@@ -25,6 +26,8 @@ interface TitlebarProps {
   onToggleLanguage: () => void;
   focusMode: boolean;
   onToggleFocusMode: () => void;
+  liteMode?: boolean;
+  onToggleLiteMode?: () => void;
   watchdogEnabled: boolean;
   activeBoostApp?: string | null;
   alertHistory?: AlertHistoryItem[];
@@ -45,6 +48,8 @@ export const Titlebar: React.FC<TitlebarProps> = React.memo(
     onToggleLanguage,
     focusMode,
     onToggleFocusMode,
+    liteMode = false,
+    onToggleLiteMode,
     watchdogEnabled,
     activeBoostApp,
     alertHistory = [],
@@ -330,6 +335,26 @@ export const Titlebar: React.FC<TitlebarProps> = React.memo(
               </div>
             )}
           </div>
+
+          {onToggleLiteMode && (
+            <button
+              type="button"
+              onClick={onToggleLiteMode}
+              title={
+                en
+                  ? "Low-RAM Lite Mode: polling ≥ 3.5s, simplified effects, and trims WebView2 memory"
+                  : "Mode Hemat RAM (Lite): polling ≥ 3,5 dtk, efek visual diringankan & pangkas memori WebView2"
+              }
+              className={`flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium border transition cursor-pointer ${
+                liteMode
+                  ? "bg-emerald-500/15 text-emerald-400 border-emerald-500/40"
+                  : "bg-slate-950 hover:bg-slate-800 text-slate-400 hover:text-slate-200 border-slate-800"
+              }`}
+            >
+              <Feather className="w-3 h-3" />
+              <span className="hidden lg:inline">Lite</span>
+            </button>
+          )}
 
           <button
             onClick={onToggleFocusMode}
