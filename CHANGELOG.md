@@ -2,6 +2,12 @@
 
 All notable changes to **MyDevice** are documented here.
 
+## [3.3.1] - 2026-12-28
+
+### Fixed
+- **Startup Freeze / `Not Responding` Deadlock:** Eliminated an AB-BA deadlock on startup between `TrayMenuState` mutex locking (from `async fn set_tray_icon_mode`) and main-thread Tauri commands (`set_app_language`, `update_global_shortcuts`, `sync_tray_focus_state`) by cloning `TrayMenuItems` handles and releasing the lock prior to menu updates, and converting all three commands to `async fn`.
+- **Manual Update Check Sync:** Clicking *Check for Updates* in *Help & Guide* now also triggers Tauri's signed auto-updater check so the Titlebar *Restart to Update* button appears immediately without restarting the app.
+
 ## [3.3.0] - 2026-12-28
 
 ### Added
