@@ -74,8 +74,8 @@ export const ActiveShieldWhitelist: React.FC<ActiveShieldWhitelistProps> = ({
           onKeyDown={(e) => e.key === "Enter" && handleAdd()}
           placeholder={
             en
-              ? "Add trusted process name (e.g. dev-server.exe)"
-              : "Tambah nama proses terpercaya (mis. dev-server.exe)"
+              ? "Add trusted process name or path (e.g. dev-server.exe)"
+              : "Tambah nama proses atau path terpercaya (mis. dev-server.exe)"
           }
           className="flex-1 min-w-[200px] rounded-lg bg-slate-950 border border-slate-800 focus:border-emerald-500 outline-none px-3 py-1.5 text-[11.5px] font-mono text-slate-100"
         />

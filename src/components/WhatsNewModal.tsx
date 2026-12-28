@@ -42,6 +42,10 @@ export const WhatsNewModal: React.FC<WhatsNewModalProps> = ({
   const defaultHighlights = en
     ? [
         {
+          title: "Smarter Active Shield & Alert Deduplication (v3.3.2)",
+          desc: "Caches Windows Authenticode checks so trusted signed updaters in Temp/Downloads no longer trigger false alarms, groups multi-IP alerts per PID, and cleans up matching alerts in one whitelist click.",
+        },
+        {
           title: "System Tray Pro Menu",
           desc: "Live checkmarks, Taskbar Icon Mode submenu (Temp °C / CPU % / Logo), adaptive Power & OEM Thermal menu, Quick Clean, Active Shield Scan, and quick page navigation.",
         },
@@ -67,6 +71,10 @@ export const WhatsNewModal: React.FC<WhatsNewModalProps> = ({
         },
       ]
     : [
+        {
+          title: "Active Shield Lebih Pintar & Anti-Spam Alert (v3.3.2)",
+          desc: "Verifikasi Authenticode ter-cache agar updater resmi bertanda tangan valid di Temp/Downloads tidak kena false-positive, menggabungkan multi-IP per PID ke 1 kartu alert, dan membersihkan alert terkait dalam 1 klik whitelist.",
+        },
         {
           title: "System Tray Pro",
           desc: "Indikator centang live, submenu Mode Ikon Taskbar (Suhu °C / CPU % / Logo), Power & Thermal OEM, Quick Clean, Pindai Active Shield, dan navigasi cepat.",

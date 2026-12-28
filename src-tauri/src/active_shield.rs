@@ -7,19 +7,70 @@
 
 use crate::i18n::{is_en, tr};
 use crate::models::{ActiveShieldAlert, ActiveShieldConfig, ActiveShieldScanResult};
-use crate::monitor::MonitorState;
+use crate::monitor::{run_hidden_powershell_with_stdin, MonitorState};
 use crate::sysbin;
 use crate::win_telemetry::{get_default_gateway_arp_native, get_network_connections_native};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::net::IpAddr;
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, UpdateKind};
 
 const SUSPICIOUS_C2_PORTS: &[u16] = &[
     4444, 1337, 31337, 6667, 6697, 9001, 9050, 5555, 3333, 14444, 45700,
 ];
+
+const ALERT_DEDUP_TTL: Duration = Duration::from_secs(600);
+const MAX_CACHE_ENTRIES: usize = 256;
+
+const TRUSTED_AUTHENTICODE_CNS: &[&str] = &[
+    "microsoft corporation",
+    "microsoft windows",
+    "microsoft windows publisher",
+    "microsoft windows hardware compatibility publisher",
+    "google llc",
+    "mozilla corporation",
+    "brave software, inc.",
+    "nvidia corporation",
+    "intel corporation",
+    "advanced micro devices, inc.",
+    "valve corp.",
+    "github, inc.",
+    "jetbrains s.r.o.",
+    "docker inc",
+    "lenovo",
+    "lenovo (beijing) limited",
+];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SignatureInfo {
+    pub status: String,
+    pub subject: String,
+    pub cn: Option<String>,
+    pub trusted_vendor: bool,
+}
+
+#[derive(Clone, Debug)]
+struct ProcessSnapshotItem {
+    pid: u32,
+    name: String,
+    name_lower: String,
+    exe: String,
+    exe_lower: String,
+    cmdline: String,
+    cmdline_lower: String,
+    is_self_or_child: bool,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct OutboundCandidate {
+    pub pid: u32,
+    pub proc_name: String,
+    pub exe_path: Option<String>,
+    pub remote: String,
+    pub is_susp_port: bool,
+}
 
 #[derive(Default)]
 struct ShieldBaseline {
@@ -27,7 +78,8 @@ struct ShieldBaseline {
     gateway_ip: Option<String>,
     gateway_mac: Option<String>,
     last_cmd_refresh: Option<Instant>,
-    emitted_fingerprints: HashSet<String>,
+    emitted_fingerprints: HashMap<String, Instant>,
+    sig_cache: HashMap<String, (u64, u64, SignatureInfo)>,
 }
 
 static SHIELD_BASELINE: OnceLock<Mutex<ShieldBaseline>> = OnceLock::new();
@@ -166,6 +218,192 @@ pub(crate) fn evaluate_arp_transition(
     None
 }
 
+pub(crate) fn extract_cn_from_subject(subject: &str) -> Option<String> {
+    let bytes = subject.as_bytes();
+    let len = bytes.len();
+    let mut i = 0;
+
+    while i < len {
+        // Skip leading whitespace
+        while i < len && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        // Parse attribute key up to '=' or ','
+        let key_start = i;
+        while i < len && bytes[i] != b'=' && bytes[i] != b',' {
+            i += 1;
+        }
+        if i >= len || bytes[i] == b',' {
+            i += 1;
+            continue;
+        }
+        let key = subject[key_start..i].trim();
+        i += 1; // skip '='
+
+        // Skip whitespace after '='
+        while i < len && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+
+        // Parse attribute value (quoted or unquoted)
+        let value = if i < len && bytes[i] == b'"' {
+            i += 1; // skip opening quote
+            let mut val = String::new();
+            while i < len {
+                if bytes[i] == b'"' {
+                    if i + 1 < len && bytes[i + 1] == b'"' {
+                        val.push('"');
+                        i += 2;
+                    } else {
+                        i += 1; // skip closing quote
+                        break;
+                    }
+                } else {
+                    let ch = subject[i..].chars().next()?;
+                    val.push(ch);
+                    i += ch.len_utf8();
+                }
+            }
+            // Advance to next comma separator
+            while i < len && bytes[i] != b',' {
+                i += 1;
+            }
+            if i < len && bytes[i] == b',' {
+                i += 1;
+            }
+            val
+        } else {
+            let val_start = i;
+            while i < len && bytes[i] != b',' {
+                i += 1;
+            }
+            let val = subject[val_start..i].trim().to_string();
+            if i < len && bytes[i] == b',' {
+                i += 1;
+            }
+            val
+        };
+
+        if key.eq_ignore_ascii_case("CN") {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+
+pub(crate) fn is_trusted_authenticode_signer(status: &str, subject: &str) -> bool {
+    if !status.trim().eq_ignore_ascii_case("Valid") {
+        return false;
+    }
+    let Some(cn) = extract_cn_from_subject(subject) else {
+        return false;
+    };
+    let cn_lower = cn.to_ascii_lowercase();
+    TRUSTED_AUTHENTICODE_CNS.contains(&cn_lower.as_str())
+}
+
+pub(crate) fn parse_authenticode_output(raw: &str) -> SignatureInfo {
+    let trimmed = raw.trim();
+    let (status, subject) = match trimmed.split_once('|') {
+        Some((st, sg)) => (st.trim().to_string(), sg.trim().to_string()),
+        None => (
+            if trimmed.is_empty() {
+                "Unknown".to_string()
+            } else {
+                trimmed.to_string()
+            },
+            String::new(),
+        ),
+    };
+    let cn = extract_cn_from_subject(&subject);
+    let trusted_vendor = is_trusted_authenticode_signer(&status, &subject);
+    SignatureInfo {
+        status,
+        subject,
+        cn,
+        trusted_vendor,
+    }
+}
+
+fn verify_authenticode_cached(exe_path: &str) -> Option<SignatureInfo> {
+    let trimmed = exe_path.trim();
+    if trimmed.is_empty() || sysbin::is_unsafe_unc_or_control_path(trimmed) {
+        return None;
+    }
+    let meta = fs::metadata(trimmed).ok()?;
+    let file_len = meta.len();
+    let mtime_secs = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let key = trimmed.to_ascii_lowercase();
+
+    if let Ok(base) = baseline_cell().lock() {
+        if let Some((cached_len, cached_mtime, cached_info)) = base.sig_cache.get(&key) {
+            if *cached_len == file_len && *cached_mtime == mtime_secs {
+                return Some(cached_info.clone());
+            }
+        }
+    }
+
+    // Run Authenticode check without holding any Mutex lock (SR-003 safe stdin payload)
+    let sig_script = r#"
+$p = $__md_payload.Trim()
+if ($p.Length -gt 0) {
+    $s = Get-AuthenticodeSignature -LiteralPath $p -ErrorAction SilentlyContinue
+    if ($s) { Write-Output ($s.Status.ToString() + '|' + ($s.SignerCertificate.Subject)) }
+}
+"#;
+    let out = run_hidden_powershell_with_stdin(sig_script, trimmed).ok()?;
+    let info = parse_authenticode_output(&out);
+
+    if let Ok(mut base) = baseline_cell().lock() {
+        if base.sig_cache.len() > MAX_CACHE_ENTRIES {
+            base.sig_cache.clear();
+        }
+        base.sig_cache
+            .insert(key, (file_len, mtime_secs, info.clone()));
+    }
+    Some(info)
+}
+
+fn lookup_sig_memo(
+    memo: &mut HashMap<String, Option<SignatureInfo>>,
+    exe_path: &str,
+) -> Option<SignatureInfo> {
+    let key = exe_path.trim().to_ascii_lowercase();
+    if key.is_empty() {
+        return None;
+    }
+    if let Some(cached) = memo.get(&key) {
+        return cached.clone();
+    }
+    let resolved = verify_authenticode_cached(exe_path);
+    memo.insert(key, resolved.clone());
+    resolved
+}
+
+fn format_signer_suffix(sig: Option<&SignatureInfo>) -> String {
+    let Some(s) = sig else {
+        return String::new();
+    };
+    if s.status.eq_ignore_ascii_case("Valid") {
+        if let Some(ref cn) = s.cn {
+            return if is_en() {
+                format!(" [Signed: {cn}]")
+            } else {
+                format!(" [Tersertifikasi: {cn}]")
+            };
+        }
+    }
+    String::new()
+}
+
 fn compute_hosts_short_hash() -> String {
     let hosts_path = sysbin::system_root()
         .join("System32")
@@ -178,10 +416,11 @@ fn compute_hosts_short_hash() -> String {
     }
 }
 
-fn is_whitelisted(
+pub(crate) fn is_whitelisted(
     whitelist: &HashSet<String>,
     fingerprint: &str,
     proc_name: Option<&str>,
+    exe_path: Option<&str>,
 ) -> bool {
     if whitelist.contains(&fingerprint.to_ascii_lowercase()) {
         return true;
@@ -191,7 +430,115 @@ fn is_whitelisted(
             return true;
         }
     }
+    if let Some(path) = exe_path {
+        let p = path.trim();
+        if !p.is_empty() && whitelist.contains(&p.to_ascii_lowercase()) {
+            return true;
+        }
+    }
     false
+}
+
+pub(crate) fn aggregate_outbound_alerts(
+    candidates: Vec<OutboundCandidate>,
+    whitelist: &HashSet<String>,
+) -> Vec<ActiveShieldAlert> {
+    struct OutboundGroup {
+        pid: u32,
+        proc_name: String,
+        exe_path: Option<String>,
+        is_susp_port: bool,
+        remotes: Vec<String>,
+        remote_set: HashSet<String>,
+    }
+
+    let mut order: Vec<(u32, bool)> = Vec::new();
+    let mut groups: HashMap<(u32, bool), OutboundGroup> = HashMap::new();
+
+    for c in candidates {
+        let key = (c.pid, c.is_susp_port);
+        let group = groups.entry(key).or_insert_with(|| {
+            order.push(key);
+            OutboundGroup {
+                pid: c.pid,
+                proc_name: c.proc_name.clone(),
+                exe_path: c.exe_path.clone(),
+                is_susp_port: c.is_susp_port,
+                remotes: Vec::new(),
+                remote_set: HashSet::new(),
+            }
+        });
+        if group.exe_path.is_none() && c.exe_path.is_some() {
+            group.exe_path = c.exe_path;
+        }
+        if group.remote_set.insert(c.remote.clone()) {
+            group.remotes.push(c.remote);
+        }
+    }
+
+    let mut out = Vec::new();
+    for key in order {
+        let Some(g) = groups.remove(&key) else {
+            continue;
+        };
+        let rule = if g.is_susp_port { "port" } else { "dropzone" };
+        let fp = format!("c2:{}:{rule}:{}", g.pid, g.proc_name.to_ascii_lowercase());
+        if is_whitelisted(whitelist, &fp, Some(&g.proc_name), g.exe_path.as_deref()) {
+            continue;
+        }
+        let Some(first) = g.remotes.first().cloned() else {
+            continue;
+        };
+        let count = g.remotes.len();
+        let reason = if g.is_susp_port {
+            tr(
+                "Koneksi ke port mencurigakan/C2",
+                "Connection to suspicious/C2 port",
+            )
+        } else {
+            tr(
+                "Koneksi keluar publik dari folder Temp/Downloads",
+                "Public outbound connection from Temp/Downloads",
+            )
+        };
+        let (title, detail) = if count == 1 {
+            (
+                if is_en() {
+                    format!("Outbound Threat: {} → {}", g.proc_name, first)
+                } else {
+                    format!("Koneksi Mencurigakan: {} → {}", g.proc_name, first)
+                },
+                format!("{reason} (PID {})", g.pid),
+            )
+        } else {
+            let others = count - 1;
+            (
+                if is_en() {
+                    format!("Outbound Threat: {} ({count} connections)", g.proc_name)
+                } else {
+                    format!("Koneksi Mencurigakan: {} ({count} koneksi)", g.proc_name)
+                },
+                if is_en() {
+                    format!("{reason} — {first} & {others} more (PID {})", g.pid)
+                } else {
+                    format!("{reason} — {first} & {others} lainnya (PID {})", g.pid)
+                },
+            )
+        };
+
+        out.push(ActiveShieldAlert {
+            fingerprint: fp,
+            sensor: "outbound_c2".into(),
+            severity: "high".into(),
+            title,
+            detail,
+            pid: Some(g.pid),
+            process_name: Some(g.proc_name),
+            exe_path: g.exe_path,
+            remote_addr: Some(first),
+        });
+    }
+    out
 }
 
 pub fn run_active_shield_scan(
@@ -211,6 +558,8 @@ pub fn run_active_shield_scan(
     let mut alerts: Vec<ActiveShieldAlert> = Vec::new();
     let mut pid_name_map: HashMap<u32, String> = HashMap::new();
     let mut pid_exe_map: HashMap<u32, String> = HashMap::new();
+    let mut proc_items: Vec<ProcessSnapshotItem> = Vec::new();
+    let mut scan_sig_memo: HashMap<String, Option<SignatureInfo>> = HashMap::new();
     let mut scanned_processes: usize = 0;
 
     // Check Active Shield's independent cmd() refresh clock before locking MonitorState
@@ -222,7 +571,7 @@ pub fn run_active_shield_scan(
             .map(|t| t.elapsed() > Duration::from_millis(1500))
             .unwrap_or(true);
 
-    // Sensor 1: LOLBins & Drop-Zone execution (zero PowerShell, uses cached sysinfo processes)
+    // Snapshot processes under MonitorState lock, then drop lock before signature/network checks
     if config.lolbins_guard || config.outbound_c2_guard {
         let mut guard = state
             .lock()
@@ -257,11 +606,8 @@ pub fn run_active_shield_scan(
             if !config.lolbins_guard {
                 continue;
             }
-            // Skip our own process and direct child helpers (e.g. Base64 PowerShell queries)
-            if pid_u32 == self_pid || proc_.parent().map(|p| p.as_u32()) == Some(self_pid) {
-                continue;
-            }
-
+            let is_self_or_child =
+                pid_u32 == self_pid || proc_.parent().map(|p| p.as_u32()) == Some(self_pid);
             let cmdline = proc_
                 .cmd()
                 .iter()
@@ -270,45 +616,89 @@ pub fn run_active_shield_scan(
                 .join(" ");
             let cmdline_lower = cmdline.to_ascii_lowercase();
 
-            if let Some(reason) = classify_lolbin_cmdline(&name_lower, &cmdline_lower) {
-                let fp = format!("lolbin:{pid_u32}:{name_lower}");
-                if !is_whitelisted(&whitelist, &fp, Some(&name)) {
-                    let preview: String = cmdline.chars().take(160).collect();
+            proc_items.push(ProcessSnapshotItem {
+                pid: pid_u32,
+                name,
+                name_lower,
+                exe,
+                exe_lower,
+                cmdline,
+                cmdline_lower,
+                is_self_or_child,
+            });
+        }
+    }
+
+    // Sensor 1: LOLBins & Drop-Zone execution (MonitorState lock already released)
+    if config.lolbins_guard {
+        for item in proc_items {
+            if item.is_self_or_child {
+                continue;
+            }
+            let exe_opt = if item.exe.is_empty() {
+                None
+            } else {
+                Some(item.exe.as_str())
+            };
+
+            if let Some(reason) = classify_lolbin_cmdline(&item.name_lower, &item.cmdline_lower) {
+                let fp = format!("lolbin:{}:{}", item.pid, item.name_lower);
+                if !is_whitelisted(&whitelist, &fp, Some(&item.name), exe_opt) {
+                    let preview: String = item.cmdline.chars().take(160).collect();
                     alerts.push(ActiveShieldAlert {
                         fingerprint: fp,
                         sensor: "lolbins".into(),
                         severity: "high".into(),
                         title: if is_en() {
-                            format!("Suspicious LOLBin: {name}")
+                            format!("Suspicious LOLBin: {}", item.name)
                         } else {
-                            format!("Eksekusi LOLBin Mencurigakan: {name}")
+                            format!("Eksekusi LOLBin Mencurigakan: {}", item.name)
                         },
                         detail: format!("{reason} — {preview}"),
-                        pid: Some(pid_u32),
-                        process_name: Some(name),
-                        exe_path: if exe.is_empty() { None } else { Some(exe) },
-                        remote_addr: None,
-                    });
-                }
-            } else if is_risky_drop_zone_exe(&exe_lower, &name_lower) {
-                let fp = format!("dropzone:{pid_u32}:{name_lower}");
-                if !is_whitelisted(&whitelist, &fp, Some(&name)) {
-                    alerts.push(ActiveShieldAlert {
-                        fingerprint: fp,
-                        sensor: "lolbins".into(),
-                        severity: "warning".into(),
-                        title: if is_en() {
-                            format!("Unknown App Running from Temp/Downloads: {name}")
+                        pid: Some(item.pid),
+                        process_name: Some(item.name),
+                        exe_path: if item.exe.is_empty() {
+                            None
                         } else {
-                            format!("Aplikasi Tak Dikenal dari Temp/Downloads: {name}")
+                            Some(item.exe)
                         },
-                        detail: if exe.is_empty() { name.clone() } else { exe.clone() },
-                        pid: Some(pid_u32),
-                        process_name: Some(name),
-                        exe_path: if exe.is_empty() { None } else { Some(exe) },
                         remote_addr: None,
                     });
                 }
+            } else if is_risky_drop_zone_exe(&item.exe_lower, &item.name_lower) {
+                let fp = format!("dropzone:{}:{}", item.pid, item.name_lower);
+                if is_whitelisted(&whitelist, &fp, Some(&item.name), exe_opt) {
+                    continue;
+                }
+                let sig = lookup_sig_memo(&mut scan_sig_memo, &item.exe);
+                if sig.as_ref().is_some_and(|s| s.trusted_vendor) {
+                    continue;
+                }
+                let signer_suffix = format_signer_suffix(sig.as_ref());
+                let base_detail = if item.exe.is_empty() {
+                    item.name.clone()
+                } else {
+                    item.exe.clone()
+                };
+                alerts.push(ActiveShieldAlert {
+                    fingerprint: fp,
+                    sensor: "lolbins".into(),
+                    severity: "warning".into(),
+                    title: if is_en() {
+                        format!("Unknown App Running from Temp/Downloads: {}", item.name)
+                    } else {
+                        format!("Aplikasi Tak Dikenal dari Temp/Downloads: {}", item.name)
+                    },
+                    detail: format!("{base_detail}{signer_suffix}"),
+                    pid: Some(item.pid),
+                    process_name: Some(item.name),
+                    exe_path: if item.exe.is_empty() {
+                        None
+                    } else {
+                        Some(item.exe)
+                    },
+                    remote_addr: None,
+                });
             }
         }
     }
@@ -318,6 +708,7 @@ pub fn run_active_shield_scan(
     if config.outbound_c2_guard {
         if let Some(conns) = get_network_connections_native(&pid_name_map) {
             scanned_connections = conns.len();
+            let mut candidates: Vec<OutboundCandidate> = Vec::new();
             for c in conns {
                 if c.state != "ESTABLISHED" && c.state != "SYN_SENT" {
                     continue;
@@ -325,7 +716,10 @@ pub fn run_active_shield_scan(
                 if !is_public_ip(&c.remote_address) {
                     continue;
                 }
-                let proc_name = pid_name_map.get(&c.pid).cloned().unwrap_or_else(|| c.process_name.clone());
+                let proc_name = pid_name_map
+                    .get(&c.pid)
+                    .cloned()
+                    .unwrap_or_else(|| c.process_name.clone());
                 let name_lower = proc_name.to_ascii_lowercase();
                 let exe_opt = pid_exe_map.get(&c.pid).cloned();
                 let exe_lower = exe_opt.as_deref().unwrap_or("").to_ascii_lowercase();
@@ -335,38 +729,25 @@ pub fn run_active_shield_scan(
                 if !is_susp_port && !is_drop_zone {
                     continue;
                 }
-                let remote = format!("{}:{}", c.remote_address, c.remote_port);
-                let fp = format!("c2:{}:{remote}", c.pid);
-                if is_whitelisted(&whitelist, &fp, Some(&proc_name)) {
-                    continue;
+                // Trusted Authenticode never suppresses suspicious C2 ports, only drop-zone noise
+                if !is_susp_port && is_drop_zone {
+                    if let Some(ref exe_path) = exe_opt {
+                        let sig = lookup_sig_memo(&mut scan_sig_memo, exe_path);
+                        if sig.as_ref().is_some_and(|s| s.trusted_vendor) {
+                            continue;
+                        }
+                    }
                 }
-                let reason = if is_susp_port {
-                    tr(
-                        "Koneksi ke port mencurigakan/C2",
-                        "Connection to suspicious/C2 port",
-                    )
-                } else {
-                    tr(
-                        "Koneksi keluar publik dari folder Temp/Downloads",
-                        "Public outbound connection from Temp/Downloads",
-                    )
-                };
-                alerts.push(ActiveShieldAlert {
-                    fingerprint: fp,
-                    sensor: "outbound_c2".into(),
-                    severity: "high".into(),
-                    title: if is_en() {
-                        format!("Outbound Threat: {proc_name} → {remote}")
-                    } else {
-                        format!("Koneksi Mencurigakan: {proc_name} → {remote}")
-                    },
-                    detail: format!("{reason} (PID {})", c.pid),
-                    pid: Some(c.pid),
-                    process_name: Some(proc_name),
+                let remote = format!("{}:{}", c.remote_address, c.remote_port);
+                candidates.push(OutboundCandidate {
+                    pid: c.pid,
+                    proc_name,
                     exe_path: exe_opt,
-                    remote_addr: Some(remote),
+                    remote,
+                    is_susp_port,
                 });
             }
+            alerts.extend(aggregate_outbound_alerts(candidates, &whitelist));
         }
     }
 
@@ -388,7 +769,7 @@ pub fn run_active_shield_scan(
         None => (None, None),
     };
 
-    // Update baseline & deduplicate alerts
+    // Update baseline & deduplicate alerts with TTL
     let mut final_alerts: Vec<ActiveShieldAlert> = Vec::new();
     if let Ok(mut base) = baseline_cell().lock() {
         if should_refresh_cmd && (config.lolbins_guard || config.outbound_c2_guard) {
@@ -399,7 +780,7 @@ pub fn run_active_shield_scan(
             if let Some(ref prev_hash) = base.hosts_hash {
                 if prev_hash != &hosts_hash {
                     let fp = format!("hosts:{hosts_hash}");
-                    if !is_whitelisted(&whitelist, &fp, None) {
+                    if !is_whitelisted(&whitelist, &fp, None, None) {
                         alerts.push(ActiveShieldAlert {
                             fingerprint: fp,
                             sensor: "hosts".into(),
@@ -431,7 +812,7 @@ pub fn run_active_shield_scan(
                     cur_mac,
                 ) {
                     let fp = format!("arp:{cur_ip}:{cur_mac}");
-                    if !is_whitelisted(&whitelist, &fp, None) {
+                    if !is_whitelisted(&whitelist, &fp, None, None) {
                         alerts.push(ActiveShieldAlert {
                             fingerprint: fp,
                             sensor: "arp_mitm".into(),
@@ -454,16 +835,30 @@ pub fn run_active_shield_scan(
             }
         }
 
+        let now = Instant::now();
+        base.emitted_fingerprints
+            .retain(|_, ts| now.duration_since(*ts) < ALERT_DEDUP_TTL);
+
         for alert in alerts {
             if manual_scan {
-                base.emitted_fingerprints.insert(alert.fingerprint.clone());
+                base.emitted_fingerprints
+                    .insert(alert.fingerprint.clone(), now);
                 final_alerts.push(alert);
-            } else if base.emitted_fingerprints.insert(alert.fingerprint.clone()) {
-                final_alerts.push(alert);
+            } else {
+                let recently_emitted = base
+                    .emitted_fingerprints
+                    .get(&alert.fingerprint)
+                    .map(|ts| now.duration_since(*ts) < ALERT_DEDUP_TTL)
+                    .unwrap_or(false);
+                if !recently_emitted {
+                    base.emitted_fingerprints
+                        .insert(alert.fingerprint.clone(), now);
+                    final_alerts.push(alert);
+                }
             }
         }
         // Cap fingerprint memory cleanly
-        if base.emitted_fingerprints.len() > 256 {
+        if base.emitted_fingerprints.len() > MAX_CACHE_ENTRIES {
             base.emitted_fingerprints.clear();
         }
     } else {
@@ -603,5 +998,173 @@ mod tests {
             updated.is_some(),
             "expected Active Shield to record its own last_cmd_refresh timestamp"
         );
+    }
+
+    #[test]
+    fn extracts_cn_and_classifies_trusted_authenticode_signers() {
+        let ms_subject =
+            "CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US";
+        assert_eq!(
+            extract_cn_from_subject(ms_subject).as_deref(),
+            Some("Microsoft Corporation")
+        );
+        assert!(is_trusted_authenticode_signer("Valid", ms_subject));
+
+        let ms_quoted = r#"CN="Microsoft Corporation", O=Microsoft"#;
+        assert_eq!(
+            extract_cn_from_subject(ms_quoted).as_deref(),
+            Some("Microsoft Corporation")
+        );
+        assert!(is_trusted_authenticode_signer("Valid", ms_quoted));
+
+        assert!(!is_trusted_authenticode_signer("NotSigned", ms_subject));
+        assert!(!is_trusted_authenticode_signer("HashMismatch", ms_subject));
+        assert!(!is_trusted_authenticode_signer("NotTrusted", ms_subject));
+
+        let spoofed = "O=Microsoft Corporation, CN=EvilApp";
+        assert_eq!(extract_cn_from_subject(spoofed).as_deref(), Some("EvilApp"));
+        assert!(!is_trusted_authenticode_signer("Valid", spoofed));
+
+        let indie = parse_authenticode_output("Valid|CN=Random Indie Ltd, O=Random Indie Ltd");
+        assert!(!indie.trusted_vendor);
+        assert_eq!(indie.cn.as_deref(), Some("Random Indie Ltd"));
+    }
+
+    #[test]
+    fn aggregates_multiple_outbound_connections_per_pid_and_rule() {
+        let exe = Some(r"C:\Temp\BackgroundDownload.exe".to_string());
+        let candidates = vec![
+            OutboundCandidate {
+                pid: 13236,
+                proc_name: "BackgroundDownload.exe".into(),
+                exe_path: exe.clone(),
+                remote: "13.85.16.224:443".into(),
+                is_susp_port: false,
+            },
+            OutboundCandidate {
+                pid: 13236,
+                proc_name: "BackgroundDownload.exe".into(),
+                exe_path: exe.clone(),
+                remote: "13.85.16.224:443".into(), // duplicate IP
+                is_susp_port: false,
+            },
+            OutboundCandidate {
+                pid: 13236,
+                proc_name: "BackgroundDownload.exe".into(),
+                exe_path: exe.clone(),
+                remote: "[2001:4488:f931::b819:ecda]:443".into(),
+                is_susp_port: false,
+            },
+            OutboundCandidate {
+                pid: 13236,
+                proc_name: "BackgroundDownload.exe".into(),
+                exe_path: exe.clone(),
+                remote: "[2001:4488:f931:1a3::2c1a]:443".into(),
+                is_susp_port: false,
+            },
+            OutboundCandidate {
+                pid: 13236,
+                proc_name: "BackgroundDownload.exe".into(),
+                exe_path: exe.clone(),
+                remote: "[2001:4488:fc31::245b:ea21]:443".into(),
+                is_susp_port: false,
+            },
+            OutboundCandidate {
+                pid: 13236,
+                proc_name: "BackgroundDownload.exe".into(),
+                exe_path: exe.clone(),
+                remote: "[2603:1061:14:160::1]:443".into(),
+                is_susp_port: false,
+            },
+            OutboundCandidate {
+                pid: 13236,
+                proc_name: "BackgroundDownload.exe".into(),
+                exe_path: exe,
+                remote: "[2001:4488:f931::17de:1a3a]:443".into(),
+                is_susp_port: false,
+            },
+        ];
+
+        let alerts = aggregate_outbound_alerts(candidates, &HashSet::new());
+        assert_eq!(alerts.len(), 1);
+        assert!(
+            alerts[0].title.contains("(6 "),
+            "unexpected title: {}",
+            alerts[0].title
+        );
+        assert!(
+            alerts[0].detail.contains("13.85.16.224:443")
+                && alerts[0].detail.contains("5")
+                && alerts[0].detail.contains("PID 13236"),
+            "unexpected detail: {}",
+            alerts[0].detail
+        );
+        assert_eq!(alerts[0].remote_addr.as_deref(), Some("13.85.16.224:443"));
+
+        // Single remote endpoint should omit "& N more/lainnya"
+        let single = aggregate_outbound_alerts(
+            vec![OutboundCandidate {
+                pid: 4242,
+                proc_name: "dropper.exe".into(),
+                exe_path: None,
+                remote: "185.199.108.153:443".into(),
+                is_susp_port: false,
+            }],
+            &HashSet::new(),
+        );
+        assert_eq!(single.len(), 1);
+        assert!(!single[0].detail.contains(" & "));
+
+        // Same PID with both suspicious port and drop-zone produces 2 distinct alerts
+        let split = aggregate_outbound_alerts(
+            vec![
+                OutboundCandidate {
+                    pid: 7777,
+                    proc_name: "dual.exe".into(),
+                    exe_path: None,
+                    remote: "1.2.3.4:4444".into(),
+                    is_susp_port: true,
+                },
+                OutboundCandidate {
+                    pid: 7777,
+                    proc_name: "dual.exe".into(),
+                    exe_path: None,
+                    remote: "1.2.3.4:443".into(),
+                    is_susp_port: false,
+                },
+            ],
+            &HashSet::new(),
+        );
+        assert_eq!(split.len(), 2);
+        assert!(split[0].fingerprint.contains(":port:"));
+        assert!(split[1].fingerprint.contains(":dropzone:"));
+    }
+
+    #[test]
+    fn whitelist_matches_fingerprint_process_name_and_exe_path() {
+        let mut wl = HashSet::new();
+        wl.insert("c2:13236:dropzone:tool.exe".to_string());
+        wl.insert("backgrounddownload.exe".to_string());
+        wl.insert(r"c:\temp\custom\helper.exe".to_string());
+
+        assert!(is_whitelisted(&wl, "C2:13236:dropzone:tool.exe", None, None));
+        assert!(is_whitelisted(
+            &wl,
+            "dropzone:99:other",
+            Some("BackgroundDownload.EXE"),
+            None
+        ));
+        assert!(is_whitelisted(
+            &wl,
+            "dropzone:100:helper.exe",
+            Some("helper.exe"),
+            Some(r"C:\Temp\Custom\Helper.exe")
+        ));
+        assert!(!is_whitelisted(
+            &wl,
+            "dropzone:101:unknown.exe",
+            Some("unknown.exe"),
+            Some(r"C:\Temp\unknown.exe")
+        ));
     }
 }

@@ -330,10 +330,18 @@ export default function App() {
     ) => {
       const isEn = settingsRef.current.language === "en";
       const time = new Date().toLocaleTimeString(isEn ? "en-US" : "id-ID", { hour12: false });
-      setAlertHistory((prev) => [
-        { id: alertHistoryIdRef.current++, time, severity, source, title, detail, read: false },
-        ...prev.slice(0, 39),
-      ]);
+      setAlertHistory((prev) => {
+        if (
+          source === "shield" &&
+          prev.some((item) => !item.read && item.source === "shield" && item.title === title && item.detail === detail)
+        ) {
+          return prev;
+        }
+        return [
+          { id: alertHistoryIdRef.current++, time, severity, source, title, detail, read: false },
+          ...prev.slice(0, 39),
+        ];
+      });
     },
     []
   );
@@ -1665,11 +1673,36 @@ export default function App() {
                   shieldScanning={shieldScanning}
                   onManualShieldScan={() => runShieldScanNow(true)}
                   onWhitelistAlert={(fp, evId) => {
+                    const keyLower = fp.trim().toLowerCase();
                     updateShieldConfig((prev) => ({
                       ...prev,
-                      whitelist: prev.whitelist.includes(fp) ? prev.whitelist : [...prev.whitelist, fp],
+                      whitelist: prev.whitelist.some((w) => w.toLowerCase() === keyLower)
+                        ? prev.whitelist
+                        : [...prev.whitelist, fp],
                     }));
-                    setWatchdogEvents((prev) => prev.filter((e) => e.id !== evId));
+                    setWatchdogEvents((prev) =>
+                      prev.filter((e) => {
+                        if (e.id === evId) return false;
+                        if (!keyLower) return true;
+                        const matchesProc = e.processName?.toLowerCase() === keyLower;
+                        const matchesPath = e.exePath?.toLowerCase() === keyLower;
+                        const matchesFp = e.fingerprint?.toLowerCase() === keyLower;
+                        return !(matchesProc || matchesPath || matchesFp);
+                      })
+                    );
+                    if (keyLower) {
+                      setAlertHistory((prev) =>
+                        prev.map((item) => {
+                          if (!item.read && item.source === "shield") {
+                            const hit =
+                              item.title.toLowerCase().includes(keyLower) ||
+                              item.detail.toLowerCase().includes(keyLower);
+                            if (hit) return { ...item, read: true };
+                          }
+                          return item;
+                        })
+                      );
+                    }
                   }}
                   onDismissWatchdogEvent={(evId) =>
                     setWatchdogEvents((prev) => prev.filter((e) => e.id !== evId))
