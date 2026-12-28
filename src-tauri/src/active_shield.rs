@@ -26,6 +26,7 @@ struct ShieldBaseline {
     hosts_hash: Option<String>,
     gateway_ip: Option<String>,
     gateway_mac: Option<String>,
+    last_cmd_refresh: Option<Instant>,
     emitted_fingerprints: HashSet<String>,
 }
 
@@ -212,12 +213,22 @@ pub fn run_active_shield_scan(
     let mut pid_exe_map: HashMap<u32, String> = HashMap::new();
     let mut scanned_processes: usize = 0;
 
+    // Check Active Shield's independent cmd() refresh clock before locking MonitorState
+    let should_refresh_cmd = manual_scan
+        || baseline_cell()
+            .lock()
+            .ok()
+            .and_then(|b| b.last_cmd_refresh)
+            .map(|t| t.elapsed() > Duration::from_millis(1500))
+            .unwrap_or(true);
+
     // Sensor 1: LOLBins & Drop-Zone execution (zero PowerShell, uses cached sysinfo processes)
     if config.lolbins_guard || config.outbound_c2_guard {
         let mut guard = state
             .lock()
             .map_err(|_| tr("Lock MonitorState gagal.", "MonitorState lock failed.").to_string())?;
-        if manual_scan || guard.last_process_refresh.elapsed() > Duration::from_millis(1500) {
+        guard.ensure_initialized();
+        if should_refresh_cmd {
             guard.sys.refresh_processes_specifics(
                 ProcessesToUpdate::All,
                 true,
@@ -225,7 +236,6 @@ pub fn run_active_shield_scan(
                     .with_exe(UpdateKind::OnlyIfNotSet)
                     .with_cmd(UpdateKind::OnlyIfNotSet),
             );
-            guard.last_process_refresh = Instant::now();
         }
         scanned_processes = guard.sys.processes().len();
 
@@ -381,6 +391,9 @@ pub fn run_active_shield_scan(
     // Update baseline & deduplicate alerts
     let mut final_alerts: Vec<ActiveShieldAlert> = Vec::new();
     if let Ok(mut base) = baseline_cell().lock() {
+        if should_refresh_cmd && (config.lolbins_guard || config.outbound_c2_guard) {
+            base.last_cmd_refresh = Some(Instant::now());
+        }
         // Hosts baseline diff
         if config.hosts_persistence_guard && !hosts_hash.is_empty() {
             if let Some(ref prev_hash) = base.hosts_hash {
@@ -549,5 +562,46 @@ mod tests {
         );
         assert!(alert.is_some());
         assert!(alert.unwrap().contains("DE:AD:BE:EF:00:01"));
+    }
+
+    #[test]
+    fn runs_scan_with_arc_mutex_monitor_state() {
+        let state = std::sync::Arc::new(Mutex::new(MonitorState::new()));
+        let cfg = ActiveShieldConfig {
+            lolbins_guard: true,
+            outbound_c2_guard: false,
+            hosts_persistence_guard: true,
+            arp_mitm_guard: false,
+            whitelist: Vec::new(),
+        };
+        let res = run_active_shield_scan(&state, &cfg, true).expect("manual scan should succeed");
+        assert!(res.scanned_processes > 0);
+    }
+
+    #[test]
+    fn background_scan_refreshes_cmd_independently_of_monitor_timestamp() {
+        if let Ok(mut base) = baseline_cell().lock() {
+            base.last_cmd_refresh = None;
+        }
+        // MonitorState::new() sets last_process_refresh = Instant::now(), simulating a fresh capture_snapshot()
+        let state = std::sync::Arc::new(Mutex::new(MonitorState::new()));
+        let cfg = ActiveShieldConfig {
+            lolbins_guard: true,
+            outbound_c2_guard: false,
+            hosts_persistence_guard: false,
+            arp_mitm_guard: false,
+            whitelist: Vec::new(),
+        };
+        let res =
+            run_active_shield_scan(&state, &cfg, false).expect("background scan should succeed");
+        assert!(res.scanned_processes > 0);
+        let updated = baseline_cell()
+            .lock()
+            .ok()
+            .and_then(|b| b.last_cmd_refresh);
+        assert!(
+            updated.is_some(),
+            "expected Active Shield to record its own last_cmd_refresh timestamp"
+        );
     }
 }

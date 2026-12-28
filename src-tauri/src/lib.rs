@@ -1077,12 +1077,25 @@ async fn set_oem_thermal_mode(
 }
 
 #[tauri::command]
-fn run_active_shield_scan(
-    state: State<'_, Mutex<MonitorState>>,
+async fn run_active_shield_scan(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<Mutex<MonitorState>>>,
     config: ActiveShieldConfig,
     manual_scan: bool,
 ) -> Result<ActiveShieldScanResult, String> {
-    active_shield::run_active_shield_scan(&state, &config, manual_scan)
+    ensure_main_window(&window)?;
+    let st = Arc::clone(state.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        active_shield::run_active_shield_scan(&st, &config, manual_scan)
+    })
+    .await
+    .map_err(|e| {
+        i18n::err(
+            "Pindai Active Shield gagal",
+            "Active Shield scan failed",
+            e,
+        )
+    })?
 }
 
 #[tauri::command]
