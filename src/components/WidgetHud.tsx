@@ -42,6 +42,7 @@ const DEFAULT_WIDGET_CONFIG: WidgetRuntimeConfig = {
     disk: true,
     bat: true,
   },
+  privacyMask: false,
 };
 
 function loadInitialConfig(): WidgetRuntimeConfig {
@@ -71,6 +72,7 @@ function loadInitialConfig(): WidgetRuntimeConfig {
           ...DEFAULT_WIDGET_CONFIG.metrics,
           ...(p?.widgetMetrics || {}),
         },
+        privacyMask: Boolean(p?.defaultPrivacyMask),
       };
     }
   } catch {
@@ -624,7 +626,7 @@ export const WidgetHud: React.FC = () => {
             className="w-4 h-4 object-contain pointer-events-none"
           />
           <span data-tauri-drag-region className={`text-[11px] font-semibold truncate ${headerTextCls}`}>
-            {snap?.hostname || "MyDevice"}
+            {cfg.privacyMask ? "MyDevice" : snap?.hostname || "MyDevice"}
           </span>
           <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
         </div>

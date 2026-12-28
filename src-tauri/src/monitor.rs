@@ -240,7 +240,11 @@ pub fn run_hidden_powershell(script: &str) -> Result<String, String> {
         Ok(stdout)
     } else {
         Err(if stderr.is_empty() {
-            "Perintah sistem tidak mengembalikan hasil.".to_string()
+            crate::i18n::tr(
+                "Perintah sistem tidak mengembalikan hasil.",
+                "System command returned no output.",
+            )
+            .to_string()
         } else {
             sanitize_ps_error(&stderr)
         })
@@ -323,7 +327,11 @@ pub fn run_hidden_powershell_with_stdin(script: &str, stdin_data: &str) -> Resul
         Ok(stdout)
     } else {
         Err(if stderr.is_empty() {
-            "PowerShell gagal tanpa pesan error".to_string()
+            crate::i18n::tr(
+                "PowerShell gagal tanpa pesan error.",
+                "PowerShell failed with no error message.",
+            )
+            .to_string()
         } else {
             sanitize_ps_error(&stderr)
         })

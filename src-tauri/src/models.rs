@@ -425,6 +425,8 @@ pub struct WidgetRuntimeConfig {
     pub language: String,
     #[serde(default)]
     pub metrics: WidgetMetricsConfig,
+    #[serde(default)]
+    pub privacy_mask: bool,
 }
 
 impl Default for WidgetRuntimeConfig {
@@ -439,6 +441,7 @@ impl Default for WidgetRuntimeConfig {
             light_mode: false,
             language: "id".to_string(),
             metrics: WidgetMetricsConfig::default(),
+            privacy_mask: false,
         }
     }
 }
@@ -925,4 +928,16 @@ pub struct ActiveShieldScanResult {
     pub scanned_processes: usize,
     pub scanned_connections: usize,
     pub scan_duration_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DefenderScanResult {
+    pub target_path: String,
+    pub status: String,
+    pub threats_found: u32,
+    pub exit_code: i32,
+    pub duration_ms: u64,
+    pub summary: String,
+    pub detail: String,
 }

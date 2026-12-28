@@ -185,3 +185,51 @@ html.widget-mode body {
   background: transparent !important;
   overflow: hidden;
 }
+
+/* =========================================================================
+   Mode Hemat RAM (Lite Mode) — strip compositor-heavy effects for WebView2
+   ========================================================================= */
+html.lite-mode *,
+html.lite-mode *::before,
+html.lite-mode *::after {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  transition-duration: 0.01ms !important;
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+}
+
+html.lite-mode .shadow-lg,
+html.lite-mode .shadow-xl,
+html.lite-mode .shadow-2xl {
+  box-shadow: none !important;
+}
+
+/* =========================================================================
+   Desktop-Native Light Theme & Surface Polish
+   ========================================================================= */
+html.light-theme:not(.lite-mode) main .bg-slate-900 {
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.045);
+}
+
+html.light-theme header,
+html.light-theme aside,
+html.light-theme footer {
+  border-color: #d8e0ea;
+}
+
+html.light-theme kbd {
+  border-color: #cbd5e1;
+  background-color: #f8fafc;
+  color: #475569;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
+}

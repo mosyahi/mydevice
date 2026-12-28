@@ -933,6 +933,24 @@ pub fn set_power_plan(guid: &str) -> Result<String, String> {
 
 static HAS_LENOVO_GAMEZONE: OnceLock<bool> = OnceLock::new();
 
+pub fn is_lenovo_oem_fast() -> bool {
+    #[cfg(windows)]
+    {
+        if let Ok(key) =
+            RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(r"HARDWARE\DESCRIPTION\System\BIOS")
+        {
+            if let Ok(mfg) = key.get_value::<String, _>("SystemManufacturer") {
+                return mfg.to_ascii_lowercase().contains("lenovo");
+            }
+        }
+        false
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 fn detect_lenovo_gamezone() -> bool {
     *HAS_LENOVO_GAMEZONE.get_or_init(|| {
         #[cfg(windows)]
@@ -1298,7 +1316,7 @@ th{{color:#94a3b8;font-size:11px;text-transform:uppercase}}
 .critical{{background:#7f1d1d;color:#f87171}} .unknown{{background:#334155;color:#cbd5e1}}
 @media print{{body{{background:#fff;color:#0f172a}} .card,.kpi div{{background:#fff;border-color:#cbd5e1}}}}
 </style></head><body><div class="wrap">
-<h1>MyDevice Pro — {title_h1}</h1>
+<h1>MyDevice — {title_h1}</h1>
 <div class="sub">Host: <strong>{host}</strong> &middot; User: {user} &middot; {generated_lbl}: {now}</div>
 <div class="kpi">
 <div><small>{kpi_sec}</small><strong>{score}/100</strong></div>

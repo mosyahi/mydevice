@@ -1,4 +1,5 @@
 mod active_shield;
+mod defender;
 mod diagnostics;
 mod file_lock;
 mod history;
@@ -8,6 +9,7 @@ mod monitor;
 mod network_shield;
 mod cred_store;
 mod security;
+mod shortcuts;
 mod storage;
 mod sysbin;
 mod tools;
@@ -16,7 +18,7 @@ mod win_telemetry;
 
 use models::{
     ActionResponse, ActiveShieldConfig, ActiveShieldScanResult, AppBandwidthEntry,
-    BatteryHealthReport, CleanResult, CleanerCategory, DeviceDriverHealthReport,
+    BatteryHealthReport, CleanResult, CleanerCategory, DefenderScanResult, DeviceDriverHealthReport,
     DevJunkScanResult, DiagnosticReport, DiskHealthInfo, DnsStatusReport, DuplicateScanResult,
     FileLockReport, FileSecurityReport, FirewallRuleItem, GithubCommunityStats, HardwareSpec,
     HistoryPoint, HostsReport,
@@ -27,24 +29,45 @@ use models::{
     WidgetRuntimeConfig, WingetUpgradeList,
 };
 use monitor::{MonitorState, TrayLiveMetric};
+use shortcuts::{format_label_with_shortcut, GlobalShortcutsConfig, GlobalShortcutsState};
 use std::sync::{
     atomic::{AtomicBool, AtomicU8, Ordering},
     Arc, Mutex,
 };
 use tauri::{
-    menu::{Menu, MenuItem, PredefinedMenuItem, Submenu},
+    menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent, Wry,
 };
-use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use tauri_plugin_notification::NotificationExt;
 
 struct TrayMenuItems {
     show: MenuItem<Wry>,
     diagnose: MenuItem<Wry>,
     trim_ram: MenuItem<Wry>,
+    flush_dns: MenuItem<Wry>,
+    quick_clean: MenuItem<Wry>,
+    shield_scan: MenuItem<Wry>,
+    widget: CheckMenuItem<Wry>,
     unlock_widget: MenuItem<Wry>,
-    tray_temp: MenuItem<Wry>,
+    focus_mode: CheckMenuItem<Wry>,
+    tray_icon_submenu: Submenu<Wry>,
+    mode_temp: CheckMenuItem<Wry>,
+    mode_cpu: CheckMenuItem<Wry>,
+    mode_logo: CheckMenuItem<Wry>,
+    power_submenu: Submenu<Wry>,
+    plan_saver: CheckMenuItem<Wry>,
+    plan_balanced: CheckMenuItem<Wry>,
+    plan_high: CheckMenuItem<Wry>,
+    nav_submenu: Submenu<Wry>,
+    nav_health: MenuItem<Wry>,
+    nav_storage: MenuItem<Wry>,
+    nav_security: MenuItem<Wry>,
+    nav_settings: MenuItem<Wry>,
+    sys_submenu: Submenu<Wry>,
+    sys_defender: MenuItem<Wry>,
+    sys_restart_explorer: MenuItem<Wry>,
     quit: MenuItem<Wry>,
 }
 
@@ -59,38 +82,172 @@ impl TrayMenuState {
         }
     }
 
-    fn apply_language(&self, en: bool) {
+    fn apply_language(&self, en: bool, sc: &GlobalShortcutsConfig) {
         if let Ok(guard) = self.items.lock() {
             if let Some(items) = guard.as_ref() {
-                let _ = items.show.set_text(if en {
-                    "Open MyDevice (Ctrl+Shift+M)"
+                let _ = items.show.set_text(format_label_with_shortcut(
+                    if en { "Open MyDevice" } else { "Buka MyDevice" },
+                    &sc.toggle_window,
+                ));
+                let _ = items.diagnose.set_text(format_label_with_shortcut(
+                    if en { "Quick Diagnose" } else { "Diagnosa Cepat" },
+                    &sc.quick_diagnose,
+                ));
+                let _ = items.trim_ram.set_text(format_label_with_shortcut(
+                    if en { "Safe RAM Trim" } else { "Trim RAM Aman" },
+                    &sc.trim_ram,
+                ));
+                let _ = items.flush_dns.set_text("Flush DNS Cache");
+                let _ = items.quick_clean.set_text(if en {
+                    "Quick Clean (%TEMP% + Recycle Bin)"
                 } else {
-                    "Buka MyDevice (Ctrl+Shift+M)"
+                    "Quick Clean (%TEMP% + Recycle Bin)"
                 });
-                let _ = items.diagnose.set_text(if en {
-                    "Quick Diagnose (Slow / Hot?)"
+                let _ = items.shield_scan.set_text(if en {
+                    "Run Active Shield Scan"
                 } else {
-                    "Diagnosa Cepat (Lemot / Panas?)"
+                    "Pindai Active Shield Sekarang"
                 });
-                let _ = items.trim_ram.set_text(if en {
-                    "Safe RAM Trim"
-                } else {
-                    "Trim RAM Aman"
-                });
+                let _ = items.widget.set_text(format_label_with_shortcut(
+                    "Mini HUD Widget",
+                    &sc.toggle_widget,
+                ));
                 let _ = items.unlock_widget.set_text(if en {
                     "Unlock Widget (Click-Through)"
                 } else {
                     "Buka Kunci Widget"
                 });
-                let _ = items.tray_temp.set_text(if en {
-                    "Taskbar Temp (Core Temp)"
+                let _ = items.focus_mode.set_text(if en {
+                    "Focus Mode (Mute Alerts)"
                 } else {
-                    "Suhu di Taskbar (Core Temp)"
+                    "Focus Mode (Redam Notifikasi)"
                 });
+                let _ = items.tray_icon_submenu.set_text(if en {
+                    "Taskbar Icon Mode"
+                } else {
+                    "Mode Taskbar Icon"
+                });
+                let _ = items.mode_temp.set_text(if en {
+                    "Temperature (°C)"
+                } else {
+                    "Suhu (°C)"
+                });
+                let _ = items.mode_cpu.set_text(if en {
+                    "CPU Load (%)"
+                } else {
+                    "Beban CPU (%)"
+                });
+                let _ = items.mode_logo.set_text("Logo MyDevice");
+                let _ = items.power_submenu.set_text("Power & Thermal Mode");
+                let _ = items.plan_saver.set_text(if en {
+                    "Best Efficiency (Power Saver)"
+                } else {
+                    "Hemat Daya (Best Efficiency)"
+                });
+                let _ = items.plan_balanced.set_text(if en {
+                    "Balanced"
+                } else {
+                    "Seimbang (Balanced)"
+                });
+                let _ = items.plan_high.set_text(if en {
+                    "Best Performance"
+                } else {
+                    "Performa Maks (Best Performance)"
+                });
+                let _ = items.nav_submenu.set_text(if en {
+                    "Quick Jump"
+                } else {
+                    "Buka Halaman Cepat"
+                });
+                let _ = items.nav_health.set_text("Hardware Health");
+                let _ = items.nav_storage.set_text("Storage & Clean");
+                let _ = items.nav_security.set_text("Security & Active Shield");
+                let _ = items.nav_settings.set_text(if en {
+                    "Settings"
+                } else {
+                    "Pengaturan"
+                });
+                let _ = items.sys_submenu.set_text(if en {
+                    "System Actions"
+                } else {
+                    "Aksi Sistem"
+                });
+                let _ = items.sys_defender.set_text("Defender Quick Scan");
+                let _ = items.sys_restart_explorer.set_text("Restart Windows Explorer");
                 let _ = items.quit.set_text(if en { "Quit" } else { "Keluar" });
             }
         }
     }
+
+    fn set_widget_checked(&self, visible: bool) {
+        if let Ok(guard) = self.items.lock() {
+            if let Some(items) = guard.as_ref() {
+                let _ = items.widget.set_checked(visible);
+            }
+        }
+    }
+
+    fn set_focus_checked(&self, active: bool) {
+        if let Ok(guard) = self.items.lock() {
+            if let Some(items) = guard.as_ref() {
+                let _ = items.focus_mode.set_checked(active);
+            }
+        }
+    }
+
+    fn set_tray_mode_checked(&self, mode: TrayIconMode) {
+        if let Ok(guard) = self.items.lock() {
+            if let Some(items) = guard.as_ref() {
+                let _ = items.mode_temp.set_checked(mode == TrayIconMode::Temp);
+                let _ = items.mode_cpu.set_checked(mode == TrayIconMode::Cpu);
+                let _ = items.mode_logo.set_checked(mode == TrayIconMode::Logo);
+            }
+        }
+    }
+
+    fn set_power_checked(&self, plan_id: &str) {
+        if let Ok(guard) = self.items.lock() {
+            if let Some(items) = guard.as_ref() {
+                let _ = items.plan_saver.set_checked(plan_id == "saver");
+                let _ = items.plan_balanced.set_checked(plan_id == "balanced");
+                let _ = items.plan_high.set_checked(plan_id == "high");
+            }
+        }
+    }
+}
+
+fn run_tray_trim_ram_bg(app: AppHandle) {
+    let mon = Arc::clone(app.state::<Arc<Mutex<MonitorState>>>().inner());
+    std::thread::spawn(move || match monitor::trim_ram_safe(&mon) {
+        Ok(res) => {
+            let mb = res.freed_bytes as f64 / 1_048_576.0;
+            let body = if i18n::is_en() {
+                format!(
+                    "Freed {:.0} MB ({:.0}% -> {:.0}% RAM, {} processes).",
+                    mb, res.before_percent, res.after_percent, res.trimmed_processes
+                )
+            } else {
+                format!(
+                    "Membebaskan {:.0} MB ({:.0}% -> {:.0}% RAM, {} proses).",
+                    mb, res.before_percent, res.after_percent, res.trimmed_processes
+                )
+            };
+            let _ = app
+                .notification()
+                .builder()
+                .title("MyDevice RAM Trim")
+                .body(body)
+                .show();
+        }
+        Err(err) => {
+            let _ = app
+                .notification()
+                .builder()
+                .title("MyDevice RAM Trim")
+                .body(err)
+                .show();
+        }
+    });
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -371,6 +528,9 @@ fn set_widget_visible_internal(app: &AppHandle, visible: bool) -> Result<bool, S
             let _ = win.emit("mydevice://widget-visibility", false);
             let _ = win.hide();
         }
+        if let Some(tm) = app.try_state::<Arc<TrayMenuState>>() {
+            tm.set_widget_checked(false);
+        }
         return Ok(false);
     }
 
@@ -390,6 +550,9 @@ fn set_widget_visible_internal(app: &AppHandle, visible: bool) -> Result<bool, S
         }
         let _ = win.emit("mydevice://widget-config", &cfg);
         let _ = win.emit("mydevice://widget-visibility", true);
+        if let Some(tm) = app.try_state::<Arc<TrayMenuState>>() {
+            tm.set_widget_checked(true);
+        }
         return Ok(true);
     }
 
@@ -433,6 +596,9 @@ fn set_widget_visible_internal(app: &AppHandle, visible: bool) -> Result<bool, S
     let _ = win.set_ignore_cursor_events(cfg.click_through);
     let _ = win.emit("mydevice://widget-config", &cfg);
     let _ = win.emit("mydevice://widget-visibility", true);
+    if let Some(tm) = app.try_state::<Arc<TrayMenuState>>() {
+        tm.set_widget_checked(true);
+    }
     Ok(true)
 }
 
@@ -502,6 +668,9 @@ async fn set_tray_temp_mode(
         TrayIconMode::Logo
     };
     tray_state.set_mode(mode);
+    if let Some(tm) = app.try_state::<Arc<TrayMenuState>>() {
+        tm.set_tray_mode_checked(mode);
+    }
     let st = Arc::clone(state.inner());
     let ts = Arc::clone(tray_state.inner());
     if let Ok(Ok(metric)) =
@@ -529,6 +698,9 @@ async fn set_tray_icon_mode(
     ensure_main_window(&window)?;
     let parsed = parse_tray_icon_mode(&mode);
     tray_state.set_mode(parsed);
+    if let Some(tm) = app.try_state::<Arc<TrayMenuState>>() {
+        tm.set_tray_mode_checked(parsed);
+    }
     let normalized = match parsed {
         TrayIconMode::Temp => "temp",
         TrayIconMode::Cpu => "cpu",
@@ -921,6 +1093,39 @@ async fn scan_file_security(path: String) -> Result<FileSecurityReport, String> 
 }
 
 #[tauri::command]
+async fn run_defender_custom_scan(
+    window: tauri::WebviewWindow,
+    path: String,
+) -> Result<DefenderScanResult, String> {
+    ensure_main_window(&window)?;
+    tauri::async_runtime::spawn_blocking(move || defender::run_defender_custom_scan(&path))
+        .await
+        .map_err(|e| {
+            i18n::err(
+                "Pemindaian kustom Defender gagal",
+                "Defender custom scan failed",
+                e,
+            )
+        })?
+}
+
+#[tauri::command]
+async fn run_defender_signature_update(
+    window: tauri::WebviewWindow,
+) -> Result<ActionResponse, String> {
+    ensure_main_window(&window)?;
+    tauri::async_runtime::spawn_blocking(defender::run_defender_signature_update)
+        .await
+        .map_err(|e| {
+            i18n::err(
+                "Pembaruan definisi Defender gagal",
+                "Defender definition update failed",
+                e,
+            )
+        })?
+}
+
+#[tauri::command]
 fn save_vt_api_key(window: tauri::WebviewWindow, key: String) -> Result<String, String> {
     ensure_main_window(&window)?;
     cred_store::save_vt_api_key(&key)
@@ -1077,12 +1282,25 @@ async fn set_oem_thermal_mode(
 }
 
 #[tauri::command]
-fn run_active_shield_scan(
-    state: State<'_, Mutex<MonitorState>>,
+async fn run_active_shield_scan(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<Mutex<MonitorState>>>,
     config: ActiveShieldConfig,
     manual_scan: bool,
 ) -> Result<ActiveShieldScanResult, String> {
-    active_shield::run_active_shield_scan(&state, &config, manual_scan)
+    ensure_main_window(&window)?;
+    let st = Arc::clone(state.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        active_shield::run_active_shield_scan(&st, &config, manual_scan)
+    })
+    .await
+    .map_err(|e| {
+        i18n::err(
+            "Pindai Active Shield gagal",
+            "Active Shield scan failed",
+            e,
+        )
+    })?
 }
 
 #[tauri::command]
@@ -1184,7 +1402,15 @@ fn hide_to_tray(window: tauri::Window) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn toggle_widget(app: AppHandle) -> Result<bool, String> {
+fn trim_app_memory(window: tauri::WebviewWindow) -> Result<(), String> {
+    ensure_main_window(&window)?;
+    schedule_background_memory_trim();
+    Ok(())
+}
+
+#[tauri::command]
+async fn toggle_widget(window: tauri::WebviewWindow, app: AppHandle) -> Result<bool, String> {
+    ensure_main_window(&window)?;
     toggle_widget_internal(&app)
 }
 
@@ -1228,18 +1454,77 @@ async fn find_running_matching_app(
 
 #[tauri::command]
 fn set_app_language(
+    window: tauri::WebviewWindow,
     app: AppHandle,
     tray_menu: State<'_, Arc<TrayMenuState>>,
+    shortcuts_state: State<'_, Arc<GlobalShortcutsState>>,
     language: String,
-) -> bool {
+) -> Result<bool, String> {
+    ensure_main_window(&window)?;
     let en = i18n::set_language(&language);
-    tray_menu.apply_language(en);
+    let sc_cfg = shortcuts_state.get_config();
+    tray_menu.apply_language(en, &sc_cfg);
     let _ = app.emit("mydevice://language-changed", if en { "en" } else { "id" });
-    en
+    Ok(en)
 }
 
 #[tauri::command]
-fn send_desktop_notification(app: AppHandle, title: String, body: String) -> Result<(), String> {
+fn update_global_shortcuts(
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+    shortcuts_state: State<'_, Arc<GlobalShortcutsState>>,
+    tray_menu: State<'_, Arc<TrayMenuState>>,
+    config: GlobalShortcutsConfig,
+) -> Result<GlobalShortcutsConfig, String> {
+    ensure_main_window(&window)?;
+    let (normalized, new_bindings) = shortcuts::validate_and_parse_config(&config)?;
+
+    let prev_cfg = shortcuts_state.get_config();
+    let prev_bindings = shortcuts::validate_and_parse_config(&prev_cfg)
+        .map(|(_, b)| b)
+        .unwrap_or_default();
+
+    let gs = app.global_shortcut();
+    let _ = gs.unregister_all();
+
+    for (sc, action_id) in &new_bindings {
+        if let Err(e) = gs.register(*sc) {
+            let _ = gs.unregister_all();
+            for (old_sc, _) in &prev_bindings {
+                let _ = gs.register(*old_sc);
+            }
+            return Err(if i18n::is_en() {
+                format!("Failed to register global shortcut for '{action_id}' (may already be in use by another app): {e}")
+            } else {
+                format!("Gagal mendaftarkan pintasan global '{action_id}' (mungkin sedang dipakai aplikasi lain): {e}")
+            });
+        }
+    }
+
+    shortcuts_state.set_bindings(normalized.clone(), new_bindings);
+    tray_menu.apply_language(i18n::is_en(), &normalized);
+    Ok(normalized)
+}
+
+#[tauri::command]
+fn sync_tray_focus_state(
+    window: tauri::WebviewWindow,
+    tray_menu: State<'_, Arc<TrayMenuState>>,
+    active: bool,
+) -> Result<(), String> {
+    ensure_main_window(&window)?;
+    tray_menu.set_focus_checked(active);
+    Ok(())
+}
+
+#[tauri::command]
+fn send_desktop_notification(
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+    title: String,
+    body: String,
+) -> Result<(), String> {
+    ensure_main_window(&window)?;
     app.notification()
         .builder()
         .title(&title)
@@ -1281,7 +1566,12 @@ fn wait_for_previous_instance_if_requested() {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     wait_for_previous_instance_if_requested();
-    let toggle_shortcut = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyM);
+    let default_sc_cfg = GlobalShortcutsConfig::default();
+    let (norm_sc_cfg, default_sc_bindings) =
+        shortcuts::validate_and_parse_config(&default_sc_cfg).unwrap_or_else(|_| (GlobalShortcutsConfig::default(), Vec::new()));
+    let gs_state = Arc::new(GlobalShortcutsState::new());
+    gs_state.set_bindings(norm_sc_cfg.clone(), default_sc_bindings.clone());
+    let gs_state_manage = Arc::clone(&gs_state);
 
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -1295,8 +1585,31 @@ pub fn run() {
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(move |app, sc, event| {
-                    if sc == &toggle_shortcut && event.state() == ShortcutState::Pressed {
-                        toggle_main_window(app);
+                    if event.state() != ShortcutState::Pressed {
+                        return;
+                    }
+                    let Some(action) = app
+                        .try_state::<Arc<GlobalShortcutsState>>()
+                        .and_then(|st| st.action_for(sc))
+                    else {
+                        return;
+                    };
+                    match action {
+                        "toggle_window" => toggle_main_window(app),
+                        "toggle_widget" => {
+                            let handle = app.clone();
+                            tauri::async_runtime::spawn(async move {
+                                let _ = toggle_widget_internal(&handle);
+                            });
+                        }
+                        "trim_ram" => run_tray_trim_ram_bg(app.clone()),
+                        "quick_diagnose" => {
+                            show_main_window_internal(app);
+                            if let Some(win) = app.get_webview_window("main") {
+                                let _ = win.emit("mydevice://open-diagnose", true);
+                            }
+                        }
+                        _ => {}
                     }
                 })
                 .build(),
@@ -1306,9 +1619,16 @@ pub fn run() {
         .manage(Arc::new(TrayMenuState::new()))
         .manage(Arc::new(CloseToTrayState(AtomicBool::new(true))))
         .manage(Arc::new(WidgetConfigState(Mutex::new(WidgetRuntimeConfig::default()))))
+        .manage(gs_state_manage)
         .setup(move |app| {
-            // Register Ctrl+Shift+M globally (ignore if already bound by another app)
-            let _ = app.global_shortcut().register(toggle_shortcut);
+            // Register default global shortcuts individually (ignore any taken by another app)
+            let mut active_bindings = Vec::new();
+            for (sc, action_id) in default_sc_bindings {
+                if app.global_shortcut().register(sc).is_ok() {
+                    active_bindings.push((sc, action_id));
+                }
+            }
+            gs_state.set_bindings(norm_sc_cfg.clone(), active_bindings);
 
             // Ensure main window explicitly uses the latest bundled icon & emits visibility transitions
             if let Some(win) = app.get_webview_window("main") {
@@ -1322,10 +1642,14 @@ pub fn run() {
                 attach_main_window_handlers(&win);
             }
 
+            let en = i18n::is_en();
             let show_i = MenuItem::with_id(
                 app,
                 "show",
-                i18n::tr("Buka MyDevice (Ctrl+Shift+M)", "Open MyDevice (Ctrl+Shift+M)"),
+                format_label_with_shortcut(
+                    if en { "Open MyDevice" } else { "Buka MyDevice" },
+                    &norm_sc_cfg.toggle_window,
+                ),
                 true,
                 None::<&str>,
             )?;
@@ -1333,9 +1657,9 @@ pub fn run() {
             let diagnose_i = MenuItem::with_id(
                 app,
                 "quick_diagnose",
-                i18n::tr(
-                    "Diagnosa Cepat (Lemot / Panas?)",
-                    "Quick Diagnose (Slow / Hot?)",
+                format_label_with_shortcut(
+                    if en { "Quick Diagnose" } else { "Diagnosa Cepat" },
+                    &norm_sc_cfg.quick_diagnose,
                 ),
                 true,
                 None::<&str>,
@@ -1343,7 +1667,10 @@ pub fn run() {
             let trim_ram_i = MenuItem::with_id(
                 app,
                 "tray_trim_ram",
-                i18n::tr("Trim RAM Aman", "Safe RAM Trim"),
+                format_label_with_shortcut(
+                    if en { "Safe RAM Trim" } else { "Trim RAM Aman" },
+                    &norm_sc_cfg.trim_ram,
+                ),
                 true,
                 None::<&str>,
             )?;
@@ -1354,32 +1681,166 @@ pub fn run() {
                 true,
                 None::<&str>,
             )?;
+            let quick_clean_i = MenuItem::with_id(
+                app,
+                "quick_clean",
+                "Quick Clean (%TEMP% + Recycle Bin)",
+                true,
+                None::<&str>,
+            )?;
+            let shield_scan_i = MenuItem::with_id(
+                app,
+                "shield_scan",
+                if en {
+                    "Run Active Shield Scan"
+                } else {
+                    "Pindai Active Shield Sekarang"
+                },
+                true,
+                None::<&str>,
+            )?;
             let sep2 = PredefinedMenuItem::separator(app)?;
-            let widget_i = MenuItem::with_id(app, "widget", "Mini HUD Widget", true, None::<&str>)?;
+            let widget_i = CheckMenuItem::with_id(
+                app,
+                "widget",
+                format_label_with_shortcut("Mini HUD Widget", &norm_sc_cfg.toggle_widget),
+                true,
+                false,
+                None::<&str>,
+            )?;
             let unlock_widget_i = MenuItem::with_id(
                 app,
                 "unlock_widget",
-                i18n::tr("Buka Kunci Widget", "Unlock Widget (Click-Through)"),
+                if en {
+                    "Unlock Widget (Click-Through)"
+                } else {
+                    "Buka Kunci Widget"
+                },
                 true,
                 None::<&str>,
             )?;
-            let tray_temp_i = MenuItem::with_id(
+            let focus_mode_i = CheckMenuItem::with_id(
                 app,
-                "toggle_tray_temp",
-                i18n::tr("Suhu di Taskbar (Core Temp)", "Taskbar Temp (Core Temp)"),
+                "focus_mode",
+                if en {
+                    "Focus Mode (Mute Alerts)"
+                } else {
+                    "Focus Mode (Redam Notifikasi)"
+                },
+                true,
+                false,
+                None::<&str>,
+            )?;
+            let mode_temp_i = CheckMenuItem::with_id(
+                app,
+                "mode_temp",
+                if en { "Temperature (°C)" } else { "Suhu (°C)" },
+                true,
                 true,
                 None::<&str>,
+            )?;
+            let mode_cpu_i = CheckMenuItem::with_id(
+                app,
+                "mode_cpu",
+                if en { "CPU Load (%)" } else { "Beban CPU (%)" },
+                true,
+                false,
+                None::<&str>,
+            )?;
+            let mode_logo_i = CheckMenuItem::with_id(
+                app,
+                "mode_logo",
+                "Logo MyDevice",
+                true,
+                false,
+                None::<&str>,
+            )?;
+            let tray_icon_submenu = Submenu::with_id_and_items(
+                app,
+                "tray_icon_submenu",
+                if en { "Taskbar Icon Mode" } else { "Mode Taskbar Icon" },
+                true,
+                &[&mode_temp_i, &mode_cpu_i, &mode_logo_i],
             )?;
             let sep3 = PredefinedMenuItem::separator(app)?;
-            let balanced_i = MenuItem::with_id(app, "plan_balanced", "Balanced", true, None::<&str>)?;
-            let saver_i = MenuItem::with_id(app, "plan_saver", "Power Saver", true, None::<&str>)?;
-            let high_i = MenuItem::with_id(app, "plan_high", "High Performance", true, None::<&str>)?;
-            let power_submenu = Submenu::with_id_and_items(
+            let saver_i = CheckMenuItem::with_id(
                 app,
-                "power_plan_menu",
-                "Power Plan",
+                "plan_saver",
+                if en {
+                    "Best Efficiency (Power Saver)"
+                } else {
+                    "Hemat Daya (Best Efficiency)"
+                },
                 true,
-                &[&balanced_i, &saver_i, &high_i],
+                false,
+                None::<&str>,
+            )?;
+            let balanced_i = CheckMenuItem::with_id(
+                app,
+                "plan_balanced",
+                if en { "Balanced" } else { "Seimbang (Balanced)" },
+                true,
+                true,
+                None::<&str>,
+            )?;
+            let high_i = CheckMenuItem::with_id(
+                app,
+                "plan_high",
+                if en {
+                    "Best Performance"
+                } else {
+                    "Performa Maks (Best Performance)"
+                },
+                true,
+                false,
+                None::<&str>,
+            )?;
+            let power_submenu = if tools::is_lenovo_oem_fast() {
+                let oem_sep = PredefinedMenuItem::separator(app)?;
+                let oem_q = MenuItem::with_id(app, "oem_quiet", "OEM Lenovo: Quiet", true, None::<&str>)?;
+                let oem_b = MenuItem::with_id(app, "oem_balance", "OEM Lenovo: Balance", true, None::<&str>)?;
+                let oem_p = MenuItem::with_id(app, "oem_perf", "OEM Lenovo: Performance", true, None::<&str>)?;
+                Submenu::with_id_and_items(
+                    app,
+                    "power_plan_menu",
+                    "Power & Thermal Mode",
+                    true,
+                    &[&saver_i, &balanced_i, &high_i, &oem_sep, &oem_q, &oem_b, &oem_p],
+                )?
+            } else {
+                Submenu::with_id_and_items(
+                    app,
+                    "power_plan_menu",
+                    "Power & Thermal Mode",
+                    true,
+                    &[&saver_i, &balanced_i, &high_i],
+                )?
+            };
+            let nav_health_i = MenuItem::with_id(app, "nav_health", "Hardware Health", true, None::<&str>)?;
+            let nav_storage_i = MenuItem::with_id(app, "nav_storage", "Storage & Clean", true, None::<&str>)?;
+            let nav_security_i = MenuItem::with_id(app, "nav_security", "Security & Active Shield", true, None::<&str>)?;
+            let nav_settings_i = MenuItem::with_id(
+                app,
+                "nav_settings",
+                if en { "Settings" } else { "Pengaturan" },
+                true,
+                None::<&str>,
+            )?;
+            let nav_submenu = Submenu::with_id_and_items(
+                app,
+                "nav_submenu",
+                if en { "Quick Jump" } else { "Buka Halaman Cepat" },
+                true,
+                &[&nav_health_i, &nav_storage_i, &nav_security_i, &nav_settings_i],
+            )?;
+            let sys_defender_i = MenuItem::with_id(app, "sys_defender", "Defender Quick Scan", true, None::<&str>)?;
+            let sys_explorer_i = MenuItem::with_id(app, "sys_restart_explorer", "Restart Windows Explorer", true, None::<&str>)?;
+            let sys_submenu = Submenu::with_id_and_items(
+                app,
+                "sys_submenu",
+                if en { "System Actions" } else { "Aksi Sistem" },
+                true,
+                &[&sys_defender_i, &sys_explorer_i],
             )?;
             let sep4 = PredefinedMenuItem::separator(app)?;
             let quit_i = MenuItem::with_id(app, "quit", i18n::tr("Keluar", "Quit"), true, None::<&str>)?;
@@ -1388,8 +1849,28 @@ pub fn run() {
                     show: show_i.clone(),
                     diagnose: diagnose_i.clone(),
                     trim_ram: trim_ram_i.clone(),
+                    flush_dns: flush_dns_i.clone(),
+                    quick_clean: quick_clean_i.clone(),
+                    shield_scan: shield_scan_i.clone(),
+                    widget: widget_i.clone(),
                     unlock_widget: unlock_widget_i.clone(),
-                    tray_temp: tray_temp_i.clone(),
+                    focus_mode: focus_mode_i.clone(),
+                    tray_icon_submenu: tray_icon_submenu.clone(),
+                    mode_temp: mode_temp_i.clone(),
+                    mode_cpu: mode_cpu_i.clone(),
+                    mode_logo: mode_logo_i.clone(),
+                    power_submenu: power_submenu.clone(),
+                    plan_saver: saver_i.clone(),
+                    plan_balanced: balanced_i.clone(),
+                    plan_high: high_i.clone(),
+                    nav_submenu: nav_submenu.clone(),
+                    nav_health: nav_health_i.clone(),
+                    nav_storage: nav_storage_i.clone(),
+                    nav_security: nav_security_i.clone(),
+                    nav_settings: nav_settings_i.clone(),
+                    sys_submenu: sys_submenu.clone(),
+                    sys_defender: sys_defender_i.clone(),
+                    sys_restart_explorer: sys_explorer_i.clone(),
                     quit: quit_i.clone(),
                 });
             }
@@ -1401,12 +1882,17 @@ pub fn run() {
                     &diagnose_i,
                     &trim_ram_i,
                     &flush_dns_i,
+                    &quick_clean_i,
+                    &shield_scan_i,
                     &sep2,
                     &widget_i,
                     &unlock_widget_i,
-                    &tray_temp_i,
+                    &focus_mode_i,
+                    &tray_icon_submenu,
                     &sep3,
                     &power_submenu,
+                    &nav_submenu,
+                    &sys_submenu,
                     &sep4,
                     &quit_i,
                 ],
@@ -1414,60 +1900,17 @@ pub fn run() {
 
             let mut tray_builder = TrayIconBuilder::with_id("main_tray")
                 .menu(&menu)
-                .tooltip("MyDevice Pro — Monitor, Cleaner & Security")
+                .tooltip("MyDevice — Monitor, Cleaner & Security")
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
-                    "show" => {
-                        show_main_window_internal(app);
-                    }
+                    "show" => show_main_window_internal(app),
                     "quick_diagnose" => {
                         show_main_window_internal(app);
                         if let Some(win) = app.get_webview_window("main") {
                             let _ = win.emit("mydevice://open-diagnose", true);
                         }
                     }
-                    "tray_trim_ram" => {
-                        let handle = app.clone();
-                        let mon = Arc::clone(app.state::<Arc<Mutex<MonitorState>>>().inner());
-                        std::thread::spawn(move || {
-                            match monitor::trim_ram_safe(&mon) {
-                                Ok(res) => {
-                                    let mb = res.freed_bytes as f64 / 1_048_576.0;
-                                    let body = if i18n::is_en() {
-                                        format!(
-                                            "Freed {:.0} MB ({:.0}% -> {:.0}% RAM, {} processes).",
-                                            mb,
-                                            res.before_percent,
-                                            res.after_percent,
-                                            res.trimmed_processes
-                                        )
-                                    } else {
-                                        format!(
-                                            "Membebaskan {:.0} MB ({:.0}% -> {:.0}% RAM, {} proses).",
-                                            mb,
-                                            res.before_percent,
-                                            res.after_percent,
-                                            res.trimmed_processes
-                                        )
-                                    };
-                                    let _ = handle
-                                        .notification()
-                                        .builder()
-                                        .title("MyDevice RAM Trim")
-                                        .body(body)
-                                        .show();
-                                }
-                                Err(err) => {
-                                    let _ = handle
-                                        .notification()
-                                        .builder()
-                                        .title("MyDevice RAM Trim")
-                                        .body(err)
-                                        .show();
-                                }
-                            }
-                        });
-                    }
+                    "tray_trim_ram" => run_tray_trim_ram_bg(app.clone()),
                     "tray_flush_dns" => {
                         let handle = app.clone();
                         std::thread::spawn(move || {
@@ -1479,6 +1922,83 @@ pub fn run() {
                                 .notification()
                                 .builder()
                                 .title("MyDevice DNS")
+                                .body(body)
+                                .show();
+                        });
+                    }
+                    "quick_clean" => {
+                        let handle = app.clone();
+                        std::thread::spawn(move || {
+                            let res = storage::execute_clean(vec![
+                                "user_temp".to_string(),
+                                "recycle_bin".to_string(),
+                            ]);
+                            let mb = res.freed_bytes as f64 / 1_048_576.0;
+                            let body = if i18n::is_en() {
+                                format!(
+                                    "Quick Clean finished: {:.1} MB freed ({} files removed).",
+                                    mb, res.deleted_files
+                                )
+                            } else {
+                                format!(
+                                    "Quick Clean selesai: {:.1} MB dibebaskan ({} file dihapus).",
+                                    mb, res.deleted_files
+                                )
+                            };
+                            let _ = handle
+                                .notification()
+                                .builder()
+                                .title("MyDevice Quick Clean")
+                                .body(body)
+                                .show();
+                        });
+                    }
+                    "shield_scan" => {
+                        let handle = app.clone();
+                        let mon = Arc::clone(app.state::<Arc<Mutex<MonitorState>>>().inner());
+                        std::thread::spawn(move || {
+                            let cfg = ActiveShieldConfig {
+                                lolbins_guard: true,
+                                outbound_c2_guard: true,
+                                hosts_persistence_guard: true,
+                                arp_mitm_guard: true,
+                                whitelist: Vec::new(),
+                            };
+                            let body = match active_shield::run_active_shield_scan(&mon, &cfg, true) {
+                                Ok(res) => {
+                                    let _ = handle.emit("mydevice://tray-shield-scan", res.alerts.len());
+                                    if res.alerts.is_empty() {
+                                        if i18n::is_en() {
+                                            format!(
+                                                "Clean ({} ms, {} processes scanned).",
+                                                res.scan_duration_ms, res.scanned_processes
+                                            )
+                                        } else {
+                                            format!(
+                                                "Aman ({} ms, {} proses dipindai).",
+                                                res.scan_duration_ms, res.scanned_processes
+                                            )
+                                        }
+                                    } else if i18n::is_en() {
+                                        format!(
+                                            "{} finding(s) detected ({} ms). Open Security → Active Shield.",
+                                            res.alerts.len(),
+                                            res.scan_duration_ms
+                                        )
+                                    } else {
+                                        format!(
+                                            "Ditemukan {} temuan ({} ms). Buka Security → Active Shield.",
+                                            res.alerts.len(),
+                                            res.scan_duration_ms
+                                        )
+                                    }
+                                }
+                                Err(err) => err,
+                            };
+                            let _ = handle
+                                .notification()
+                                .builder()
+                                .title("MyDevice Active Shield")
                                 .body(body)
                                 .show();
                         });
@@ -1506,16 +2026,28 @@ pub fn run() {
                             let _ = app.emit("mydevice://widget-clickthrough-changed", false);
                         }
                     }
-                    "toggle_tray_temp" => {
+                    "focus_mode" => {
+                        let _ = app.emit("mydevice://tray-focus-toggle", true);
+                    }
+                    "mode_temp" | "mode_cpu" | "mode_logo" => {
+                        let next_mode = match event.id.as_ref() {
+                            "mode_cpu" => TrayIconMode::Cpu,
+                            "mode_logo" => TrayIconMode::Logo,
+                            _ => TrayIconMode::Temp,
+                        };
+                        let mode_str = match next_mode {
+                            TrayIconMode::Temp => "temp",
+                            TrayIconMode::Cpu => "cpu",
+                            TrayIconMode::Logo => "logo",
+                        };
                         let handle = app.clone();
                         let tray_st = Arc::clone(app.state::<Arc<TrayTempState>>().inner());
-                        let next_enabled = tray_st.get_mode() == TrayIconMode::Logo;
-                        tray_st.set_mode(if next_enabled {
-                            TrayIconMode::Temp
-                        } else {
-                            TrayIconMode::Logo
-                        });
-                        let _ = app.emit("mydevice://tray-temp-changed", next_enabled);
+                        tray_st.set_mode(next_mode);
+                        if let Some(tm) = app.try_state::<Arc<TrayMenuState>>() {
+                            tm.set_tray_mode_checked(next_mode);
+                        }
+                        let _ = app.emit("mydevice://tray-icon-mode-changed", mode_str);
+                        let _ = app.emit("mydevice://tray-temp-changed", next_mode != TrayIconMode::Logo);
                         let mon = Arc::clone(app.state::<Arc<Mutex<MonitorState>>>().inner());
                         std::thread::spawn(move || {
                             if let Ok(metric) = monitor::sample_tray_live_metric(&mon) {
@@ -1523,65 +2055,112 @@ pub fn run() {
                             }
                         });
                     }
-                    "plan_balanced" => {
+                    "plan_balanced" | "plan_saver" | "plan_high" => {
+                        let (guid, plan_key, label_id, label_en) = match event.id.as_ref() {
+                            "plan_saver" => (
+                                "a1841308-3541-4fab-bc81-f71556f20b4a",
+                                "saver",
+                                "Hemat Daya (Best Efficiency)",
+                                "Best Efficiency",
+                            ),
+                            "plan_high" => (
+                                "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c",
+                                "high",
+                                "Performa Maks (Best Performance)",
+                                "Best Performance",
+                            ),
+                            _ => (
+                                "381b4222-f694-41f0-9685-ff5bb260df2e",
+                                "balanced",
+                                "Seimbang (Balanced)",
+                                "Balanced",
+                            ),
+                        };
                         let handle = app.clone();
                         std::thread::spawn(move || {
-                            let body = match tools::set_power_plan("381b4222-f694-41f0-9685-ff5bb260df2e") {
-                                Ok(_) => i18n::tr(
-                                    "Power Plan diganti ke Balanced.",
-                                    "Power Plan switched to Balanced.",
-                                ),
-                                Err(_) => i18n::tr(
-                                    "Power Plan Balanced tidak tersedia di perangkat ini.",
-                                    "Balanced Power Plan is not available on this device.",
-                                ),
+                            let body = match tools::set_power_plan(guid) {
+                                Ok(_) => {
+                                    if let Some(tm) = handle.try_state::<Arc<TrayMenuState>>() {
+                                        tm.set_power_checked(plan_key);
+                                    }
+                                    if i18n::is_en() {
+                                        format!("Power Mode switched to {label_en}.")
+                                    } else {
+                                        format!("Mode daya diganti ke {label_id}.")
+                                    }
+                                }
+                                Err(err) => err,
                             };
                             let _ = handle
                                 .notification()
                                 .builder()
-                                .title("MyDevice Power Plan")
+                                .title("MyDevice Power Mode")
                                 .body(body)
                                 .show();
                         });
                     }
-                    "plan_saver" => {
+                    "oem_quiet" | "oem_balance" | "oem_perf" => {
+                        let mode_id = match event.id.as_ref() {
+                            "oem_quiet" => 1u32,
+                            "oem_perf" => 3u32,
+                            _ => 2u32,
+                        };
                         let handle = app.clone();
                         std::thread::spawn(move || {
-                            let body = match tools::set_power_plan("a1841308-3541-4fab-bc81-f71556f20b4a") {
-                                Ok(_) => i18n::tr(
-                                    "Power Plan diganti ke Power Saver.",
-                                    "Power Plan switched to Power Saver.",
-                                ),
-                                Err(_) => i18n::tr(
-                                    "Power Saver tidak tersedia pada laptop Modern Standby ini.",
-                                    "Power Saver plan is not available on this Modern Standby device.",
-                                ),
+                            let body = match tools::set_oem_thermal_mode(mode_id) {
+                                Ok(msg) => msg,
+                                Err(err) => err,
                             };
                             let _ = handle
                                 .notification()
                                 .builder()
-                                .title("MyDevice Power Plan")
+                                .title("MyDevice Thermal Mode")
                                 .body(body)
                                 .show();
                         });
                     }
-                    "plan_high" => {
+                    "nav_health" => {
+                        show_main_window_internal(app);
+                        let _ = app.emit("mydevice://navigate", "health");
+                    }
+                    "nav_storage" => {
+                        show_main_window_internal(app);
+                        let _ = app.emit("mydevice://navigate", "storage");
+                    }
+                    "nav_security" => {
+                        show_main_window_internal(app);
+                        let _ = app.emit("mydevice://navigate", "security");
+                    }
+                    "nav_settings" => {
+                        show_main_window_internal(app);
+                        let _ = app.emit("mydevice://navigate", "settings");
+                    }
+                    "sys_defender" => {
                         let handle = app.clone();
                         std::thread::spawn(move || {
-                            let body = match tools::set_power_plan("8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c") {
-                                Ok(_) => i18n::tr(
-                                    "Power Plan diganti ke High Performance.",
-                                    "Power Plan switched to High Performance.",
-                                ),
-                                Err(_) => i18n::tr(
-                                    "High Performance tidak tersedia pada laptop Modern Standby ini.",
-                                    "High Performance plan is not available on this Modern Standby device.",
-                                ),
+                            let body = match tools::run_quick_action("defender_quick_scan") {
+                                Ok(res) => res.message,
+                                Err(err) => err,
                             };
                             let _ = handle
                                 .notification()
                                 .builder()
-                                .title("MyDevice Power Plan")
+                                .title("MyDevice Security")
+                                .body(body)
+                                .show();
+                        });
+                    }
+                    "sys_restart_explorer" => {
+                        let handle = app.clone();
+                        std::thread::spawn(move || {
+                            let body = match tools::run_quick_action("restart_explorer") {
+                                Ok(res) => res.message,
+                                Err(err) => err,
+                            };
+                            let _ = handle
+                                .notification()
+                                .builder()
+                                .title("MyDevice System")
                                 .body(body)
                                 .show();
                         });
@@ -1662,6 +2241,8 @@ pub fn run() {
             get_network_diagnostics,
             get_system_events,
             scan_file_security,
+            run_defender_custom_scan,
+            run_defender_signature_update,
             save_vt_api_key,
             has_vt_api_key,
             clear_vt_api_key,
@@ -1694,12 +2275,15 @@ pub fn run() {
             run_quick_action,
             get_user_home,
             hide_to_tray,
+            trim_app_memory,
             toggle_widget,
             set_widget_visible,
             is_widget_visible,
             show_main_window,
             send_desktop_notification,
             set_app_language,
+            update_global_shortcuts,
+            sync_tray_focus_state,
             run_quick_diagnostics,
             find_running_matching_app,
             find_file_locks,

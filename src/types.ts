@@ -575,6 +575,16 @@ export interface ActiveShieldMeta {
   lastScanTime: string | null;
 }
 
+export interface DefenderScanResult {
+  targetPath: string;
+  status: "clean" | "threat" | "error";
+  threatsFound: number;
+  exitCode: number;
+  durationMs: number;
+  summary: string;
+  detail: string;
+}
+
 export interface AlertHistoryItem {
   id: number;
   time: string;
@@ -647,6 +657,32 @@ export interface WidgetRuntimeConfig {
   lightMode: boolean;
   language: AppLanguage;
   metrics: WidgetMetricsConfig;
+  privacyMask?: boolean;
+}
+
+export interface GlobalShortcutsConfig {
+  toggleWindow: string;
+  toggleWidget: string;
+  trimRam: string;
+  quickDiagnose: string;
+}
+
+export interface InAppShortcutsConfig {
+  commandPalette: string;
+  navOverview: string;
+  navProcesses: string;
+  navHealth: string;
+  navStorage: string;
+  navSecurity: string;
+  navTools: string;
+  navSettings: string;
+  toggleFocus: string;
+  toggleScreenshotMask: string;
+}
+
+export interface ShortcutsConfig {
+  global: GlobalShortcutsConfig;
+  inApp: InAppShortcutsConfig;
 }
 
 export interface AppSettings {
@@ -660,6 +696,7 @@ export interface AppSettings {
   diskLowGbThreshold: number;
   cpuAlertThreshold: number;
   compactMode: boolean;
+  liteMode: boolean;
   autoCleanEnabled: boolean;
   autoCleanIntervalDays: number;
   autoCleanLowDiskGb: number;
@@ -680,6 +717,7 @@ export interface AppSettings {
   widgetClickThrough: boolean;
   widgetAutoShow: boolean;
   widgetMetrics: WidgetMetricsConfig;
+  shortcuts: ShortcutsConfig;
 }
 
 export interface ToastMessage {

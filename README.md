@@ -65,11 +65,11 @@ Most Windows utilities either bundle ads and upsells, eat hundreds of megabytes 
 
 MyDevice combines live hardware monitoring, fast Rust disk tools, safe cleanup, and local security checks in one small native Windows app — free, open-source, and completely local.
 
-| Metric | MyDevice v3.2.0 | Commercial Cleaners | Electron Utilities |
+| Metric | MyDevice v3.3.0 | Commercial Cleaners | Electron Utilities |
 | :--- | :---: | :---: | :---: |
 | **Installer Size** | **~4.1 MB (NSIS, LTO + Signed Updater)** | 40 – 90 MB | 80 – 150 MB |
 | **Idle CPU (`mydevice.exe`)** | **~0.1 – 0.3% (Win32/PDH)** | 1 – 5% + services | 1 – 4% |
-| **Background RAM (Tray)** | **~18 MB (Auto-Trim)** | 100 – 300 MB | 180 – 450 MB |
+| **Background RAM (Tray)** | **~18 MB (Auto-Trim + Lite Mode)** | 100 – 300 MB | 180 – 450 MB |
 | **Telemetry / Tracking** | **None (100% Local)** | Often included | Varies |
 | **Ads / Upsell Popups** | **None** | Frequent | Rare |
 | **Disk & Duplicate Engine** | **Rust (Win32 `FindFirstFileExW` + `BLAKE3` + `rayon`)** | Proprietary | Single-threaded JS |
@@ -103,18 +103,20 @@ MyDevice combines live hardware monitoring, fast Rust disk tools, safe cleanup, 
 - **1-Click Winget App Updater:** Scan outdated Windows apps on demand inside *Installed Apps* and update individually or in batch via official `winget`.
 - **Visual Treemap, BLAKE3 Duplicates & Dev Project Junk:** Interactive folder treemap, 3-stage parallel BLAKE3 duplicate finder (protects game/app folders like `Steam`, `Epic`, `Riot` and `.exe`/`.dll`/`.pak` binaries), and scanner for heavy `node_modules`, Rust `target`, `.venv`, and `.next` folders — all deletions go to the Recycle Bin.
 
-### 4. Security Center, Active Shield, DNS Switcher & Hosts Shield
-- **Active Shield (Real-Time, Zero PowerShell):** 5 lightweight local sensors complementing Windows Defender — *LOLBins & Temp/Downloads execution*, *Outbound C2 / suspicious ports* (`iphlpapi.dll`), *Hosts `BLAKE3` & Startup persistence*, *Wi-Fi ARP / MITM gateway MAC guard* (`GetIpForwardTable`/`GetIpNetTable`), and *Camera/Mic privacy alerts* — with 1-click *Block Firewall*, *End Process*, *Check Hash*, and *Allow (Whitelist)*.
+### 4. Security Center, Active Shield, Defender Companion, DNS Switcher & Hosts Shield
+- **Active Shield (Real-Time, Zero PowerShell):** 5 lightweight local sensors complementing Windows Defender — *LOLBins & Temp/Downloads execution*, *Outbound C2 / suspicious ports* (`iphlpapi.dll`), *Hosts `BLAKE3` & Startup persistence*, *Wi-Fi ARP / MITM gateway MAC guard* (`GetIpForwardTable`/`GetIpNetTable`), and *Camera/Mic privacy alerts* — with live scan pulse, **Whitelist Manager UI**, and 1-click *Block Firewall*, *End Process*, *Check Hash*, and *Trust (Whitelist)*.
+- **Windows Defender Custom Scan & Signature Update:** On-demand Folder, File, or USB drive scans (`MpCmdRun.exe -Scan -ScanType 3 -File`) and 1-click definition updates (`-SignatureUpdate`) directly inside *Security → Audit*, with strict path and symlink validation.
 - **Windows Security Audit (0–100):** Checks Defender & third-party antivirus (`SecurityCenter2`), Firewall profiles, UAC (`EnableLUA` & `ConsentPromptBehaviorAdmin`), BitLocker, Windows Update recency, SmartScreen, RDP exposure, and Controlled Folder Access.
 - **DNS Speed Switcher & Parallel UDP Benchmark:** Measures live DNS response latency in parallel (pure Rust UDP queries) across Cloudflare (`1.1.1.1`), Cloudflare Malware Shield (`1.1.1.2`), AdGuard Block Ads (`94.140.14.14`), Quad9 (`9.9.9.9`), Google (`8.8.8.8`), and Automatic (DHCP) — switches in 1 click and flushes DNS natively.
 - **Windows Hosts File Shield:** Inspects `System32\drivers\etc\hosts`, separates `local`, `adblock`, and `suspicious` entries (external IP redirects or malware blocking AV/Windows Update), and creates a timestamped backup before neutralizing suspicious lines.
 - **Firewall Blocker, LAN & File Scanner:** 1-click Firewall app blocker, local ARP LAN scanner, Threat Radar, Crash/Event Log viewer, and multi-hash File Scanner (MD5, SHA-1, SHA-256, BLAKE3 + Authenticode + optional VirusTotal v3).
 
-### 5. Hardware Health+, System Tools, Privacy (14 Tweaks) & Widget Studio
+### 5. Hardware Health+, System Tools, Privacy (14 Tweaks), Lite Mode & Widget Studio
 - **Hardware Health+ (6 Tabs):** Unified **Device Health Score (0–100)** banner with clickable status pills, **Battery** (live wattage via `powrprof.dll`, AC Bypass / Conservation Mode, local **Battery Wear History** sparkline, and `powercfg /requests` wake-locks), **SSD S.M.A.R.T.** (native NVMe Health Log Page `0x02`: **TBW, Total Read, Media Errors, Unsafe Shutdowns, Available Spare %, and NTFS TRIM**), **RAM Health** (`K32GetPerformanceInfo`, SMBIOS DIMM slots, 30-day WHEA check, `mdsched.exe`), **Thermal & GPU** (session peak CPU/GPU & throttling tracker, driver age & Display Hz), **Stability** (30-day BSOD/Crash logs + **Device Manager Driver Error Checker**), and **Device Specs** with Screenshot Privacy Mask.
 - **Adaptive Power Mode & OEM Thermal Control:** Automatically exposes universal **Windows Power Mode Overlays** (`Best Efficiency` / `Balanced` / `Best Performance`) on Modern Standby laptops, classic `powercfg` plans on desktops, and **Lenovo LOQ/Legion OEM Thermal Mode** (`Quiet` / `Balance` / `Performance`) when `LENOVO_GAMEZONE_DATA` WMI is detected.
 - **System Tools & Privacy Hardening (14 Safe HKCU Tweaks):** Redesigned **Auto-Booster Command Center**, grouped quick actions (including **Restart Explorer**), and 14 reversible HKCU privacy/anti-phishing tweaks (*Show File Extensions*, *Silent Bloatware Blocker*, *Recall Guard*, *Clipboard Cloud Sync*, etc.) with live Privacy Score and *Apply All Safe*.
-- **Single-Page Settings & Mini HUD Widget Studio:** 5-tab settings page (*General & Appearance*, *Startup & Tray*, *Widget & Mini HUD*, *Monitoring & Alerts*, *Auto-Clean & Reset*) and 4 floating Mini HUD presets (*Compact Pill Bar*, *Classic Telemetry Card*, *Gamer Performance HUD*, *Power & Thermal Monitor*) with Light Mode polish, true transparency, Always on Top, and tray click-through unlock.
+- **Mode Hemat RAM (Lite Mode) & Live Status Bar Footer:** Toggle Lite Mode from the Titlebar, Status Bar, or Settings to throttle polling (`≥ 3.5s` visible / `≥ 15s` tray), strip heavy blur/shadows/animations, and trim WebView2 memory on demand. The bottom **Status Bar** keeps Active Shield status, Lite Mode, Focus/Boost badge, temperature, free RAM, CPU %, battery, and version visible at a glance.
+- **Single-Page Settings (6 Tabs) & Mini HUD Widget Studio:** Dedicated settings tabs (*General & Appearance*, *Startup & Tray*, *Keyboard Shortcuts*, *Widget & Mini HUD*, *Monitoring & Alerts*, *Auto-Clean & Reset*) and 4 floating Mini HUD presets (*Compact Pill Bar*, *Classic Telemetry Card*, *Gamer Performance HUD*, *Power & Thermal Monitor*) with Light Mode polish, true transparency, Always on Top, and tray click-through unlock.
 
 ---
 
@@ -134,13 +136,13 @@ MyDevice combines live hardware monitoring, fast Rust disk tools, safe cleanup, 
 
 ```mermaid
 flowchart LR
-    UI["React 18 + TypeScript + Tailwind v4<br/>Frameless UI • Command Palette • EN/ID"] <-->|Tauri v2 Typed IPC| Core["Rust Backend (src-tauri/src)"]
+    UI["React 18 + TypeScript + Tailwind v4<br/>Frameless UI • StatusBar • Lite Mode • EN/ID"] <-->|Tauri v2 Typed IPC| Core["Rust Backend (src-tauri/src)"]
     Core --> Mon["monitor.rs &amp; win_telemetry.rs<br/>Win32/PDH • powrprof • iphlpapi • dnsapi • NVMe SMART"]
     Core --> Diag["diagnostics.rs<br/>&lt;50ms Root-Cause Engine"]
     Core --> Sto["storage.rs &amp; file_lock.rs<br/>FindFirstFileExW • BLAKE3 • rstrtmgr.dll • Winget"]
-    Core --> Sec["active_shield.rs, security.rs &amp; network_shield.rs<br/>Active Shield • Audit • Firewall • DNS • Hosts"]
+    Core --> Sec["active_shield.rs, defender.rs &amp; network_shield.rs<br/>Active Shield • MpCmdRun • Audit • Firewall • DNS • Hosts"]
     Core --> Tls["tools.rs, cred_store.rs &amp; sysbin.rs<br/>Health+ • Adaptive Power • Cred Mgr • Safe Bins"]
-    Core --> Sys["Desktop Shell (lib.rs)<br/>Signed Updater • Tray Metrics • Hotkey • Widget Studio"]
+    Core --> Sys["Desktop Shell (lib.rs &amp; shortcuts.rs)<br/>Signed Updater • Tray Pro • Custom Hotkeys • Widget Studio"]
 ```
 
 ---
@@ -149,19 +151,19 @@ flowchart LR
 
 | Control | Action |
 | :--- | :--- |
-| `Ctrl + K` | Open Command Palette (navigation & quick actions) |
-| `Ctrl + Shift + M` | Global hotkey to show / hide MyDevice from anywhere |
+| `Ctrl + K` *(customizable)* | Open Command Palette (navigation & quick actions) |
+| `Ctrl + Shift + M` *(customizable)* | Global hotkey to show / hide MyDevice from anywhere |
 | `Esc` | Close active modal or Command Palette |
 | **Tray Left-Click** | Restore and focus main window |
 | **Tray Hover** | Live tooltip (`Temp \| CPU % \| RAM \| GPU \| Battery`) |
-| **Tray Right-Click** | Open app, Quick Diagnose, Safe RAM Trim, Flush DNS, toggle Mini HUD / Taskbar Temp, Power Plan submenu, or Quit |
+| **Tray Right-Click (Pro Menu)** | Live checkmarks, Taskbar Icon Mode (*Temp °C / CPU % / Logo*), Adaptive Power & OEM Thermal submenu, Quick Clean, Active Shield Scan, Focus Mode, quick page jump, system actions, or Quit |
 
 ---
 
 ## Getting Started
 
 ### Download (Recommended)
-Grab the latest Windows installer (`MyDevice_3.2.0_x64-setup.exe` or `.msi`) with SHA-256 checksums and Ed25519 updater signatures (`latest.json` / `.sig`) from [GitHub Releases](https://github.com/mosyahi/mydevice/releases/latest).
+Grab the latest Windows installer (`MyDevice_3.3.0_x64-setup.exe` or `.msi`) with SHA-256 checksums and Ed25519 updater signatures (`latest.json` / `.sig`) from [GitHub Releases](https://github.com/mosyahi/mydevice/releases/latest).
 
 ### Build from Source
 
@@ -189,8 +191,8 @@ npm run tauri build
 
 Release artifacts are written to `src-tauri/target/release/`:
 - **Portable Executable:** `src-tauri/target/release/mydevice.exe`
-- **NSIS Installer:** `src-tauri/target/release/bundle/nsis/MyDevice_3.2.0_x64-setup.exe` (and `.sig`)
-- **MSI Installer:** `src-tauri/target/release/bundle/msi/MyDevice_3.2.0_x64_en-US.msi`
+- **NSIS Installer:** `src-tauri/target/release/bundle/nsis/MyDevice_3.3.0_x64-setup.exe` (and `.sig`)
+- **MSI Installer:** `src-tauri/target/release/bundle/msi/MyDevice_3.3.0_x64_en-US.msi`
 
 ---
 
@@ -205,7 +207,7 @@ Release artifacts are written to `src-tauri/target/release/`:
 
 ## Contributing
 
-Bug reports, feature ideas, and pull requests are welcome. Please read [AGENTS.md](AGENTS.md) before opening a PR:
+Bug reports, feature ideas, and pull requests are welcome:
 
 1. Fork the repo and create a branch from `main` (`feat/...`, `fix/...`, `docs/...`).
 2. Use [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`, `docs:`, `chore:`).
