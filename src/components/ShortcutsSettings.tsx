@@ -1,0 +1,440 @@
+import React, { useEffect, useState } from "react";
+import { AlertTriangle, Keyboard, RotateCcw, X } from "lucide-react";
+import type {
+  AppLanguage,
+  GlobalShortcutsConfig,
+  InAppShortcutsConfig,
+  ShortcutsConfig,
+} from "../types";
+
+export const DEFAULT_SHORTCUTS: ShortcutsConfig = {
+  global: {
+    toggleWindow: "Ctrl+Shift+M",
+    toggleWidget: "Ctrl+Shift+W",
+    trimRam: "Ctrl+Shift+R",
+    quickDiagnose: "Ctrl+Shift+D",
+  },
+  inApp: {
+    commandPalette: "Ctrl+K",
+    navOverview: "Ctrl+1",
+    navProcesses: "Ctrl+2",
+    navHealth: "Ctrl+3",
+    navStorage: "Ctrl+4",
+    navSecurity: "Ctrl+5",
+    navTools: "Ctrl+6",
+    navSettings: "Ctrl+,",
+    toggleFocus: "Ctrl+Shift+F",
+    toggleScreenshotMask: "Ctrl+Shift+S",
+  },
+};
+
+const RESERVED_COMBOS = new Set([
+  "Alt+F4",
+  "Ctrl+C",
+  "Ctrl+V",
+  "Ctrl+X",
+  "Ctrl+A",
+  "Ctrl+Z",
+  "Ctrl+Y",
+  "Ctrl+W",
+  "Ctrl+Q",
+  "Ctrl+S",
+  "Ctrl+P",
+  "Ctrl+F",
+  "Alt+Tab",
+  "Ctrl+Shift+Esc",
+  "Ctrl+Alt+Delete",
+]);
+
+export function formatShortcutFromEvent(e: KeyboardEvent): string | null {
+  const key = e.key;
+  if (key === "Control" || key === "Shift" || key === "Alt" || key === "Meta") {
+    return null;
+  }
+  const hasCtrl = e.ctrlKey;
+  const hasAlt = e.altKey;
+  const hasShift = e.shiftKey;
+  if (!hasCtrl && !hasAlt && !hasShift) {
+    return null;
+  }
+  if (e.metaKey) {
+    return "META_BLOCKED";
+  }
+
+  let keyLabel = "";
+  if (key.length === 1) {
+    const ch = key.toUpperCase();
+    if (/^[A-Z0-9,./\-=`]$/.test(ch)) {
+      keyLabel = ch;
+    } else {
+      return null;
+    }
+  } else if (/^F([1-9]|1[0-2])$/i.test(key)) {
+    keyLabel = key.toUpperCase();
+  } else if (key === " ") {
+    keyLabel = "Space";
+  } else if (key === "Escape") {
+    keyLabel = "Esc";
+  } else if (key === "Delete") {
+    keyLabel = "Delete";
+  } else if (key === "Tab") {
+    keyLabel = "Tab";
+  } else {
+    return null;
+  }
+
+  const parts: string[] = [];
+  if (hasCtrl) parts.push("Ctrl");
+  if (hasAlt) parts.push("Alt");
+  if (hasShift) parts.push("Shift");
+  parts.push(keyLabel);
+  return parts.join("+");
+}
+
+interface ShortcutsSettingsProps {
+  shortcuts: ShortcutsConfig;
+  language: AppLanguage;
+  onUpdate: (next: ShortcutsConfig) => void;
+  onToast: (type: "success" | "error" | "info", text: string) => void;
+}
+
+type RecordingTarget =
+  | { scope: "global"; key: keyof GlobalShortcutsConfig }
+  | { scope: "inApp"; key: keyof InAppShortcutsConfig };
+
+declare global {
+  interface Window {
+    __MYDEVICE_RECORDING_SHORTCUT__?: boolean;
+  }
+}
+
+export const ShortcutsSettings: React.FC<ShortcutsSettingsProps> = ({
+  shortcuts,
+  language,
+  onUpdate,
+  onToast,
+}) => {
+  const en = language === "en";
+  const [recording, setRecording] = useState<RecordingTarget | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    window.__MYDEVICE_RECORDING_SHORTCUT__ = recording !== null;
+    return () => {
+      window.__MYDEVICE_RECORDING_SHORTCUT__ = false;
+    };
+  }, [recording]);
+
+  useEffect(() => {
+    if (!recording) return;
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+
+      if (e.key === "Escape" && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+        setRecording(null);
+        setErrorMsg(null);
+        return;
+      }
+
+      const combo = formatShortcutFromEvent(e);
+      if (combo === null) {
+        return;
+      }
+      if (combo === "META_BLOCKED") {
+        const msg = en
+          ? "Windows/Meta key is not allowed for safety."
+          : "Tombol Windows/Meta tidak diizinkan demi keamanan.";
+        setErrorMsg(msg);
+        onToast("error", msg);
+        return;
+      }
+      if (RESERVED_COMBOS.has(combo)) {
+        const msg = en
+          ? `'${combo}' is reserved by Windows or standard apps.`
+          : `'${combo}' dicadangkan oleh Windows atau aplikasi standar.`;
+        setErrorMsg(msg);
+        onToast("error", msg);
+        return;
+      }
+
+      // Check duplicates across both global and in-app bindings
+      const norm = combo.toLowerCase();
+      for (const [k, v] of Object.entries(shortcuts.global)) {
+        if (
+          !(recording.scope === "global" && recording.key === k) &&
+          v &&
+          v.toLowerCase() === norm
+        ) {
+          const msg = en
+            ? `'${combo}' is already assigned to another shortcut.`
+            : `'${combo}' sudah digunakan oleh pintasan lain.`;
+          setErrorMsg(msg);
+          onToast("error", msg);
+          return;
+        }
+      }
+      for (const [k, v] of Object.entries(shortcuts.inApp)) {
+        if (
+          !(recording.scope === "inApp" && recording.key === k) &&
+          v &&
+          v.toLowerCase() === norm
+        ) {
+          const msg = en
+            ? `'${combo}' is already assigned to another shortcut.`
+            : `'${combo}' sudah digunakan oleh pintasan lain.`;
+          setErrorMsg(msg);
+          onToast("error", msg);
+          return;
+        }
+      }
+
+      const next: ShortcutsConfig =
+        recording.scope === "global"
+          ? {
+              ...shortcuts,
+              global: { ...shortcuts.global, [recording.key]: combo },
+            }
+          : {
+              ...shortcuts,
+              inApp: { ...shortcuts.inApp, [recording.key]: combo },
+            };
+      onUpdate(next);
+      setRecording(null);
+      setErrorMsg(null);
+      onToast(
+        "success",
+        en ? `Shortcut updated to ${combo}.` : `Pintasan diperbarui ke ${combo}.`
+      );
+    };
+
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [recording, shortcuts, en, onUpdate, onToast]);
+
+  const clearBinding = (target: RecordingTarget) => {
+    const next: ShortcutsConfig =
+      target.scope === "global"
+        ? { ...shortcuts, global: { ...shortcuts.global, [target.key]: "" } }
+        : { ...shortcuts, inApp: { ...shortcuts.inApp, [target.key]: "" } };
+    onUpdate(next);
+    setErrorMsg(null);
+  };
+
+  const resetDefaults = () => {
+    onUpdate({
+      global: { ...DEFAULT_SHORTCUTS.global },
+      inApp: { ...DEFAULT_SHORTCUTS.inApp },
+    });
+    setRecording(null);
+    setErrorMsg(null);
+    onToast(
+      "info",
+      en
+        ? "All keyboard shortcuts reset to defaults."
+        : "Semua pintasan keyboard dikembalikan ke bawaan."
+    );
+  };
+
+  const globalRows: { key: keyof GlobalShortcutsConfig; title: string; desc: string }[] = [
+    {
+      key: "toggleWindow",
+      title: en ? "Show / Hide MyDevice" : "Tampilkan / Sembunyikan MyDevice",
+      desc: en
+        ? "Syncs automatically with the System Tray label."
+        : "Tersinkron otomatis dengan label menu System Tray.",
+    },
+    {
+      key: "toggleWidget",
+      title: en ? "Toggle Mini HUD Widget" : "Toggle Mini HUD Widget",
+      desc: en
+        ? "Shows or hides the floating telemetry overlay."
+        : "Tampilkan atau sembunyikan widget HUD melayang.",
+    },
+    {
+      key: "trimRam",
+      title: en ? "Safe RAM Trim" : "Trim RAM Aman",
+      desc: en
+        ? "Releases idle working sets from anywhere."
+        : "Bebaskan RAM menganggur langsung dari mana saja.",
+    },
+    {
+      key: "quickDiagnose",
+      title: en ? "Quick Diagnose" : "Diagnosa Cepat",
+      desc: en
+        ? "Opens MyDevice and runs instant bottleneck diagnostics."
+        : "Buka MyDevice dan jalankan diagnosa cepat.",
+    },
+  ];
+
+  const inAppRows: { key: keyof InAppShortcutsConfig; title: string; desc: string }[] = [
+    {
+      key: "commandPalette",
+      title: "Command Palette",
+      desc: en ? "Search pages and run quick actions." : "Cari halaman dan jalankan aksi cepat.",
+    },
+    {
+      key: "navOverview",
+      title: en ? "Go to Overview" : "Buka Overview",
+      desc: en ? "Jump to System Overview." : "Langsung ke halaman System Overview.",
+    },
+    {
+      key: "navProcesses",
+      title: en ? "Go to Processes" : "Buka Processes",
+      desc: en ? "Jump to Process Manager." : "Langsung ke halaman Process Manager.",
+    },
+    {
+      key: "navHealth",
+      title: en ? "Go to Hardware Health" : "Buka Hardware Health",
+      desc: en ? "Battery, SSD, RAM, thermal & specs." : "Baterai, SSD, RAM, suhu & spesifikasi.",
+    },
+    {
+      key: "navStorage",
+      title: en ? "Go to Storage & Clean" : "Buka Storage & Clean",
+      desc: en ? "Cleaner, treemap, duplicates & apps." : "Cleaner, treemap, duplikat & aplikasi.",
+    },
+    {
+      key: "navSecurity",
+      title: en ? "Go to Security" : "Buka Security",
+      desc: en ? "Audit, Active Shield, DNS & Firewall." : "Audit, Active Shield, DNS & Firewall.",
+    },
+    {
+      key: "navTools",
+      title: en ? "Go to System Tools" : "Buka System Tools",
+      desc: en ? "Power mode, Auto-Booster & privacy." : "Mode daya, Auto-Booster & privasi.",
+    },
+    {
+      key: "navSettings",
+      title: en ? "Go to Settings" : "Buka Pengaturan",
+      desc: en ? "Open application preferences." : "Buka pengaturan aplikasi.",
+    },
+    {
+      key: "toggleFocus",
+      title: en ? "Toggle Focus Mode" : "Toggle Focus Mode",
+      desc: en ? "Mute non-critical alerts & boost." : "Redam notifikasi non-kritis & boost.",
+    },
+    {
+      key: "toggleScreenshotMask",
+      title: en ? "Toggle Screenshot Mode" : "Toggle Mode Screenshot",
+      desc: en
+        ? "Mask hostname, serial, IP & MAC address."
+        : "Sensor hostname, serial, IP & alamat MAC.",
+    },
+  ];
+
+  const renderRow = (
+    target: RecordingTarget,
+    title: string,
+    desc: string,
+    value: string
+  ) => {
+    const isRec = recording?.scope === target.scope && recording?.key === target.key;
+    return (
+      <div
+        key={`${target.scope}-${target.key}`}
+        className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-slate-950/70 border border-slate-800 px-3.5 py-2.5"
+      >
+        <div className="min-w-[180px] flex-1">
+          <div className="text-xs font-semibold text-slate-100">{title}</div>
+          <div className="text-[11px] text-slate-400">{desc}</div>
+        </div>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              setErrorMsg(null);
+              setRecording(isRec ? null : target);
+            }}
+            className={`min-w-[126px] px-3 py-1.5 rounded-lg border font-mono text-[11px] font-semibold cursor-pointer transition text-center ${
+              isRec
+                ? "bg-cyan-500/20 border-cyan-500 text-cyan-300"
+                : value
+                ? "bg-slate-900 border-slate-700 text-slate-200 hover:border-cyan-500/60"
+                : "bg-slate-900/50 border-slate-800 text-slate-500 hover:text-slate-300"
+            }`}
+          >
+            {isRec
+              ? en
+                ? "Press keys..."
+                : "Tekan tombol..."
+              : value || (en ? "Disabled" : "Nonaktif")}
+          </button>
+          {value && !isRec && (
+            <button
+              type="button"
+              onClick={() => clearBinding(target)}
+              title={en ? "Disable shortcut" : "Nonaktifkan pintasan"}
+              className="p-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-400 hover:text-rose-400 cursor-pointer transition"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-bold text-slate-100 flex items-center gap-2">
+              <Keyboard className="w-4 h-4 text-cyan-400" />
+              {en ? "Customizable Keyboard Shortcuts" : "Pintasan Keyboard Kustom"}
+            </h2>
+            <p className="text-xs text-slate-400 mt-0.5">
+              {en
+                ? "Click any badge and press a new Ctrl/Alt/Shift combo (Esc to cancel). Reserved Windows shortcuts and duplicates are blocked automatically."
+                : "Klik tombol kombinasi lalu tekan tombol Ctrl/Alt/Shift baru (Esc untuk batal). Pintasan wajib Windows & duplikat otomatis ditolak."}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={resetDefaults}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-200 cursor-pointer transition"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            {en ? "Reset Defaults" : "Reset Bawaan"}
+          </button>
+        </div>
+
+        {errorMsg && (
+          <div className="rounded-xl bg-rose-500/10 border border-rose-500/35 px-3.5 py-2.5 flex items-center gap-2 text-xs text-rose-300">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>{errorMsg}</span>
+          </div>
+        )}
+
+        <div className="space-y-2">
+          <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+            {en ? "Global Shortcuts (works even in Tray)" : "Pintasan Global (aktif saat di Tray)"}
+          </div>
+          {globalRows.map((row) =>
+            renderRow(
+              { scope: "global", key: row.key },
+              row.title,
+              row.desc,
+              shortcuts.global[row.key]
+            )
+          )}
+        </div>
+
+        <div className="space-y-2 pt-2">
+          <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+            {en ? "In-App Shortcuts (when window is focused)" : "Pintasan Dalam Aplikasi (saat fokus)"}
+          </div>
+          {inAppRows.map((row) =>
+            renderRow(
+              { scope: "inApp", key: row.key },
+              row.title,
+              row.desc,
+              shortcuts.inApp[row.key]
+            )
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

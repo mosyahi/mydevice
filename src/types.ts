@@ -650,6 +650,31 @@ export interface WidgetRuntimeConfig {
   privacyMask?: boolean;
 }
 
+export interface GlobalShortcutsConfig {
+  toggleWindow: string;
+  toggleWidget: string;
+  trimRam: string;
+  quickDiagnose: string;
+}
+
+export interface InAppShortcutsConfig {
+  commandPalette: string;
+  navOverview: string;
+  navProcesses: string;
+  navHealth: string;
+  navStorage: string;
+  navSecurity: string;
+  navTools: string;
+  navSettings: string;
+  toggleFocus: string;
+  toggleScreenshotMask: string;
+}
+
+export interface ShortcutsConfig {
+  global: GlobalShortcutsConfig;
+  inApp: InAppShortcutsConfig;
+}
+
 export interface AppSettings {
   theme: AccentTheme;
   lightMode: boolean;
@@ -681,6 +706,7 @@ export interface AppSettings {
   widgetClickThrough: boolean;
   widgetAutoShow: boolean;
   widgetMetrics: WidgetMetricsConfig;
+  shortcuts: ShortcutsConfig;
 }
 
 export interface ToastMessage {

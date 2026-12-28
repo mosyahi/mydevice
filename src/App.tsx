@@ -22,6 +22,7 @@ import { Sidebar } from "./components/Sidebar";
 import { ToastContainer } from "./components/Toast";
 import { WhatsNewModal } from "./components/WhatsNewModal";
 import { SaweriaPromptModal } from "./components/SaweriaPromptModal";
+import { DEFAULT_SHORTCUTS, formatShortcutFromEvent } from "./components/ShortcutsSettings";
 import { DashboardPage } from "./pages/DashboardPage";
 import { formatBytes, formatTemp } from "./utils/format";
 
@@ -144,6 +145,7 @@ const DEFAULT_SETTINGS: AppSettings = {
     disk: true,
     bat: true,
   },
+  shortcuts: DEFAULT_SHORTCUTS,
 };
 
 function loadSettings(): AppSettings {
@@ -166,6 +168,16 @@ function loadSettings(): AppSettings {
         widgetMetrics: {
           ...DEFAULT_SETTINGS.widgetMetrics,
           ...(parsed?.widgetMetrics || {}),
+        },
+        shortcuts: {
+          global: {
+            ...DEFAULT_SHORTCUTS.global,
+            ...(parsed?.shortcuts?.global || {}),
+          },
+          inApp: {
+            ...DEFAULT_SHORTCUTS.inApp,
+            ...(parsed?.shortcuts?.inApp || {}),
+          },
         },
       };
     }
@@ -203,6 +215,7 @@ export default function App() {
   const [windowVisible, setWindowVisible] = useState(() => !document.hidden);
   const prevPowerGuidRef = useRef<string | null>(null);
   const prevWidgetVisibleRef = useRef<boolean>(false);
+  const focusToggleRef = useRef<() => void>(() => {});
   const boostPrevPowerGuidRef = useRef<string | null>(null);
   const boostPrevWidgetVisibleRef = useRef<boolean>(false);
   const cpuHighStreakRef = useRef<number>(0);
@@ -426,55 +439,173 @@ export default function App() {
     api.setAppLanguage(settings.language).catch(() => {});
   }, [settings.language]);
 
-  // Stay in sync when user toggles Core Temp mode or unlocks Widget Click-Through from System Tray menu
+  // Sync customizable global shortcuts to Rust backend & Tray labels
+  useEffect(() => {
+    api.updateGlobalShortcuts(settings.shortcuts.global).catch((e) => {
+      const isEn = settingsRef.current.language === "en";
+      pushToast(
+        "error",
+        isEn ? `Shortcut error: ${String(e)}` : `Gagal mendaftarkan pintasan: ${String(e)}`
+      );
+    });
+  }, [
+    settings.shortcuts.global.toggleWindow,
+    settings.shortcuts.global.toggleWidget,
+    settings.shortcuts.global.trimRam,
+    settings.shortcuts.global.quickDiagnose,
+  ]);
+
+  // Keep Focus Mode checkmark synced with System Tray
+  useEffect(() => {
+    api.syncTrayFocusState(focusMode).catch(() => {});
+  }, [focusMode]);
+
+  // Stay in sync when user interacts with System Tray menu items
   useEffect(() => {
     let disposed = false;
-    let unlisten: (() => void) | null = null;
-    let unlistenUnlock: (() => void) | null = null;
-    listen<boolean>("mydevice://tray-temp-changed", (event) => {
-      if (disposed) return;
-      const enabled = Boolean(event.payload);
+    const unlisteners: (() => void)[] = [];
+    const bind = <T,>(event: string, handler: (payload: T) => void) => {
+      listen<T>(event, (ev) => {
+        if (!disposed) handler(ev.payload);
+      })
+        .then((fn) => {
+          if (disposed) fn();
+          else unlisteners.push(fn);
+        })
+        .catch(() => {});
+    };
+
+    bind<boolean>("mydevice://tray-temp-changed", (enabled) => {
       updateSettings((prev) => ({
         ...prev,
-        trayTempIcon: enabled,
+        trayTempIcon: Boolean(enabled),
         trayIconMode: enabled ? (prev.trayIconMode === "logo" ? "temp" : prev.trayIconMode) : "logo",
       }));
-    })
-      .then((fn) => {
-        if (disposed) fn();
-        else unlisten = fn;
-      })
-      .catch(() => {});
-    listen<boolean>("mydevice://widget-clickthrough-changed", (event) => {
-      if (disposed) return;
-      const locked = Boolean(event.payload);
+    });
+    bind<string>("mydevice://tray-icon-mode-changed", (mode) => {
+      if (mode === "temp" || mode === "cpu" || mode === "logo") {
+        updateSettings((prev) => ({
+          ...prev,
+          trayIconMode: mode,
+          trayTempIcon: mode !== "logo",
+        }));
+      }
+    });
+    bind<boolean>("mydevice://widget-clickthrough-changed", (locked) => {
+      const b = Boolean(locked);
       updateSettings((prev) =>
-        prev.widgetClickThrough === locked ? prev : { ...prev, widgetClickThrough: locked }
+        prev.widgetClickThrough === b ? prev : { ...prev, widgetClickThrough: b }
       );
-    })
-      .then((fn) => {
-        if (disposed) fn();
-        else unlistenUnlock = fn;
-      })
-      .catch(() => {});
+    });
+    bind<boolean>("mydevice://tray-focus-toggle", () => {
+      focusToggleRef.current();
+    });
+    bind<string>("mydevice://navigate", (tab) => {
+      if (
+        tab === "dashboard" ||
+        tab === "processes" ||
+        tab === "health" ||
+        tab === "storage" ||
+        tab === "security" ||
+        tab === "tools" ||
+        tab === "help" ||
+        tab === "settings"
+      ) {
+        handleNavigate(tab);
+      }
+    });
+    bind<number>("mydevice://tray-shield-scan", (count) => {
+      const isEn = settingsRef.current.language === "en";
+      pushToast(
+        count > 0 ? "error" : "success",
+        count > 0
+          ? isEn
+            ? `Active Shield found ${count} alert(s). Opening Security.`
+            : `Active Shield menemukan ${count} temuan. Membuka Security.`
+          : isEn
+          ? "Active Shield scan clean."
+          : "Pindai Active Shield aman."
+      );
+      if (count > 0) handleNavigate("security", "watchdog");
+    });
+
     return () => {
       disposed = true;
-      if (unlisten) unlisten();
-      if (unlistenUnlock) unlistenUnlock();
+      for (const fn of unlisteners) fn();
     };
-  }, [updateSettings]);
+  }, [updateSettings, handleNavigate]);
 
-  // Ctrl+K Global In-App Command Palette Listener
+  // Centralized customizable In-App Shortcuts listener
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      if (window.__MYDEVICE_RECORDING_SHORTCUT__) return;
+      const combo = formatShortcutFromEvent(e);
+      if (!combo || combo === "META_BLOCKED") return;
+      const target = e.target as HTMLElement | null;
+      const isTyping =
+        target != null &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable);
+
+      const sc = settings.shortcuts.inApp;
+      const matches = (configured: string) =>
+        configured.trim().length > 0 && configured.toLowerCase() === combo.toLowerCase();
+
+      if (matches(sc.commandPalette)) {
         e.preventDefault();
         setShowPalette((prev) => !prev);
+        return;
+      }
+      if (isTyping) return;
+
+      if (matches(sc.navOverview)) {
+        e.preventDefault();
+        handleNavigate("dashboard");
+      } else if (matches(sc.navProcesses)) {
+        e.preventDefault();
+        handleNavigate("processes");
+      } else if (matches(sc.navHealth)) {
+        e.preventDefault();
+        handleNavigate("health");
+      } else if (matches(sc.navStorage)) {
+        e.preventDefault();
+        handleNavigate("storage");
+      } else if (matches(sc.navSecurity)) {
+        e.preventDefault();
+        handleNavigate("security");
+      } else if (matches(sc.navTools)) {
+        e.preventDefault();
+        handleNavigate("tools");
+      } else if (matches(sc.navSettings)) {
+        e.preventDefault();
+        handleNavigate("settings");
+      } else if (matches(sc.toggleFocus)) {
+        e.preventDefault();
+        focusToggleRef.current();
+      } else if (matches(sc.toggleScreenshotMask)) {
+        e.preventDefault();
+        updateSettings((prev) => {
+          const next = !prev.defaultPrivacyMask;
+          const isEn = prev.language === "en";
+          pushToast(
+            "info",
+            next
+              ? isEn
+                ? "Screenshot Mode ON (sensitive data masked)."
+                : "Mode Screenshot AKTIF (data sensitif disensor)."
+              : isEn
+              ? "Screenshot Mode OFF."
+              : "Mode Screenshot NONAKTIF."
+          );
+          return { ...prev, defaultPrivacyMask: next };
+        });
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [settings.shortcuts.inApp, handleNavigate, updateSettings]);
 
   const pushToast = useCallback((type: "success" | "error" | "info", text: string) => {
     const id = toastIdRef.current++;
@@ -1254,6 +1385,8 @@ export default function App() {
       focusBusyRef.current = false;
     }
   };
+
+  focusToggleRef.current = handleToggleFocusMode;
 
   const handleQuickAction = async (action: string) => {
     try {

@@ -933,6 +933,24 @@ pub fn set_power_plan(guid: &str) -> Result<String, String> {
 
 static HAS_LENOVO_GAMEZONE: OnceLock<bool> = OnceLock::new();
 
+pub fn is_lenovo_oem_fast() -> bool {
+    #[cfg(windows)]
+    {
+        if let Ok(key) =
+            RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(r"HARDWARE\DESCRIPTION\System\BIOS")
+        {
+            if let Ok(mfg) = key.get_value::<String, _>("SystemManufacturer") {
+                return mfg.to_ascii_lowercase().contains("lenovo");
+            }
+        }
+        false
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 fn detect_lenovo_gamezone() -> bool {
     *HAS_LENOVO_GAMEZONE.get_or_init(|| {
         #[cfg(windows)]

@@ -29,9 +29,10 @@ import type {
   WidgetMetricsConfig,
   WidgetStyle,
 } from "../types";
+import { ShortcutsSettings } from "../components/ShortcutsSettings";
 import { formatBytes, formatSpeed, formatTemp } from "../utils/format";
 
-type SettingsTab = "general" | "startup" | "widget" | "alerts" | "data";
+type SettingsTab = "general" | "startup" | "shortcuts" | "widget" | "alerts" | "data";
 
 interface SettingsPageProps {
   settings: AppSettings;
@@ -221,6 +222,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   }[] = [
     { id: "general", label: en ? "General & Appearance" : "Umum & Tampilan", icon: Palette },
     { id: "startup", label: en ? "Startup & Tray" : "Startup & Tray", icon: Power },
+    { id: "shortcuts", label: en ? "Keyboard Shortcuts" : "Pintasan Keyboard", icon: Keyboard },
     { id: "widget", label: en ? "Widget & Mini HUD" : "Widget & Mini HUD", icon: PictureInPicture2 },
     { id: "alerts", label: en ? "Monitoring & Alerts" : "Pemantauan & Alert", icon: Bell },
     { id: "data", label: en ? "Auto-Clean & Reset" : "Auto-Clean & Reset", icon: Sparkles },
@@ -763,14 +765,23 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             </div>
 
             <div className="rounded-xl bg-slate-950/70 border border-slate-800 p-4 space-y-2.5">
-              <div className="flex items-center gap-2 text-xs font-semibold text-slate-100">
-                <Keyboard className="w-4 h-4 text-slate-400" />
-                {en ? "Keyboard Shortcuts" : "Pintasan Keyboard"}
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-semibold text-slate-100">
+                  <Keyboard className="w-4 h-4 text-slate-400" />
+                  {en ? "Keyboard Shortcuts" : "Pintasan Keyboard"}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("shortcuts")}
+                  className="text-[11px] font-semibold text-cyan-400 hover:text-cyan-300 cursor-pointer"
+                >
+                  {en ? "Customize →" : "Atur Pintasan →"}
+                </button>
               </div>
               <div className="flex items-center justify-between text-xs">
                 <span className="text-slate-400">Command Palette</span>
                 <kbd className="px-2 py-0.5 rounded bg-slate-800 border border-slate-700 font-mono text-[10px] text-slate-200">
-                  Ctrl+K
+                  {settings.shortcuts.inApp.commandPalette || (en ? "Disabled" : "Nonaktif")}
                 </kbd>
               </div>
               <div className="flex items-center justify-between text-xs">
@@ -778,12 +789,22 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   {en ? "Show / Hide MyDevice" : "Tampilkan / Sembunyikan MyDevice"}
                 </span>
                 <kbd className="px-2 py-0.5 rounded bg-slate-800 border border-slate-700 font-mono text-[10px] text-slate-200">
-                  Ctrl+Shift+M
+                  {settings.shortcuts.global.toggleWindow || (en ? "Disabled" : "Nonaktif")}
                 </kbd>
               </div>
             </div>
           </div>
         </div>
+      )}
+
+      {/* TAB: KEYBOARD SHORTCUTS */}
+      {activeTab === "shortcuts" && (
+        <ShortcutsSettings
+          shortcuts={settings.shortcuts}
+          language={settings.language}
+          onUpdate={(next) => onChange((prev) => ({ ...prev, shortcuts: next }))}
+          onToast={onToast}
+        />
       )}
 
       {/* TAB 3: WIDGET & MINI HUD STUDIO */}

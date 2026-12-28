@@ -20,6 +20,7 @@ import type {
   FileSecurityReport,
   FirewallRuleItem,
   GithubCommunityStats,
+  GlobalShortcutsConfig,
   HardwareSpec,
   HistoryPoint,
   HostsReport,
@@ -147,6 +148,10 @@ export const api = {
   isWidgetVisible: () => invoke<boolean>("is_widget_visible"),
   showMainWindow: () => invoke<void>("show_main_window"),
   setAppLanguage: (language: AppLanguage) => invoke<boolean>("set_app_language", { language }),
+  updateGlobalShortcuts: (config: GlobalShortcutsConfig) =>
+    invoke<GlobalShortcutsConfig>("update_global_shortcuts", { config }),
+  syncTrayFocusState: (active: boolean) =>
+    invoke<void>("sync_tray_focus_state", { active }),
   sendNotification: (title: string, body: string) =>
     invoke<void>("send_desktop_notification", { title, body }),
 
