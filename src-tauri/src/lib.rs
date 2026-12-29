@@ -282,13 +282,57 @@ pub(crate) fn widget_dimensions_for_style(style: &str) -> (f64, f64) {
         "classic" => (332.0, 186.0),
         "gamer" => (352.0, 228.0),
         "power" => (326.0, 204.0),
+        "clock" => (320.0, 156.0),
+        "gauges" => (368.0, 178.0),
+        "net" => (336.0, 198.0),
+        "vertical" => (184.0, 324.0),
         _ => (332.0, 186.0),
+    }
+}
+
+pub(crate) fn scaled_widget_dimensions(style: &str, scale: u8) -> (f64, f64) {
+    let (bw, bh) = widget_dimensions_for_style(style);
+    let factor = scale.clamp(80, 125) as f64 / 100.0;
+    ((bw * factor).round(), (bh * factor).round())
+}
+
+fn normalize_widget_layer(layer: &str, always_on_top: bool) -> &'static str {
+    match layer.trim().to_ascii_lowercase().as_str() {
+        "desktop" => "desktop",
+        "normal" => "normal",
+        "top" => "top",
+        _ => {
+            if always_on_top {
+                "top"
+            } else {
+                "desktop"
+            }
+        }
+    }
+}
+
+fn apply_widget_layer(win: &tauri::WebviewWindow, cfg: &WidgetRuntimeConfig) {
+    match normalize_widget_layer(&cfg.layer, cfg.always_on_top) {
+        "desktop" => {
+            let _ = win.set_always_on_top(false);
+            let _ = win.set_always_on_bottom(true);
+        }
+        "normal" => {
+            let _ = win.set_always_on_top(false);
+            let _ = win.set_always_on_bottom(false);
+        }
+        _ => {
+            let _ = win.set_always_on_bottom(false);
+            let _ = win.set_always_on_top(true);
+        }
     }
 }
 
 struct CloseToTrayState(AtomicBool);
 
 struct WidgetConfigState(Mutex<WidgetRuntimeConfig>);
+
+struct WidgetPositionState(Mutex<Option<(i32, i32)>>);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TrayIconRenderKey {
@@ -538,14 +582,21 @@ fn set_widget_visible_internal(app: &AppHandle, visible: bool) -> Result<bool, S
         .try_state::<Arc<WidgetConfigState>>()
         .and_then(|s| s.0.lock().ok().map(|g| g.clone()))
         .unwrap_or_default();
-    let (w, h) = widget_dimensions_for_style(&cfg.style);
+    let resolved_layer = normalize_widget_layer(&cfg.layer, cfg.always_on_top);
+    let (w, h) = scaled_widget_dimensions(&cfg.style, cfg.scale);
+    let saved_pos = app
+        .try_state::<Arc<WidgetPositionState>>()
+        .and_then(|s| s.0.lock().ok().and_then(|g| *g));
 
     if let Some(win) = app.get_webview_window("widget") {
         let _ = win.set_size(tauri::LogicalSize::new(w, h));
-        let _ = win.set_always_on_top(cfg.always_on_top);
+        apply_widget_layer(&win, &cfg);
         let _ = win.set_ignore_cursor_events(cfg.click_through);
+        if let Some((x, y)) = saved_pos {
+            let _ = win.set_position(tauri::PhysicalPosition::new(x, y));
+        }
         let _ = win.show();
-        if !cfg.click_through {
+        if !cfg.click_through && resolved_layer != "desktop" {
             let _ = win.set_focus();
         }
         let _ = win.emit("mydevice://widget-config", &cfg);
@@ -563,12 +614,16 @@ fn set_widget_visible_internal(app: &AppHandle, visible: bool) -> Result<bool, S
         .inner_size(w, h)
         .resizable(false)
         .decorations(false)
-        .always_on_top(cfg.always_on_top)
+        .always_on_top(resolved_layer == "top")
+        .always_on_bottom(resolved_layer == "desktop")
         .skip_taskbar(true)
         .transparent(true)
         .shadow(false)
-        .initialization_script("window.__MYDEVICE_WIDGET__ = true;")
-        .center();
+        .initialization_script("window.__MYDEVICE_WIDGET__ = true;");
+
+    if saved_pos.is_none() {
+        builder = builder.center();
+    }
 
     if let Some(icon) = app.default_window_icon() {
         builder = builder.icon(icon.clone()).map_err(|e| e.to_string())?;
@@ -581,16 +636,29 @@ fn set_widget_visible_internal(app: &AppHandle, visible: bool) -> Result<bool, S
             format!("Gagal membuat Mini Widget: {e}")
         }
     })?;
+    if let Some((x, y)) = saved_pos {
+        let _ = win.set_position(tauri::PhysicalPosition::new(x, y));
+    }
     let widget_clone = win.clone();
-    win.on_window_event(move |event| {
-        if let WindowEvent::CloseRequested { api, .. } = event {
+    let app_for_pos = app.clone();
+    win.on_window_event(move |event| match event {
+        WindowEvent::CloseRequested { api, .. } => {
             api.prevent_close();
             let _ = widget_clone.emit("mydevice://widget-visibility", false);
             let _ = widget_clone.hide();
         }
+        WindowEvent::Moved(pos) => {
+            if let Some(ps) = app_for_pos.try_state::<Arc<WidgetPositionState>>() {
+                if let Ok(mut guard) = ps.0.lock() {
+                    *guard = Some((pos.x, pos.y));
+                }
+            }
+        }
+        _ => {}
     });
     let _ = win.show();
-    if !cfg.click_through {
+    apply_widget_layer(&win, &cfg);
+    if !cfg.click_through && resolved_layer != "desktop" {
         let _ = win.set_focus();
     }
     let _ = win.set_ignore_cursor_events(cfg.click_through);
@@ -746,18 +814,104 @@ fn configure_widget(
     state: State<'_, Arc<WidgetConfigState>>,
 ) -> Result<bool, String> {
     ensure_main_window(&window)?;
-    config.opacity = config.opacity.clamp(70, 100);
-    let (w, h) = widget_dimensions_for_style(&config.style);
+    config.opacity = config.opacity.clamp(40, 100);
+    config.scale = config.scale.clamp(80, 125);
+    let resolved_layer = normalize_widget_layer(&config.layer, config.always_on_top);
+    config.layer = resolved_layer.to_string();
+    config.always_on_top = resolved_layer == "top";
+    let (w, h) = scaled_widget_dimensions(&config.style, config.scale);
     if let Ok(mut guard) = state.0.lock() {
         *guard = config.clone();
     }
     if let Some(win) = app.get_webview_window("widget") {
         let _ = win.set_size(tauri::LogicalSize::new(w, h));
-        let _ = win.set_always_on_top(config.always_on_top);
+        apply_widget_layer(&win, &config);
         let _ = win.set_ignore_cursor_events(config.click_through);
         let _ = win.emit("mydevice://widget-config", &config);
     }
     Ok(true)
+}
+
+#[tauri::command]
+async fn snap_widget_position(
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+    corner: String,
+    pos_state: State<'_, Arc<WidgetPositionState>>,
+    cfg_state: State<'_, Arc<WidgetConfigState>>,
+) -> Result<bool, String> {
+    ensure_main_window(&window)?;
+    let needs_show = app
+        .get_webview_window("widget")
+        .and_then(|w| w.is_visible().ok())
+        .map(|v| !v)
+        .unwrap_or(true);
+    if needs_show {
+        set_widget_visible_internal(&app, true)?;
+    }
+    let cfg = cfg_state
+        .0
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    let Some(win) = app.get_webview_window("widget") else {
+        return Ok(false);
+    };
+    let monitor = win
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| win.primary_monitor().ok().flatten())
+        .ok_or_else(|| "Unable to detect monitor geometry".to_string())?;
+    let wa = monitor.work_area();
+    let sf = monitor.scale_factor();
+    let (lw, lh) = scaled_widget_dimensions(&cfg.style, cfg.scale);
+    let pw = (lw * sf).round() as i32;
+    let ph = (lh * sf).round() as i32;
+    let margin = (16.0 * sf).round() as i32;
+    let wa_x = wa.position.x;
+    let wa_y = wa.position.y;
+    let wa_w = wa.size.width as i32;
+    let wa_h = wa.size.height as i32;
+
+    let (raw_x, raw_y) = match corner.trim().to_ascii_lowercase().as_str() {
+        "top-left" => (wa_x + margin, wa_y + margin),
+        "top-right" => (wa_x + wa_w - pw - margin, wa_y + margin),
+        "bottom-left" => (wa_x + margin, wa_y + wa_h - ph - margin),
+        "bottom-right" => (wa_x + wa_w - pw - margin, wa_y + wa_h - ph - margin),
+        _ => (wa_x + (wa_w - pw) / 2, wa_y + (wa_h - ph) / 2),
+    };
+    let max_x = (wa_x + wa_w - pw).max(wa_x);
+    let max_y = (wa_y + wa_h - ph).max(wa_y);
+    let x = raw_x.clamp(wa_x, max_x);
+    let y = raw_y.clamp(wa_y, max_y);
+
+    let _ = win.set_position(tauri::PhysicalPosition::new(x, y));
+    if let Ok(mut guard) = pos_state.0.lock() {
+        *guard = Some((x, y));
+    }
+    Ok(true)
+}
+
+#[tauri::command]
+fn set_widget_layer_from_widget(
+    app: AppHandle,
+    layer: String,
+    state: State<'_, Arc<WidgetConfigState>>,
+) -> Result<String, String> {
+    let normalized = normalize_widget_layer(&layer, layer == "top");
+    let updated = {
+        let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+        guard.layer = normalized.to_string();
+        guard.always_on_top = normalized == "top";
+        guard.clone()
+    };
+    if let Some(win) = app.get_webview_window("widget") {
+        apply_widget_layer(&win, &updated);
+        let _ = win.emit("mydevice://widget-config", &updated);
+    }
+    let _ = app.emit("mydevice://widget-layer-changed", normalized);
+    Ok(normalized.to_string())
 }
 
 #[tauri::command]
@@ -1573,10 +1727,14 @@ pub fn run() {
     gs_state.set_bindings(norm_sc_cfg.clone(), default_sc_bindings.clone());
     let gs_state_manage = Arc::clone(&gs_state);
 
-    tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+    let mut builder = tauri::Builder::default();
+    if !cfg!(debug_assertions) {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_main_window_internal(app);
-        }))
+        }));
+    }
+
+    builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
@@ -1619,6 +1777,7 @@ pub fn run() {
         .manage(Arc::new(TrayMenuState::new()))
         .manage(Arc::new(CloseToTrayState(AtomicBool::new(true))))
         .manage(Arc::new(WidgetConfigState(Mutex::new(WidgetRuntimeConfig::default()))))
+        .manage(Arc::new(WidgetPositionState(Mutex::new(None))))
         .manage(gs_state_manage)
         .setup(move |app| {
             // Register default global shortcuts individually (ignore any taken by another app)
@@ -2214,6 +2373,8 @@ pub fn run() {
             get_tray_temp_mode,
             set_close_to_tray,
             configure_widget,
+            snap_widget_position,
+            set_widget_layer_from_widget,
             get_widget_config,
             get_processes,
             kill_process,
@@ -2319,7 +2480,13 @@ mod tests {
         assert_eq!(widget_dimensions_for_style("classic"), (332.0, 186.0));
         assert_eq!(widget_dimensions_for_style("gamer"), (352.0, 228.0));
         assert_eq!(widget_dimensions_for_style("power"), (326.0, 204.0));
+        assert_eq!(widget_dimensions_for_style("clock"), (320.0, 156.0));
+        assert_eq!(widget_dimensions_for_style("gauges"), (368.0, 178.0));
+        assert_eq!(widget_dimensions_for_style("net"), (336.0, 198.0));
+        assert_eq!(widget_dimensions_for_style("vertical"), (184.0, 324.0));
         assert_eq!(widget_dimensions_for_style("other"), (332.0, 186.0));
+        assert_eq!(scaled_widget_dimensions("clock", 115), (368.0, 179.0));
+        assert_eq!(scaled_widget_dimensions("clock", 50), (256.0, 125.0));
     }
 
     #[test]

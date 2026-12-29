@@ -1,35 +1,14 @@
-import React, { useEffect, useMemo, useState } from "react";
-import {
-  Cpu,
-  MemoryStick,
-  HardDrive,
-  Wifi,
-  BatteryCharging,
-  Battery,
-  Clock,
-  Layers,
-  Thermometer,
-  ArrowDown,
-  ArrowUp,
-  Monitor,
-  ShieldCheck,
-  ShieldAlert,
-  AlertTriangle,
-  Camera,
-  Zap,
-  RefreshCw,
-  ArrowRight,
-  Globe,
-  Sparkles,
-  FileDown,
-  Flame,
-  CheckCircle2,
-  Minimize2,
-  Maximize2,
-  Stethoscope,
-} from "lucide-react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { RefreshCw } from "lucide-react";
 import { api } from "../api";
 import { HistoryChart24h } from "../components/HistoryChart24h";
+import {
+  GpuArcGauge,
+  InstrumentBezelCard,
+  NetWaveIndicator,
+  SegmentedBar,
+  StepWaveform,
+} from "../components/industrial/Instruments";
 import type {
   AccentTheme,
   AppLanguage,
@@ -44,8 +23,7 @@ import type {
   TempUnit,
 } from "../types";
 import { formatBytes, formatSpeed, formatTemp, formatUptime } from "../utils/format";
-import { ACCENT_HEX_MAP, t } from "../utils/i18n";
-import { Sparkline } from "../components/Sparkline";
+import { ACCENT_HEX_MAP } from "../utils/i18n";
 
 interface DashboardPageProps {
   snapshot: SystemSnapshot | null;
@@ -79,6 +57,23 @@ interface SecondaryCacheData {
   startupCount: number | null;
 }
 
+const PROTECTED_PROCESS_NAMES = new Set([
+  "system",
+  "idle",
+  "system idle process",
+  "registry",
+  "memory compression",
+  "svchost.exe",
+  "csrss.exe",
+  "dwm.exe",
+  "lsass.exe",
+  "smss.exe",
+  "wininit.exe",
+  "winlogon.exe",
+  "msmpeng.exe",
+  "mydevice.exe",
+]);
+
 let dashboardSecondaryCache: SecondaryCacheData | null = null;
 let dashboardSecondaryCacheLang: AppLanguage | null = null;
 const SECONDARY_CACHE_TTL_MS = 120_000;
@@ -88,14 +83,12 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   accentTheme,
   language,
   tempUnit = "C",
-  focusMode,
   cpuHistory,
   ramHistory,
   gpuHistory,
   netDownHistory,
   netUpHistory,
   onNavigate,
-  onToggleFocusMode,
   onTrimRam,
   onOpenDiagnose,
   compactMode,
@@ -129,6 +122,11 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     () => dashboardSecondaryCache?.startupCount ?? null
   );
   const [loadingSecondary, setLoadingSecondary] = useState(false);
+  const [optimizing, setOptimizing] = useState(false);
+  const [optimizeSummary, setOptimizeSummary] = useState<string | null>(null);
+  const [confirmEndPid, setConfirmEndPid] = useState<number | null>(null);
+  const [killingPid, setKillingPid] = useState<number | null>(null);
+  const confirmTimerRef = useRef<number | null>(null);
 
   const accentHex = ACCENT_HEX_MAP[accentTheme];
 
@@ -180,10 +178,12 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
   useEffect(() => {
     loadSecondaryTelemetry(false);
+    return () => {
+      if (confirmTimerRef.current != null) window.clearTimeout(confirmTimerRef.current);
+    };
   }, []);
 
-  // Re-fetch localized secondary cache when language changes
-  const prevLangRef = React.useRef<AppLanguage>(language);
+  const prevLangRef = useRef<AppLanguage>(language);
   useEffect(() => {
     if (prevLangRef.current === language) return;
     prevLangRef.current = language;
@@ -208,9 +208,6 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       onToast("error", String(e));
     }
   };
-
-  const [optimizing, setOptimizing] = useState(false);
-  const [optimizeSummary, setOptimizeSummary] = useState<string | null>(null);
 
   const handleOptimizeNow = async () => {
     if (optimizing) return;
@@ -282,6 +279,28 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     }
   };
 
+  const handleEndProcessClick = async (pid: number, name: string) => {
+    if (confirmEndPid !== pid) {
+      setConfirmEndPid(pid);
+      if (confirmTimerRef.current != null) window.clearTimeout(confirmTimerRef.current);
+      confirmTimerRef.current = window.setTimeout(() => {
+        setConfirmEndPid((cur) => (cur === pid ? null : cur));
+      }, 4000);
+      return;
+    }
+    if (confirmTimerRef.current != null) window.clearTimeout(confirmTimerRef.current);
+    setConfirmEndPid(null);
+    setKillingPid(pid);
+    try {
+      const msg = await api.killProcess(pid, false);
+      onToast("success", `${msg} (${name} · PID ${pid})`);
+    } catch (e) {
+      onToast("error", String(e));
+    } finally {
+      setKillingPid(null);
+    }
+  };
+
   const sortedTopApps = useMemo(() => {
     const list = [...(snapshot?.topProcesses || [])];
     if (topMetric === "cpu") {
@@ -294,22 +313,26 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
   if (!snapshot) {
     return (
-      <div className="h-full flex items-center justify-center text-slate-400 text-sm">
-        {en ? "Initializing hardware sensors..." : "Menginisialisasi sensor sistem..."}
+      <div className="h-full flex items-center justify-center ind-mono text-xs text-[var(--ind-muted)] tracking-wider uppercase">
+        {en ? "INITIALIZING HARDWARE SENSORS..." : "MENGINISIALISASI SENSOR HARDWARE..."}
       </div>
     );
   }
 
   const activePrivacy = privacyLogs.filter((p) => p.isActiveNow);
   const maxTopMem = Math.max(...sortedTopApps.map((p) => p.memoryBytes), 1);
-  const cDrive = snapshot.disks.find((d) => d.mountPoint.toUpperCase().startsWith("C:"));
+  const maxTopCpu = Math.max(...sortedTopApps.map((p) => p.cpuUsage), 1);
+  const cDrive =
+    snapshot.disks.find((d) => d.mountPoint.toUpperCase().startsWith("C:")) ||
+    snapshot.disks[0];
+  const extraDisks = snapshot.disks.filter((d) => d !== cDrive);
+  const primarySmart = diskHealth[0] || null;
+  const primaryTemp = snapshot.temperatures?.[0]?.celsius ?? null;
 
-  // Always pick the actual highest-RAM app for the High RAM health insight (independent of topMetric tab)
   const topRamApp = [...(snapshot.topProcesses || [])].sort(
     (a, b) => b.memoryBytes - a.memoryBytes
   )[0];
 
-  // Smart 1-line System Health Insight
   const insights: { tone: "ok" | "warn"; text: string }[] = [];
   if (snapshot.memoryPercent >= 85 && topRamApp) {
     insights.push({
@@ -323,8 +346,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     insights.push({
       tone: "warn",
       text: en
-        ? `Drive C: ${cDrive.usedPercent.toFixed(0)}% full (${formatBytes(cDrive.availableSpace)} free)`
-        : `Drive C: terisi ${cDrive.usedPercent.toFixed(0)}% (kosong ${formatBytes(cDrive.availableSpace)})`,
+        ? `Drive ${cDrive.mountPoint} ${cDrive.usedPercent.toFixed(0)}% full (${formatBytes(cDrive.availableSpace)} free)`
+        : `Drive ${cDrive.mountPoint} terisi ${cDrive.usedPercent.toFixed(0)}% (kosong ${formatBytes(cDrive.availableSpace)})`,
     });
   }
   if (activePrivacy.length > 0) {
@@ -338,76 +361,109 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   const primaryInsight =
     insights[0] || {
       tone: "ok" as const,
-      text:
-        language === "en"
-          ? `All hardware & security sensors look healthy (${snapshot.processCount} active processes)`
-          : `Semua sensor hardware & keamanan dalam kondisi normal (${snapshot.processCount} proses aktif)`,
+      text: en
+        ? `All hardware & security sensors nominal (${snapshot.processCount} active processes)`
+        : `Semua sensor hardware & keamanan normal (${snapshot.processCount} proses aktif)`,
     };
 
+  const ramSplit = formatBytes(snapshot.memoryUsed).replace(" GB", "");
+  const gpuUtil = snapshot.gpu?.utilizationPercent ?? null;
+  const netDownLabel = formatSpeed(snapshot.netRxBytesPerSec);
+  const netDownParts = netDownLabel.split(" ");
+  const netDownNum = netDownParts[0] || "0";
+  const netDownUnit = netDownParts[1] || "B/s";
+
   return (
-    <div className="space-y-4 pb-6">
-      {/* Top Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-800">
-        <div>
-          <h2 className="text-lg font-bold text-slate-50 tracking-tight">
-            {t(language, "overviewTitle")}
-          </h2>
-          <p className="text-xs text-slate-400 mt-0.5">
-            {snapshot.osVersion} &middot; Kernel {snapshot.kernelVersion} &middot;{" "}
-            <span className="font-mono">{snapshot.hostname}</span>
-          </p>
+    <div className="flex flex-col gap-3.5 pb-6">
+      {/* Page Header Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[var(--ind-line)]">
+        <div className="flex flex-wrap items-center gap-3 min-w-0">
+          <h1 className="text-[20px] font-bold ind-mono tracking-[0.04em] text-[var(--ind-ink)] whitespace-nowrap">
+            MYDEVICE<span style={{ color: "var(--accent-hex)" }} className="mx-1.5">/</span>OVERVIEW
+          </h1>
+          <span
+            className="px-2.5 py-1 rounded-[4px] border border-[var(--ind-line)] bg-[var(--ind-mod)] ind-mono text-[10.5px] font-semibold tracking-[0.04em] text-[var(--ind-muted)] whitespace-nowrap"
+            title={`${snapshot.osVersion} · Kernel ${snapshot.kernelVersion} · ${snapshot.hostname}`}
+          >
+            UP {formatUptime(snapshot.uptimeSecs, language).toUpperCase()} · {snapshot.processCount}{" "}
+            {en ? "PROC" : "PROS"} · {snapshot.isAdmin ? "ADMIN" : "USER"}
+          </span>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-300">
-            <Clock className="w-3.5 h-3.5 text-slate-400" />
-            <span className="tabular-nums">{formatUptime(snapshot.uptimeSecs, language)}</span>
-          </div>
-          <button
-            onClick={() => onNavigate("processes")}
-            className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-xs text-slate-300 transition cursor-pointer"
-          >
-            <Layers className="w-3.5 h-3.5 text-slate-400" />
-            <span className="tabular-nums">
-              {snapshot.processCount} {en ? "processes" : "proses"}
-            </span>
-          </button>
-          {snapshot.battery && (
-            <button
-              onClick={() => onNavigate("health", "battery")}
-              className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-xs text-slate-300 transition cursor-pointer"
-            >
-              {snapshot.battery.isCharging ? (
-                <BatteryCharging className="w-3.5 h-3.5 text-emerald-400" />
-              ) : (
-                <Battery className="w-3.5 h-3.5 text-amber-400" />
-              )}
-              <span className="tabular-nums">
-                {snapshot.battery.percent}% ({snapshot.battery.status})
-              </span>
-            </button>
+          {powerPlans.length > 0 && (
+            <div className="hidden xl:flex border border-[var(--ind-line-strong)] rounded-[5px] overflow-hidden bg-[var(--ind-rail)]">
+              {powerPlans.map((p) => (
+                <button
+                  key={p.guid}
+                  type="button"
+                  onClick={() => handlePowerSwitch(p)}
+                  className={`relative px-3 py-[6px] ind-mono text-[10.5px] font-bold tracking-[0.06em] uppercase transition cursor-pointer ${
+                    p.isActive
+                      ? "bg-[var(--ind-mod-2)] text-[var(--ind-ink)]"
+                      : "text-[var(--ind-muted)] hover:text-[var(--ind-ink-2)]"
+                  }`}
+                >
+                  {p.name}
+                  {p.isActive && (
+                    <span
+                      className="absolute left-0 right-0 bottom-0 h-[2.5px]"
+                      style={{ backgroundColor: "var(--accent-hex)" }}
+                    />
+                  )}
+                </button>
+              ))}
+            </div>
           )}
           <button
+            type="button"
+            onClick={onOpenDiagnose}
+            title={
+              en
+                ? '1-Click root-cause check: "Why is my laptop slow / hot?"'
+                : 'Diagnosa 1-klik: "Kenapa laptop lemot / panas?"'
+            }
+            className="ind-act-btn px-3 py-[6px] rounded-[5px] ind-mono text-[10.5px] font-bold tracking-[0.07em] cursor-pointer"
+          >
+            {en ? "DIAGNOSE" : "DIAGNOSA"}
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              api
+                .runQuickAction("flush_dns")
+                .then((r) => onToast(r.ok ? "success" : "error", r.message))
+                .catch((e) => onToast("error", String(e)))
+            }
+            className="ind-act-btn px-3 py-[6px] rounded-[5px] ind-mono text-[10.5px] font-bold tracking-[0.07em] cursor-pointer"
+          >
+            FLUSH DNS
+          </button>
+          <button
+            type="button"
             onClick={onToggleCompactMode}
             title={
               en
                 ? "Toggle Compact / Full Dashboard layout"
                 : "Ganti tampilan Dashboard Ringkas / Lengkap"
             }
-            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs transition cursor-pointer ${
-              compactMode
-                ? "bg-cyan-500/15 border-cyan-500/40 text-cyan-300 font-semibold"
-                : "bg-slate-900 hover:bg-slate-800 border-slate-800 text-slate-300"
+            className={`px-2.5 py-[6px] rounded-[5px] ind-mono text-[10.5px] font-bold tracking-[0.07em] cursor-pointer ${
+              compactMode ? "border" : "ind-act-btn"
             }`}
+            style={
+              compactMode
+                ? {
+                    borderColor: "var(--accent-border)",
+                    backgroundColor: "var(--accent-soft)",
+                    color: "var(--accent-hex)",
+                  }
+                : undefined
+            }
           >
-            {compactMode ? (
-              <Maximize2 className="w-3.5 h-3.5" />
-            ) : (
-              <Minimize2 className="w-3.5 h-3.5" />
-            )}
-            {compactMode ? (en ? "Full View" : "Lengkap") : en ? "Compact" : "Ringkas"}
+            {compactMode ? (en ? "FULL" : "LENGKAP") : en ? "COMPACT" : "RINGKAS"}
           </button>
           <button
+            type="button"
             onClick={() => loadSecondaryTelemetry(true)}
             disabled={loadingSecondary}
             title={
@@ -415,42 +471,13 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 ? "Refresh security audit, S.M.A.R.T., cleaner estimate, and ping"
                 : "Segarkan audit, S.M.A.R.T., cleaner, dan ping"
             }
-            className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-xs text-slate-300 transition cursor-pointer"
+            className="ind-act-btn px-2.5 py-[6px] rounded-[5px] ind-mono text-[10.5px] font-bold tracking-[0.07em] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${loadingSecondary ? "animate-spin" : ""}`} />
-            Sync
+            <RefreshCw className={`w-3 h-3 ${loadingSecondary ? "animate-spin" : ""}`} />
+            SYNC
           </button>
-        </div>
-      </div>
-
-      {/* System Health Insight Banner + Quick Actions Strip */}
-      {optimizeSummary && (
-        <div className="rounded-lg bg-emerald-500/10 border border-emerald-500/30 px-3 py-1.5 text-[11px] text-emerald-300 flex items-center justify-between gap-2">
-          <span className="flex items-center gap-1.5">
-            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-            {optimizeSummary}
-          </span>
           <button
             type="button"
-            onClick={() => setOptimizeSummary(null)}
-            className="text-emerald-400/70 hover:text-emerald-200 cursor-pointer font-semibold"
-          >
-            &times;
-          </button>
-        </div>
-      )}
-      <div className="rounded-xl bg-slate-900 border border-slate-800 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2 text-xs min-w-0">
-          {primaryInsight.tone === "ok" ? (
-            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-          ) : (
-            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
-          )}
-          <span className="text-slate-200 font-medium truncate">{primaryInsight.text}</span>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-1.5">
-          <button
             onClick={handleOptimizeNow}
             disabled={optimizing}
             title={
@@ -458,72 +485,78 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 ? "Safe 1-click maintenance: Trim RAM + Temp (>24h) + Flush DNS"
                 : "Perawatan aman 1-klik: Trim RAM + Temp (>24 jam) + Flush DNS"
             }
-            className="flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 border border-emerald-500/60 text-[11px] font-semibold text-white transition cursor-pointer"
+            className="px-4 py-[6px] rounded-[5px] border ind-mono text-[10.5px] font-bold tracking-[0.08em] text-white transition cursor-pointer hover:opacity-90 disabled:opacity-60"
+            style={{
+              backgroundColor: "var(--accent-hex)",
+              borderColor: "var(--accent-hex)",
+            }}
           >
-            <Zap className="w-3 h-3" />
             {optimizing
               ? en
-                ? "Optimizing..."
-                : "Mengoptimalkan..."
+                ? "WORKING..."
+                : "PROSES..."
               : en
-              ? "Optimize Now"
-              : "Optimalkan"}
+              ? "OPTIMIZE"
+              : "OPTIMALKAN"}
           </button>
-          <button
-            onClick={onOpenDiagnose}
-            title={
-              en
-                ? '1-Click root-cause check: "Why is my laptop slow / hot?"'
-                : 'Diagnosa 1-klik: "Kenapa laptop lemot / panas?"'
-            }
-            className="flex items-center gap-1 px-2.5 py-1 rounded-md bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-[11px] font-semibold text-cyan-300 transition cursor-pointer"
+        </div>
+      </div>
+
+      {/* Slim Insight & Secondary Utilities Strip */}
+      <div className="ind-mod px-3.5 py-2 flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex items-center gap-2 min-w-0 text-xs">
+          <span
+            className="w-[7px] h-[7px] rounded-[1.5px] shrink-0"
+            style={{
+              backgroundColor: optimizeSummary
+                ? "var(--ind-ok)"
+                : primaryInsight.tone === "ok"
+                ? "var(--ind-ok)"
+                : "var(--ind-warn)",
+            }}
+          />
+          <span
+            className="truncate font-medium"
+            style={{
+              color: optimizeSummary ? "var(--ind-ok)" : "var(--ind-ink-2)",
+            }}
           >
-            <Stethoscope className="w-3 h-3 text-cyan-400" />
-            {en ? "Quick Diagnose" : "Diagnosa Cepat"}
-          </button>
+            {optimizeSummary || primaryInsight.text}
+          </span>
+          {optimizeSummary && (
+            <button
+              type="button"
+              onClick={() => setOptimizeSummary(null)}
+              aria-label={en ? "Dismiss summary" : "Tutup ringkasan"}
+              className="text-[var(--ind-muted)] hover:text-[var(--ind-ink)] font-bold cursor-pointer ml-1"
+            >
+              ×
+            </button>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
           <button
+            type="button"
             onClick={onTrimRam}
             title={
               en
                 ? "Safely trim idle RAM working sets via Win32 API"
                 : "Bebaskan memori RAM mengendap secara aman lewat Win32 API"
             }
-            className="flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-950 hover:bg-slate-800 border border-slate-800 text-[11px] font-medium text-slate-200 cursor-pointer"
+            className="ind-act-btn px-2.5 py-1 rounded-[4px] ind-mono text-[10px] font-bold tracking-[0.06em] cursor-pointer"
           >
-            <MemoryStick className="w-3 h-3 text-emerald-400" />
-            Trim RAM
+            TRIM RAM
           </button>
           <button
+            type="button"
             onClick={handleQuickCleanTemp}
-            className="flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-950 hover:bg-slate-800 border border-slate-800 text-[11px] font-medium text-slate-200 cursor-pointer"
+            className="ind-act-btn px-2.5 py-1 rounded-[4px] ind-mono text-[10px] font-bold tracking-[0.06em] cursor-pointer"
           >
-            <Sparkles className="w-3 h-3 text-cyan-400" />
-            Quick Clean
+            {en ? "QUICK CLEAN" : "BERSIH CEPAT"}
           </button>
           <button
-            onClick={() =>
-              api
-                .runQuickAction("flush_dns")
-                .then((r) => onToast(r.ok ? "success" : "error", r.message))
-                .catch((e) => onToast("error", String(e)))
-            }
-            className="flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-950 hover:bg-slate-800 border border-slate-800 text-[11px] font-medium text-slate-200 cursor-pointer"
-          >
-            <Globe className="w-3 h-3 text-cyan-400" />
-            Flush DNS
-          </button>
-          <button
-            onClick={onToggleFocusMode}
-            className={`flex items-center gap-1 px-2.5 py-1 rounded-md border text-[11px] font-medium cursor-pointer ${
-              focusMode
-                ? "bg-amber-500/15 text-amber-400 border-amber-500/40"
-                : "bg-slate-950 hover:bg-slate-800 text-slate-200 border-slate-800"
-            }`}
-          >
-            <Flame className="w-3 h-3 text-amber-400" />
-            {focusMode ? (en ? "Exit Focus" : "Matikan Focus") : "Focus Mode"}
-          </button>
-          <button
+            type="button"
             onClick={() =>
               api
                 .exportHealthReport()
@@ -535,224 +568,239 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 )
                 .catch((e) => onToast("error", String(e)))
             }
-            className="flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-950 hover:bg-slate-800 border border-slate-800 text-[11px] font-medium text-slate-200 cursor-pointer"
+            className="ind-act-btn px-2.5 py-1 rounded-[4px] ind-mono text-[10px] font-bold tracking-[0.06em] cursor-pointer"
           >
-            <FileDown className="w-3 h-3 text-emerald-400" />
-            Export HTML
+            EXPORT HTML
           </button>
-          {powerPlans.length > 0 && (
-            <div className="hidden lg:flex items-center gap-1 pl-2 ml-1 border-l border-slate-800">
-              <Zap className="w-3 h-3 text-amber-400" />
-              {powerPlans.map((p) => (
-                <button
-                  key={p.guid}
-                  onClick={() => handlePowerSwitch(p)}
-                  className={`px-2 py-1 rounded-md text-[10px] font-semibold border cursor-pointer ${
-                    p.isActive
-                      ? "bg-slate-800 text-slate-50 border-slate-600"
-                      : "bg-slate-950 text-slate-400 border-slate-800 hover:text-slate-200"
-                  }`}
-                >
-                  {p.name}
-                </button>
-              ))}
-            </div>
-          )}
         </div>
       </div>
 
-      {/* ROW 1: 4 Primary Hardware Telemetry Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3.5">
-        {/* CPU */}
-        <div className="rounded-xl bg-slate-900 border border-slate-800 p-4 flex flex-col justify-between">
-          <div className="flex items-start justify-between gap-2">
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
-                <Cpu className="w-3.5 h-3.5 text-cyan-400" />
-                CPU
-              </div>
-              <div className="text-2xl font-bold mt-1.5 tabular-nums text-slate-50">
-                {snapshot.cpuUsage.toFixed(1)}%
-              </div>
-              <p className="text-[11px] text-slate-400 mt-0.5 truncate" title={snapshot.cpuBrand}>
-                {snapshot.cpuBrand}
-              </p>
-            </div>
-            <div className="text-right text-[11px] text-slate-400 shrink-0 font-mono">
-              <div className="font-semibold text-slate-200">
-                {(snapshot.cpuFrequencyMhz / 1000).toFixed(2)} GHz
-              </div>
-              <div>
-                {snapshot.physicalCores}C / {snapshot.cpuCores.length}T
-              </div>
-            </div>
-          </div>
-          <div className="mt-3">
-            <Sparkline data={cpuHistory} max={100} color={accentHex} height={46} />
-          </div>
-        </div>
-
-        {/* RAM */}
-        <div className="rounded-xl bg-slate-900 border border-slate-800 p-4 flex flex-col justify-between">
-          <div className="flex items-start justify-between gap-2">
-            <div>
-              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
-                <MemoryStick className="w-3.5 h-3.5 text-emerald-400" />
-                Memory
-              </div>
-              <div className="text-2xl font-bold mt-1.5 tabular-nums text-slate-50">
-                {snapshot.memoryPercent.toFixed(1)}%
-              </div>
-              <p className="text-[11px] text-slate-400 mt-0.5 tabular-nums">
-                {formatBytes(snapshot.memoryUsed)} / {formatBytes(snapshot.memoryTotal)}
-              </p>
-            </div>
-            <div className="text-right text-[11px] text-slate-400 font-mono">
-              <div className="font-semibold text-slate-200">
-                Free {formatBytes(snapshot.memoryAvailable)}
-              </div>
-              <div>Swap {formatBytes(snapshot.swapUsed)}</div>
-            </div>
-          </div>
-          <div className="mt-3">
-            <Sparkline data={ramHistory} max={100} color="#10b981" height={46} />
-          </div>
-        </div>
-
-        {/* GPU & 64-bit VRAM */}
-        <div className="rounded-xl bg-slate-900 border border-slate-800 p-4 flex flex-col justify-between">
-          <div className="flex items-start justify-between gap-2">
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
-                <Monitor className="w-3.5 h-3.5 text-amber-400" />
-                Graphics (GPU)
-              </div>
-              <div className="text-2xl font-bold mt-1.5 tabular-nums text-slate-50">
-                {snapshot.gpu?.utilizationPercent != null
-                  ? `${snapshot.gpu.utilizationPercent.toFixed(0)}%`
-                  : "Idle"}
-              </div>
-              <p
-                className="text-[11px] text-slate-400 mt-0.5 truncate"
-                title={snapshot.gpu?.name || ""}
-              >
-                {snapshot.gpu?.name || (en ? "Detecting GPU..." : "Mendeteksi GPU...")}
-              </p>
-            </div>
-            <div className="text-right text-[11px] text-slate-400 shrink-0 font-mono">
-              <div className="font-semibold text-slate-200">
-                {snapshot.gpu?.memoryUsedMb != null ? `${snapshot.gpu.memoryUsedMb}` : "-"}
-                {snapshot.gpu?.memoryTotalMb ? ` / ${snapshot.gpu.memoryTotalMb} MB` : " MB"}
-              </div>
-              <div>
-                {snapshot.gpu?.temperatureC != null
-                  ? formatTemp(snapshot.gpu.temperatureC, tempUnit)
-                  : snapshot.gpu?.source || "-"}
-              </div>
-            </div>
-          </div>
-          <div className="mt-3">
-            <Sparkline data={gpuHistory} max={100} color="#f59e0b" height={46} />
-          </div>
-        </div>
-
-        {/* Network & Physical Disk I/O */}
-        <div className="rounded-xl bg-slate-900 border border-slate-800 p-4 flex flex-col justify-between">
+      {/* ROW 1: 4 Telemetry Instrument Modules (Precision Bezel Cards) */}
+      <section className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3.5">
+        {/* CPU Card */}
+        <InstrumentBezelCard className="min-h-[188px]">
           <div>
-            <div className="flex items-center justify-between text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
-              <span className="flex items-center gap-1.5">
-                <Wifi className="w-3.5 h-3.5 text-cyan-400" />
-                Net &amp; Disk I/O
-              </span>
-              <span className="font-mono text-[10px] text-slate-500">
-                RX {formatBytes(snapshot.netTotalRx)}
+            <div className="flex items-center justify-between ind-head">
+              <span>CPU</span>
+              <span className="ind-mono">
+                {snapshot.physicalCores}C/{snapshot.cpuCores.length}T
               </span>
             </div>
-            <div className="grid grid-cols-2 gap-2 mt-2 text-xs">
-              <div>
-                <div className="text-[10px] text-slate-500 uppercase">Network</div>
-                <div className="flex items-center gap-1 font-bold text-slate-100 font-mono tabular-nums mt-0.5">
-                  <ArrowDown className="w-3 h-3 text-cyan-400 shrink-0" />
-                  <span className="truncate">{formatSpeed(snapshot.netRxBytesPerSec)}</span>
-                </div>
-                <div className="flex items-center gap-1 text-[11px] text-slate-400 font-mono tabular-nums">
-                  <ArrowUp className="w-3 h-3 text-indigo-400 shrink-0" />
-                  <span className="truncate">{formatSpeed(snapshot.netTxBytesPerSec)}</span>
-                </div>
-              </div>
-              <div>
-                <div className="text-[10px] text-slate-500 uppercase">
-                  {en ? "Physical Disk" : "Disk Fisik"}
-                </div>
-                <div className="font-bold text-slate-100 font-mono tabular-nums mt-0.5 truncate">
-                  R {formatSpeed(snapshot.diskReadBytesPerSec)}
-                </div>
-                <div className="text-[11px] text-slate-400 font-mono tabular-nums truncate">
-                  W {formatSpeed(snapshot.diskWriteBytesPerSec)}
-                </div>
-              </div>
+            <div className="ind-mono text-[34px] font-bold tracking-[-0.03em] leading-[1.08] text-[var(--ind-ink)] mt-1">
+              {snapshot.cpuUsage.toFixed(1)}
+              <span className="text-[16px] font-medium text-[var(--ind-muted)] ml-0.5">%</span>
             </div>
           </div>
-          <div className="mt-2.5 grid grid-cols-2 gap-2">
-            <Sparkline data={netDownHistory} max={1024 * 100} color={accentHex} height={36} />
-            <Sparkline data={netUpHistory} max={1024 * 50} color="#6366f1" height={36} />
+          <div className="my-2">
+            <StepWaveform data={cpuHistory} max={100} height={54} />
           </div>
-        </div>
-      </div>
+          <div
+            className="ind-mono text-[11px] text-[var(--ind-muted)] truncate"
+            title={snapshot.cpuBrand}
+          >
+            {(snapshot.cpuFrequencyMhz / 1000).toFixed(2)} GHz
+            {primaryTemp != null ? ` · ${formatTemp(primaryTemp, tempUnit)}` : ""}
+          </div>
+        </InstrumentBezelCard>
 
-      {/* ROW 2: 3-Column Operational Intelligence Grid */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-3.5">
-        {/* Column 1: Top Resource Consumers */}
-        <div className="rounded-xl bg-slate-900 border border-slate-800 p-4 flex flex-col justify-between">
+        {/* RAM Card */}
+        <InstrumentBezelCard className="min-h-[188px]">
+          <div>
+            <div className="flex items-center justify-between ind-head">
+              <span>RAM</span>
+              <span className="ind-mono">
+                {en ? "FREE" : "SISA"} {formatBytes(snapshot.memoryAvailable, 1)}
+              </span>
+            </div>
+            <div className="ind-mono text-[34px] font-bold tracking-[-0.03em] leading-[1.08] text-[var(--ind-ink)] mt-1">
+              {snapshot.memoryPercent.toFixed(1)}
+              <span className="text-[16px] font-medium text-[var(--ind-muted)] ml-0.5">%</span>
+            </div>
+          </div>
+          <div className="my-2 flex items-center">
+            <SegmentedBar
+              percent={snapshot.memoryPercent}
+              segments={24}
+              height={28}
+              capAccent
+            />
+          </div>
+          <div className="ind-mono text-[11px] text-[var(--ind-muted)] truncate">
+            {ramSplit} / {formatBytes(snapshot.memoryTotal, 1)}
+          </div>
+        </InstrumentBezelCard>
+
+        {/* GPU Card */}
+        <InstrumentBezelCard className="min-h-[188px]">
+          <div>
+            <div className="flex items-center justify-between ind-head">
+              <span>GPU</span>
+              {snapshot.gpu?.memoryUsedMb != null && (
+                <span className="ind-mono">
+                  {snapshot.gpu.memoryUsedMb}
+                  {snapshot.gpu.memoryTotalMb ? ` / ${snapshot.gpu.memoryTotalMb} MB` : " MB"}
+                </span>
+              )}
+            </div>
+            <div className="ind-mono text-[34px] font-bold tracking-[-0.03em] leading-[1.08] text-[var(--ind-ink)] mt-1">
+              {gpuUtil != null ? (
+                <>
+                  {gpuUtil.toFixed(0)}
+                  <span className="text-[16px] font-medium text-[var(--ind-muted)] ml-0.5">%</span>
+                </>
+              ) : (
+                <span className="text-[24px] tracking-[0.04em]">IDLE</span>
+              )}
+            </div>
+          </div>
+          <div className="my-1.5">
+            <GpuArcGauge percent={gpuUtil ?? gpuHistory[gpuHistory.length - 1] ?? 0} />
+          </div>
+          <div className="ind-mono text-[11px] text-[var(--ind-muted)] flex items-center justify-between gap-2">
+            <span className="shrink-0">
+              {snapshot.gpu?.temperatureC != null
+                ? formatTemp(snapshot.gpu.temperatureC, tempUnit)
+                : snapshot.gpu?.source || "-"}
+            </span>
+            <span className="truncate text-right" title={snapshot.gpu?.name || ""}>
+              {snapshot.gpu?.name || (en ? "Detecting GPU..." : "Mendeteksi GPU...")}
+            </span>
+          </div>
+        </InstrumentBezelCard>
+
+        {/* NET Card */}
+        <InstrumentBezelCard className="min-h-[188px]">
+          <div>
+            <div className="flex items-center justify-between gap-2 ind-head">
+              <span>NET</span>
+              <span className="ind-mono truncate">
+                R {formatSpeed(snapshot.diskReadBytesPerSec)} · W{" "}
+                {formatSpeed(snapshot.diskWriteBytesPerSec)}
+              </span>
+            </div>
+            <div className="ind-mono text-[32px] font-bold tracking-[-0.03em] leading-[1.08] text-[var(--ind-ink)] mt-1 truncate">
+              {netDownNum}
+              <span className="text-[15px] font-medium text-[var(--ind-muted)] ml-1">
+                {netDownUnit}
+              </span>
+            </div>
+          </div>
+          <div className="my-2">
+            <NetWaveIndicator rxData={netDownHistory} txData={netUpHistory} height={54} />
+          </div>
+          <div className="ind-mono text-[11px] flex items-center gap-3 text-[var(--ind-muted)]">
+            <span>▼ {formatSpeed(snapshot.netRxBytesPerSec)}</span>
+            <span>
+              <span style={{ color: "var(--accent-hex)" }}>▲</span>{" "}
+              {formatSpeed(snapshot.netTxBytesPerSec)}
+            </span>
+          </div>
+        </InstrumentBezelCard>
+      </section>
+
+      {/* ROW 2: Middle Operational Split */}
+      <section className="grid grid-cols-1 lg:grid-cols-[1.55fr_1fr] gap-3.5">
+        {/* Left: Active Processes Table */}
+        <div className="ind-mod p-4 sm:px-5 flex flex-col justify-between">
           <div>
             <div className="flex items-center justify-between gap-2 mb-3">
-              <div className="text-xs font-semibold text-slate-100">
-                {t(language, "topApps")}
-              </div>
-              <div className="inline-flex rounded-md bg-slate-950 border border-slate-800 p-0.5 text-[10px]">
-                <button
-                  onClick={() => setTopMetric("ram")}
-                  className={`px-2 py-0.5 rounded font-semibold cursor-pointer ${
-                    topMetric === "ram" ? "bg-slate-800 text-slate-100" : "text-slate-400"
-                  }`}
-                >
-                  RAM
-                </button>
-                <button
-                  onClick={() => setTopMetric("cpu")}
-                  className={`px-2 py-0.5 rounded font-semibold cursor-pointer ${
-                    topMetric === "cpu" ? "bg-slate-800 text-slate-100" : "text-slate-400"
-                  }`}
-                >
-                  CPU
-                </button>
+              <span className="ind-head">{en ? "ACTIVE PROCESSES" : "PROSES AKTIF"}</span>
+              <div className="flex border border-[var(--ind-line)] rounded-[4px] overflow-hidden bg-[var(--ind-rail)]">
+                {(["ram", "cpu"] as const).map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setTopMetric(m)}
+                    className={`relative px-3 py-[3px] ind-mono text-[10px] font-bold tracking-[0.07em] uppercase cursor-pointer transition ${
+                      topMetric === m
+                        ? "bg-[var(--ind-mod-2)] text-[var(--ind-ink)]"
+                        : "text-[var(--ind-muted)] hover:text-[var(--ind-ink-2)]"
+                    }`}
+                  >
+                    {m}
+                    {topMetric === m && (
+                      <span
+                        className="absolute left-0 right-0 bottom-0 h-[2px]"
+                        style={{ backgroundColor: "var(--accent-hex)" }}
+                      />
+                    )}
+                  </button>
+                ))}
               </div>
             </div>
 
-            <div className="space-y-2">
-              {sortedTopApps.map((proc) => {
+            <div className="grid grid-cols-[minmax(120px,1.5fr)_72px_minmax(90px,1.2fr)_84px_76px] items-center gap-3 pb-2 border-b border-[var(--ind-line)] ind-mono text-[10px] font-bold tracking-[0.08em] text-[var(--ind-muted)] uppercase">
+              <span>{en ? "PROCESS" : "PROSES"}</span>
+              <span>PID</span>
+              <span>{en ? "USAGE" : "BEBAN"}</span>
+              <span className="text-right">{topMetric === "cpu" ? "CPU" : en ? "MEMORY" : "MEMORI"}</span>
+              <span className="text-center">{en ? "ACTION" : "AKSI"}</span>
+            </div>
+
+            <div className="divide-y divide-[var(--ind-line)]">
+              {sortedTopApps.map((proc, idx) => {
                 const ratio =
                   topMetric === "cpu"
-                    ? Math.min(100, proc.cpuUsage)
+                    ? Math.min(100, (proc.cpuUsage / maxTopCpu) * 100)
                     : Math.min(100, (proc.memoryBytes / maxTopMem) * 100);
+                const isProtected = PROTECTED_PROCESS_NAMES.has(proc.name.toLowerCase());
+                const isConfirming = confirmEndPid === proc.pid;
+                const isKilling = killingPid === proc.pid;
                 return (
-                  <div key={proc.name} className="space-y-1">
-                    <div className="flex items-center justify-between text-xs gap-2">
-                      <span className="font-medium text-slate-200 truncate">{proc.name}</span>
-                      <span className="font-mono text-[11px] text-slate-400 shrink-0 tabular-nums">
-                        {topMetric === "cpu"
-                          ? `${proc.cpuUsage.toFixed(1)}%`
-                          : formatBytes(proc.memoryBytes)}
-                      </span>
-                    </div>
-                    <div className="w-full h-1.5 bg-slate-950 rounded-full overflow-hidden">
-                      <div
-                        className="h-full rounded-full"
-                        style={{
-                          width: `${Math.max(3, ratio)}%`,
-                          backgroundColor: topMetric === "cpu" ? "#f59e0b" : accentHex,
-                        }}
-                      />
+                  <div
+                    key={`${proc.pid}-${proc.name}`}
+                    className="group grid grid-cols-[minmax(120px,1.5fr)_72px_minmax(90px,1.2fr)_84px_76px] items-center gap-3 py-2.5 text-[12.5px] hover:bg-[var(--ind-mod-2)]/50 transition"
+                  >
+                    <span className="font-semibold text-[var(--ind-ink)] truncate" title={proc.exePath || proc.name}>
+                      {proc.name}
+                    </span>
+                    <span className="ind-mono text-[11px] text-[var(--ind-muted)]">
+                      {proc.pid}
+                    </span>
+                    <SegmentedBar
+                      percent={ratio}
+                      segments={16}
+                      height={8}
+                      capAccent={idx === 0}
+                      hot={idx === 0}
+                    />
+                    <span className="ind-mono text-[12px] font-semibold text-right text-[var(--ind-ink)]">
+                      {topMetric === "cpu"
+                        ? `${proc.cpuUsage.toFixed(1)}%`
+                        : formatBytes(proc.memoryBytes, 1)}
+                    </span>
+                    <div className="flex justify-center">
+                      {isProtected ? (
+                        <span className="w-full text-center py-[3px] rounded-[4px] border border-[var(--ind-line)] bg-[var(--ind-rail)] ind-mono text-[9.5px] font-bold tracking-[0.06em] text-[var(--ind-muted)]">
+                          LOCKED
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={isKilling}
+                          onClick={() => handleEndProcessClick(proc.pid, proc.name)}
+                          className={`w-full py-[3px] rounded-[4px] ind-mono text-[9.5px] font-bold tracking-[0.06em] cursor-pointer disabled:opacity-50 ${
+                            isConfirming ? "border transition" : "ind-act-danger"
+                          }`}
+                          style={
+                            isConfirming
+                              ? {
+                                  borderColor: "var(--ind-bad)",
+                                  backgroundColor: "var(--ind-bad)",
+                                  color: "#ffffff",
+                                }
+                              : undefined
+                          }
+                        >
+                          {isKilling
+                            ? "..."
+                            : isConfirming
+                            ? en
+                              ? "SURE?"
+                              : "YAKIN?"
+                            : "END"}
+                        </button>
+                      )}
                     </div>
                   </div>
                 );
@@ -761,353 +809,381 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           </div>
 
           <button
+            type="button"
             onClick={() => onNavigate("processes")}
-            className="mt-3 pt-2.5 border-t border-slate-800 flex items-center justify-between text-[11px] font-medium text-slate-400 hover:text-slate-100 cursor-pointer"
+            className="mt-3 pt-2.5 border-t border-[var(--ind-line)] flex items-center justify-between ind-mono text-[10.5px] font-semibold tracking-[0.06em] cursor-pointer hover:opacity-85 transition"
           >
-            <span>
+            <span className="text-[var(--ind-muted)]">
               {en
-                ? `Manage all ${snapshot.processCount} processes`
-                : `Kelola semua ${snapshot.processCount} proses`}
+                ? `SHOWING ${sortedTopApps.length} OF ${snapshot.processCount} ACTIVE PROCESSES`
+                : `MENAMPILKAN ${sortedTopApps.length} DARI ${snapshot.processCount} PROSES AKTIF`}
             </span>
-            <ArrowRight className="w-3.5 h-3.5" />
+            <span style={{ color: "var(--accent-hex)" }}>
+              {en ? "OPEN PROCESS MANAGER →" : "BUKA PROSES →"}
+            </span>
           </button>
         </div>
 
-        {/* Column 2: Storage Partitions + Cleaner Estimate + S.M.A.R.T. */}
-        <div className="rounded-xl bg-slate-900 border border-slate-800 p-4 flex flex-col justify-between">
-          <div className="space-y-2.5">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-100">
-                <HardDrive className="w-3.5 h-3.5 text-slate-400" />
-                {t(language, "storageHealth")}
+        {/* Right Stack: Storage & Shield */}
+        <div className="flex flex-col gap-3.5">
+          {/* Storage Module */}
+          <div className="ind-mod p-4 sm:px-5">
+            {cDrive && (
+              <>
+                <div className="flex items-center justify-between gap-2 ind-head">
+                  <span className="truncate">
+                    {en ? "STORAGE" : "PENYIMPANAN"} {cDrive.mountPoint} ·{" "}
+                    {cDrive.name || "SYSTEM"}
+                  </span>
+                  {primarySmart && (
+                    <span
+                      className="ind-mono shrink-0"
+                      style={{
+                        color:
+                          primarySmart.healthStatus.toLowerCase() === "healthy"
+                            ? "var(--ind-ok)"
+                            : primarySmart.healthStatus.toLowerCase().includes("warn")
+                            ? "var(--ind-warn)"
+                            : "var(--ind-bad)",
+                      }}
+                    >
+                      {primarySmart.healthStatus.toUpperCase()}
+                      {primarySmart.temperatureC != null
+                        ? ` · ${formatTemp(primarySmart.temperatureC, tempUnit)}`
+                        : ""}
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex items-baseline justify-between gap-2 mt-1.5">
+                  <div className="ind-mono text-[32px] font-bold tracking-[-0.03em] leading-none text-[var(--ind-ink)]">
+                    {cDrive.usedPercent.toFixed(1)}
+                    <span className="text-[14px] font-medium text-[var(--ind-muted)] ml-0.5">
+                      %
+                    </span>
+                  </div>
+                  <div className="ind-mono text-[11.5px] text-[var(--ind-muted)]">
+                    {formatBytes(cDrive.usedSpace, 1)} / {formatBytes(cDrive.totalSpace, 1)}
+                  </div>
+                </div>
+
+                <div className="my-3">
+                  <SegmentedBar
+                    percent={cDrive.usedPercent}
+                    segments={28}
+                    height={14}
+                    capAccent
+                    tone={cDrive.usedPercent > 90 ? "bad" : cDrive.usedPercent > 80 ? "warn" : "neutral"}
+                  />
+                </div>
+
+                {extraDisks.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 mb-2.5">
+                    {extraDisks.slice(0, 3).map((d, i) => (
+                      <span
+                        key={`${d.mountPoint}-${i}`}
+                        className="px-2 py-0.5 rounded-[4px] border border-[var(--ind-line)] bg-[var(--ind-rail)] ind-mono text-[10px] text-[var(--ind-ink-2)]"
+                      >
+                        {d.mountPoint} {d.usedPercent.toFixed(0)}% ({formatBytes(d.availableSpace, 0)}{" "}
+                        {en ? "free" : "sisa"})
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                <div className="pt-2.5 border-t border-[var(--ind-line)] flex items-center justify-between gap-2 text-[11.5px]">
+                  <span className="text-[var(--ind-muted)] truncate">
+                    CACHE / TEMP{" "}
+                    <strong className="ind-mono text-[var(--ind-ink)]">
+                      {cleanableBytes != null
+                        ? formatBytes(cleanableBytes, 1)
+                        : en
+                        ? "Scanning..."
+                        : "Memindai..."}
+                    </strong>
+                  </span>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={handleQuickCleanTemp}
+                      className="ind-act-btn px-3 py-1 rounded-[4px] ind-mono text-[10px] font-bold tracking-[0.06em] cursor-pointer"
+                    >
+                      {en ? "CLEAN NOW" : "BERSIHKAN"}
+                    </button>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onNavigate("storage")}
+                  className="w-full mt-2 pt-2 border-t border-[var(--ind-line)] flex items-center justify-between ind-mono text-[10px] font-semibold tracking-[0.06em] cursor-pointer hover:opacity-85 transition"
+                >
+                  <span className="text-[var(--ind-muted)]">
+                    {snapshot.disks.length} {en ? "PARTITIONS" : "PARTISI"}
+                  </span>
+                  <span style={{ color: "var(--accent-hex)" }}>
+                    {en ? "OPEN STORAGE →" : "BUKA STORAGE →"}
+                  </span>
+                </button>
+              </>
+            )}
+          </div>
+
+          {/* Shield Status Module */}
+          <div className="ind-mod p-4 sm:px-5 flex-1 flex flex-col justify-between">
+            <div>
+              <div className="flex items-center justify-between ind-head">
+                <span>{en ? "SHIELD STATUS" : "STATUS KEAMANAN"}</span>
+                {securityAudit && (
+                  <span className="ind-mono text-[18px] font-bold text-[var(--ind-ink)] tracking-[-0.02em] leading-none">
+                    {securityAudit.score}
+                    <span className="text-[11px] font-medium text-[var(--ind-muted)]">/100</span>
+                  </span>
+                )}
               </div>
-              <span className="text-[11px] text-slate-500">
-                {snapshot.disks.length} {en ? "partitions" : "partisi"}
+
+              <div className="mt-2.5 divide-y divide-[var(--ind-line)] border-t border-[var(--ind-line)]">
+                {securityAudit ? (
+                  securityAudit.checks.slice(0, 5).map((chk) => {
+                    const led =
+                      chk.status === "ok"
+                        ? "var(--ind-ok)"
+                        : chk.status === "warning"
+                        ? "var(--ind-warn)"
+                        : chk.status === "critical"
+                        ? "var(--ind-bad)"
+                        : "var(--ind-muted)";
+                    const label =
+                      chk.status === "ok"
+                        ? "OK"
+                        : chk.status === "warning"
+                        ? en
+                          ? "CHECK"
+                          : "CEK"
+                        : chk.status === "critical"
+                        ? en
+                          ? "CRIT"
+                          : "KRITIS"
+                        : "INFO";
+                    return (
+                      <div
+                        key={chk.id}
+                        className="flex items-center justify-between gap-2 py-[7px] text-[12px]"
+                      >
+                        <span className="text-[var(--ind-ink-2)] truncate">{chk.title}</span>
+                        <span
+                          className="ind-led-badge shrink-0"
+                          style={
+                            chk.status === "warning" || chk.status === "critical"
+                              ? {
+                                  borderColor:
+                                    chk.status === "critical"
+                                      ? "var(--ind-bad)"
+                                      : "var(--accent-border)",
+                                  color: "var(--ind-ink)",
+                                }
+                              : undefined
+                          }
+                        >
+                          <span
+                            className="w-[6px] h-[6px] rounded-[1.5px] shrink-0"
+                            style={{ backgroundColor: led }}
+                          />
+                          {label}
+                        </span>
+                      </div>
+                    );
+                  })
+                ) : (
+                  <div className="py-4 text-center ind-mono text-[11px] text-[var(--ind-muted)]">
+                    {en ? "RUNNING SECURITY AUDIT..." : "MENJALANKAN AUDIT KEAMANAN..."}
+                  </div>
+                )}
+
+                <div className="flex items-center justify-between gap-2 py-[7px] text-[12px]">
+                  <span className="text-[var(--ind-ink-2)] truncate">
+                    {en ? "Camera & Microphone" : "Kamera & Mikrofon"}
+                  </span>
+                  <span
+                    className="ind-led-badge shrink-0"
+                    style={
+                      activePrivacy.length > 0
+                        ? {
+                            borderColor: "var(--ind-bad)",
+                            color: "var(--ind-ink)",
+                          }
+                        : undefined
+                    }
+                  >
+                    <span
+                      className="w-[6px] h-[6px] rounded-[1.5px] shrink-0"
+                      style={{
+                        backgroundColor:
+                          activePrivacy.length > 0 ? "var(--ind-bad)" : "var(--ind-muted)",
+                      }}
+                    />
+                    {activePrivacy.length > 0
+                      ? `${activePrivacy.length} ${en ? "ACTIVE" : "AKTIF"}`
+                      : "IDLE"}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => onNavigate("security")}
+              className="mt-2 pt-2 border-t border-[var(--ind-line)] flex items-center justify-between ind-mono text-[10.5px] font-semibold tracking-[0.06em] cursor-pointer hover:opacity-85 transition"
+            >
+              <span className="text-[var(--ind-muted)]">
+                {en ? "REAL-TIME GUARD" : "PROTEKSI REAL-TIME"}
+              </span>
+              <span style={{ color: "var(--accent-hex)" }}>
+                {en ? "OPEN SECURITY →" : "BUKA SECURITY →"}
+              </span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      {/* ROW 3: Bottom Hardware Strip (hidden in Compact Mode) */}
+      {!compactMode && (
+        <section className="grid grid-cols-1 xl:grid-cols-[1.55fr_1fr] gap-3.5">
+          {/* Per-Thread CPU Matrix */}
+          <div className="ind-mod px-5 py-3.5 flex flex-col justify-between gap-2.5">
+            <div className="flex items-center justify-between ind-head">
+              <span>
+                {en ? "PER-THREAD CPU LOAD" : "BEBAN PER-THREAD CPU"} ({snapshot.cpuCores.length}{" "}
+                THREADS)
+              </span>
+              <span className="ind-mono">
+                {snapshot.physicalCores} {en ? "PHYSICAL CORES" : "CORE FISIK"}
               </span>
             </div>
 
-            <div className="space-y-2">
-              {snapshot.disks.map((d, idx) => {
-                const barColor =
-                  d.usedPercent > 90
-                    ? "bg-rose-500"
-                    : d.usedPercent > 80
-                    ? "bg-amber-500"
-                    : "bg-blue-500";
+            <div
+              className="grid gap-2"
+              style={{
+                gridTemplateColumns: `repeat(${Math.min(
+                  Math.max(snapshot.cpuCores.length, 4),
+                  12
+                )}, minmax(0, 1fr))`,
+              }}
+            >
+              {snapshot.cpuCores.map((load, i) => {
+                const hot = load >= 65;
                 return (
-                  <div
-                    key={`${d.mountPoint}-${idx}`}
-                    className="rounded-lg bg-slate-950 border border-slate-800 p-2.5"
-                  >
-                    <div className="flex items-center justify-between text-xs mb-1.5">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <span className="px-1.5 py-0.5 rounded bg-slate-800 font-mono text-[11px] font-bold text-slate-100">
-                          {d.mountPoint}
-                        </span>
-                        <span className="text-slate-300 truncate">
-                          {d.name || "Local Disk"}
-                        </span>
-                      </div>
-                      <span className="font-mono font-semibold text-slate-200 tabular-nums">
-                        {d.usedPercent.toFixed(1)}%
-                      </span>
-                    </div>
-                    <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
+                  <div key={i} className="flex flex-col items-center gap-1">
+                    <div className="w-full h-[34px] rounded-[3px] border border-[var(--ind-line)] bg-[var(--ind-rail)] flex items-end p-[2px] overflow-hidden">
                       <div
-                        className={`h-full rounded-full ${barColor}`}
-                        style={{ width: `${Math.min(100, d.usedPercent)}%` }}
+                        className="w-full rounded-[1px]"
+                        style={{
+                          height: `${Math.max(8, Math.min(100, load))}%`,
+                          backgroundColor: hot ? "var(--accent-hex)" : "var(--ind-seg-on)",
+                        }}
                       />
                     </div>
-                    <div className="flex justify-between text-[10px] text-slate-400 mt-1 font-mono">
-                      <span>
-                        {en ? "Used" : "Terpakai"} {formatBytes(d.usedSpace)}
-                      </span>
-                      <span>
-                        {en ? "Free" : "Kosong"} {formatBytes(d.availableSpace)}
-                      </span>
-                    </div>
+                    <span className="ind-mono text-[9.5px] text-[var(--ind-muted)]">
+                      T{i} · {Math.round(load)}%
+                    </span>
                   </div>
                 );
               })}
             </div>
 
-            {/* Cleanable Junk Estimate */}
-            <div className="rounded-lg bg-slate-950 border border-slate-800 p-2.5 flex items-center justify-between gap-2 text-xs">
-              <div className="min-w-0">
-                <div className="text-[10px] text-slate-500 uppercase">
-                  {en ? "Temp / Cache Estimate" : "Estimasi Cache / Temp"}
-                </div>
-                <div className="font-mono font-bold text-cyan-300 mt-0.5">
-                  {cleanableBytes != null
-                    ? formatBytes(cleanableBytes)
-                    : en
-                    ? "Scanning..."
-                    : "Memindai..."}
-                </div>
-              </div>
-              <button
-                onClick={handleQuickCleanTemp}
-                className="px-2.5 py-1 rounded-md bg-blue-600 hover:bg-blue-500 text-[11px] font-semibold text-white cursor-pointer shrink-0"
-              >
-                {en ? "Clean" : "Bersihkan"}
-              </button>
-            </div>
-
-            {/* Physical Disk S.M.A.R.T. */}
-            {diskHealth.length > 0 && (
-              <div className="space-y-1.5">
-                {diskHealth.slice(0, 2).map((dh, i) => (
-                  <div
-                    key={`${dh.friendlyName}-${i}`}
-                    className="flex items-center justify-between text-[11px] px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-800"
+            {snapshot.temperatures.length > 0 && (
+              <div className="pt-2 border-t border-[var(--ind-line)] flex flex-wrap items-center gap-2 ind-mono text-[10px] text-[var(--ind-muted)]">
+                <span className="font-bold tracking-[0.06em]">
+                  {en ? "THERMAL:" : "SUHU:"}
+                </span>
+                {snapshot.temperatures.slice(0, 6).map((tItem, idx) => (
+                  <span
+                    key={idx}
+                    className="px-2 py-0.5 rounded-[3px] border border-[var(--ind-line)] bg-[var(--ind-rail)] text-[var(--ind-ink-2)]"
                   >
-                    <div className="truncate pr-2">
-                      <span className="font-medium text-slate-200">{dh.friendlyName}</span>
-                      <span className="text-slate-500 ml-1.5">
-                        {dh.mediaType}
-                        {dh.temperatureC != null ? ` • ${formatTemp(dh.temperatureC, tempUnit)}` : ""}
-                      </span>
-                    </div>
-                    <span
-                      className={`text-[10px] font-semibold shrink-0 ${
-                        dh.healthStatus.toLowerCase() === "healthy"
-                          ? "text-emerald-400"
-                          : dh.healthStatus.toLowerCase().includes("warn")
-                          ? "text-amber-400"
-                          : "text-rose-400"
-                      }`}
-                    >
-                      {dh.healthStatus}
-                    </span>
-                  </div>
+                    {tItem.label}{" "}
+                    <strong style={{ color: "var(--accent-hex)" }}>
+                      {formatTemp(tItem.celsius, tempUnit)}
+                    </strong>
+                  </span>
                 ))}
               </div>
             )}
           </div>
 
-          <button
-            onClick={() => onNavigate("storage")}
-            className="mt-3 pt-2.5 border-t border-slate-800 flex items-center justify-between text-[11px] font-medium text-slate-400 hover:text-slate-100 cursor-pointer"
-          >
-            <span>
-              {en ? "Open Treemap & Safe Cleaner" : "Buka Treemap & Safe Cleaner"}
-            </span>
-            <ArrowRight className="w-3.5 h-3.5" />
-          </button>
-        </div>
-
-        {/* Column 3: Security & Privacy Posture */}
-        <div className="rounded-xl bg-slate-900 border border-slate-800 p-4 flex flex-col justify-between">
-          <div className="space-y-3">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-100">
-                <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
-                {t(language, "secPrivacy")}
-              </div>
-              {securityAudit && (
-                <span
-                  className={`font-mono text-xs font-bold px-2 py-0.5 rounded-md border ${
-                    securityAudit.score >= 85
-                      ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/30"
-                      : securityAudit.score >= 60
-                      ? "bg-amber-500/10 text-amber-400 border-amber-500/30"
-                      : "bg-rose-500/10 text-rose-400 border-rose-500/30"
-                  }`}
-                >
-                  {en ? "Score" : "Skor"} {securityAudit.score}/100
-                </span>
-              )}
-            </div>
-
-            <div className="space-y-1.5">
-              {securityAudit ? (
-                securityAudit.checks.slice(0, 5).map((chk) => (
-                  <div
-                    key={chk.id}
-                    className="flex items-center justify-between gap-2 text-xs px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-800"
-                  >
-                    <span className="text-slate-300 truncate">{chk.title}</span>
-                    <span className="shrink-0 flex items-center gap-1 text-[10px] font-semibold">
-                      {chk.status === "ok" && (
-                        <>
-                          <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-                          <span className="text-emerald-400">{en ? "Secure" : "Aman"}</span>
-                        </>
-                      )}
-                      {chk.status === "warning" && (
-                        <>
-                          <AlertTriangle className="w-3.5 h-3.5 text-amber-400" />
-                          <span className="text-amber-400">{en ? "Check" : "Cek"}</span>
-                        </>
-                      )}
-                      {chk.status === "critical" && (
-                        <>
-                          <ShieldAlert className="w-3.5 h-3.5 text-rose-400" />
-                          <span className="text-rose-400">{en ? "Critical" : "Kritis"}</span>
-                        </>
-                      )}
-                      {chk.status === "unknown" && (
-                        <span className="text-slate-500">Info</span>
-                      )}
-                    </span>
-                  </div>
-                ))
-              ) : (
-                <div className="text-xs text-slate-500 py-4 text-center">
-                  {en ? "Running security audit..." : "Menjalankan audit keamanan..."}
-                </div>
-              )}
-
-              {/* Live Cam/Mic Indicator */}
-              <div className="flex items-center justify-between gap-2 text-xs px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-800">
-                <span className="flex items-center gap-1.5 text-slate-300">
-                  <Camera className="w-3.5 h-3.5 text-slate-400" />
-                  {en ? "Camera & Microphone" : "Kamera & Mikrofon"}
-                </span>
-                {activePrivacy.length > 0 ? (
-                  <span className="text-[10px] font-bold text-rose-400">
-                    {activePrivacy.length} {en ? "Active" : "Aktif"} ({activePrivacy[0].appName})
-                  </span>
-                ) : (
-                  <span className="text-[10px] font-semibold text-emerald-400">
-                    {en ? "Idle" : "Tidak dipakai"}
-                  </span>
-                )}
-              </div>
-            </div>
-          </div>
-
-          <button
-            onClick={() => onNavigate("security")}
-            className="mt-3 pt-2.5 border-t border-slate-800 flex items-center justify-between text-[11px] font-medium text-slate-400 hover:text-slate-100 cursor-pointer"
-          >
-            <span>
-              {en
-                ? "Open Security, Firewall & Watchdog"
-                : "Buka Security, Firewall & Watchdog"}
-            </span>
-            <ArrowRight className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      </div>
-
-      {/* ROW 3: Per-Thread CPU Matrix + Connectivity & Battery Detail (hidden in Compact Mode) */}
-      {!compactMode && (
-      <div className="grid grid-cols-1 xl:grid-cols-3 gap-3.5">
-        <div className="xl:col-span-2 rounded-xl bg-slate-900 border border-slate-800 p-4 flex flex-col justify-between gap-3">
-          <div>
-            <div className="flex items-center justify-between mb-3">
-              <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-100">
-                <Cpu className="w-3.5 h-3.5 text-slate-400" />
-                {t(language, "perThreadCpu")} ({snapshot.cpuCores.length} Threads)
-              </div>
-              <span className="text-[11px] font-mono text-slate-500">
-                {snapshot.physicalCores} Physical Cores
+          {/* Link, Gateway & Battery */}
+          <div className="ind-mod px-5 py-3.5 flex flex-col justify-between gap-2.5">
+            <div className="flex items-center justify-between ind-head">
+              <span>{en ? "LINK, GATEWAY & BATTERY" : "JARINGAN, GATEWAY & BATERAI"}</span>
+              <span className="ind-mono" style={{ color: "var(--accent-hex)" }}>
+                {snapshot.battery?.isCharging
+                  ? "AC POWER"
+                  : snapshot.battery
+                  ? "BATTERY"
+                  : "DESKTOP"}
               </span>
             </div>
-            <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-2">
-              {snapshot.cpuCores.map((load, i) => {
-                const color =
-                  load > 85 ? "#f43f5e" : load > 60 ? "#f59e0b" : accentHex;
-                return (
-                  <div
-                    key={i}
-                    className="rounded-lg bg-slate-950 border border-slate-800 px-2.5 py-2 flex flex-col gap-1.5"
-                  >
-                    <div className="flex items-center justify-between text-[10px] font-mono">
-                      <span className="text-slate-500">T{i}</span>
-                      <span className="font-semibold text-slate-200 tabular-nums">
-                        {Math.round(load)}%
-                      </span>
-                    </div>
-                    <div className="h-1.5 w-full bg-slate-800 rounded-full overflow-hidden">
-                      <div
-                        className="h-full rounded-full transition-all duration-300"
-                        style={{ width: `${Math.min(100, load)}%`, backgroundColor: color }}
-                      />
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
 
-          {snapshot.temperatures.length > 0 && (
-            <div className="border-t border-slate-800 pt-2.5 flex flex-wrap items-center gap-2">
-              <span className="flex items-center gap-1 text-[11px] font-semibold text-slate-400">
-                <Thermometer className="w-3.5 h-3.5 text-amber-500" />
-                {en ? "Temp:" : "Suhu:"}
-              </span>
-              {snapshot.temperatures.slice(0, 6).map((tItem, idx) => (
-                <span
-                  key={idx}
-                  className="px-2 py-0.5 rounded bg-slate-950 border border-slate-800 text-[11px] font-mono text-slate-300"
-                >
-                  {tItem.label}: <strong className="text-amber-400">{formatTemp(tItem.celsius, tempUnit)}</strong>
-                </span>
-              ))}
-            </div>
-          )}
-        </div>
-
-        {/* Connectivity, Startup & Battery Panel */}
-        <div className="rounded-xl bg-slate-900 border border-slate-800 p-4 flex flex-col justify-between gap-3">
-          <div className="space-y-2.5">
-            <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-100">
-              <Globe className="w-3.5 h-3.5 text-slate-400" />
-              {t(language, "netBattery")}
-            </div>
-
-            <div className="divide-y divide-slate-800 rounded-lg bg-slate-950 border border-slate-800 px-3 text-xs">
-              <div className="py-2 flex justify-between gap-2">
-                <span className="text-slate-400">Wi-Fi</span>
-                <span className="font-medium text-slate-200 truncate">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div className="px-3 py-2.5 rounded-[5px] border border-[var(--ind-line)] bg-[var(--ind-rail)]">
+                <div className="ind-mono text-[9.5px] tracking-[0.08em] text-[var(--ind-muted)]">
                   {netDiag?.wifiConnected
-                    ? `${netDiag.ssid}${netDiag.signalPercent != null ? ` (${netDiag.signalPercent}%)` : ""}`
-                    : "Ethernet / Offline"}
-                </span>
+                    ? `WI-FI · ${netDiag.rxMbps || netDiag.gateway || "CONNECTED"}`
+                    : "NETWORK · GATEWAY"}
+                </div>
+                <div className="ind-mono text-[12.5px] font-bold text-[var(--ind-ink)] mt-1 truncate">
+                  {netDiag?.wifiConnected
+                    ? `${netDiag.ssid}${
+                        netDiag.signalPercent != null ? ` (${netDiag.signalPercent}%)` : ""
+                      }`
+                    : netDiag?.gateway || "Ethernet / Offline"}
+                </div>
+                <div className="ind-mono text-[10px] text-[var(--ind-muted)] mt-0.5">
+                  PING{" "}
+                  <span style={{ color: "var(--ind-ok)" }}>
+                    {netDiag?.pingCloudflareMs != null ? `${netDiag.pingCloudflareMs}ms` : "-"} /{" "}
+                    {netDiag?.pingGoogleMs != null ? `${netDiag.pingGoogleMs}ms` : "-"}
+                  </span>
+                </div>
               </div>
-              <div className="py-2 flex justify-between gap-2">
-                <span className="text-slate-400">Link / Gateway</span>
-                <span className="font-mono text-slate-200 truncate">
-                  {netDiag?.rxMbps ? `${netDiag.rxMbps} • ` : ""}
-                  {netDiag?.gateway || "-"}
-                </span>
-              </div>
-              <div className="py-2 flex justify-between gap-2">
-                <span className="text-slate-400">Ping 1.1.1.1 / 8.8.8.8</span>
-                <span className="font-mono text-emerald-400">
-                  {netDiag?.pingCloudflareMs != null ? `${netDiag.pingCloudflareMs}ms` : "-"} /{" "}
-                  {netDiag?.pingGoogleMs != null ? `${netDiag.pingGoogleMs}ms` : "-"}
-                </span>
-              </div>
-              <div className="py-2 flex justify-between gap-2">
-                <span className="text-slate-400">
-                  {en ? "Battery / Startup" : "Baterai / Startup"}
-                </span>
-                <span className="font-mono text-slate-200">
-                  {batteryHealth?.hasBattery
-                    ? `${batteryHealth.cycleCount != null ? `${batteryHealth.cycleCount} cyc` : "Active"}`
-                    : "AC"}
-                  {startupCount != null ? ` • ${startupCount} startup` : ""}
-                </span>
+
+              <div className="px-3 py-2.5 rounded-[5px] border border-[var(--ind-line)] bg-[var(--ind-rail)]">
+                <div className="ind-mono text-[9.5px] tracking-[0.08em] text-[var(--ind-muted)]">
+                  {en ? "BATTERY" : "BATERAI"}
+                  {batteryHealth?.cycleCount != null
+                    ? ` · ${batteryHealth.cycleCount} CYC`
+                    : ""}
+                </div>
+                <div className="ind-mono text-[12.5px] font-bold text-[var(--ind-ink)] mt-1 truncate">
+                  {snapshot.battery
+                    ? `${snapshot.battery.percent}% · ${snapshot.battery.status}`
+                    : en
+                    ? "AC Direct Power"
+                    : "Daya AC Langsung"}
+                </div>
+                <div className="ind-mono text-[10px] text-[var(--ind-muted)] mt-0.5">
+                  {startupCount != null
+                    ? `${startupCount} STARTUP`
+                    : en
+                    ? "STARTUP READY"
+                    : "STARTUP SIAP"}
+                </div>
               </div>
             </div>
-          </div>
 
-          <button
-            onClick={() => onNavigate("health", "specs")}
-            className="pt-2.5 border-t border-slate-800 flex items-center justify-between text-[11px] font-medium text-slate-400 hover:text-slate-100 cursor-pointer"
-          >
-            <span>
-              {en
-                ? "Open Privacy Tweaker & Hardware Specs"
-                : "Lihat Privacy Tweaker & Spek Hardware"}
-            </span>
-            <ArrowRight className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      </div>
+            <button
+              type="button"
+              onClick={() => onNavigate("health", "specs")}
+              className="pt-2 border-t border-[var(--ind-line)] flex items-center justify-between ind-mono text-[10px] font-semibold tracking-[0.06em] cursor-pointer hover:opacity-85 transition"
+            >
+              <span className="text-[var(--ind-muted)]">
+                {en ? "PRIVACY MASK & SPECS" : "SPEK & MODE SCREENSHOT"}
+              </span>
+              <span style={{ color: "var(--accent-hex)" }}>
+                {en ? "OPEN HARDWARE & SPECS →" : "BUKA HARDWARE & SPEK →"}
+              </span>
+            </button>
+          </div>
+        </section>
       )}
 
       {/* ROW 4: Persistent 24-Hour Telemetry History Chart */}

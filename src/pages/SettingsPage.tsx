@@ -1,22 +1,29 @@
 import React, { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import {
+  ArrowUpToLine,
   Bell,
+  Clock,
   Cpu,
   EyeOff,
   Feather,
   Flame,
   Gauge,
   Keyboard,
+  Layers,
   LayoutGrid,
   Lock,
   Palette,
   PictureInPicture2,
+  Pin,
   Power,
   RotateCcw,
   Shield,
+  SlidersHorizontal,
   Sparkles,
   Sun,
+  Volume2,
+  Wifi,
   Zap,
 } from "lucide-react";
 import { api } from "../api";
@@ -24,14 +31,27 @@ import type {
   AccentTheme,
   AppSettings,
   StartupPageTab,
+  SurfacePreset,
   SystemSnapshot,
   TempUnit,
   TrayIconMode,
+  UiFontStyle,
+  UiRadius,
+  WidgetLayer,
   WidgetMetricsConfig,
+  WidgetSnapCorner,
   WidgetStyle,
 } from "../types";
 import { ShortcutsSettings } from "../components/ShortcutsSettings";
 import { formatBytes, formatSpeed, formatTemp } from "../utils/format";
+import { playAlertChime } from "../utils/sound";
+
+const LedDot: React.FC<{ color: string }> = ({ color }) => (
+  <span
+    className="w-1.5 h-1.5 rounded-[1px] shrink-0"
+    style={{ backgroundColor: color }}
+  />
+);
 
 type SettingsTab = "general" | "startup" | "shortcuts" | "widget" | "alerts" | "data";
 
@@ -46,10 +66,14 @@ interface SettingsPageProps {
 }
 
 const ACCENT_OPTIONS: { id: AccentTheme; label: string; hex: string }[] = [
+  { id: "orange", label: "Signal Orange", hex: "#ea580c" },
   { id: "cyan", label: "Ocean Blue", hex: "#3b82f6" },
   { id: "emerald", label: "Emerald", hex: "#10b981" },
   { id: "amber", label: "Amber", hex: "#f59e0b" },
   { id: "violet", label: "Violet", hex: "#6366f1" },
+  { id: "rose", label: "Crimson Rose", hex: "#e11d48" },
+  { id: "teal", label: "Industrial Teal", hex: "#0d9488" },
+  { id: "lime", label: "Acid Lime", hex: "#84cc16" },
 ];
 
 const WIDGET_STYLE_OPTIONS: {
@@ -59,6 +83,7 @@ const WIDGET_STYLE_OPTIONS: {
   descId: string;
   descEn: string;
   size: string;
+  isNew?: boolean;
 }[] = [
   {
     id: "pill",
@@ -91,6 +116,42 @@ const WIDGET_STYLE_OPTIONS: {
     descId: "Fokus baterai %, Wattage/AC Bypass, Voltase & suhu.",
     descEn: "Focused on battery %, Wattage/AC Bypass, Voltage & temps.",
     size: "326×204",
+  },
+  {
+    id: "clock",
+    titleId: "Jam Desktop & Telemetri",
+    titleEn: "Desktop Clock & Telemetry",
+    descId: "Jam digital besar, tanggal, uptime & 4 metrik ringkas.",
+    descEn: "Large digital clock, date, uptime & 4 compact metrics.",
+    size: "320×156",
+    isNew: true,
+  },
+  {
+    id: "gauges",
+    titleId: "Panel Instrumen Analog",
+    titleEn: "Analog Instrument Cluster",
+    descId: "3 gauge jarum SVG untuk CPU, RAM, dan GPU/Suhu.",
+    descEn: "3 SVG arc gauges for CPU, RAM, and GPU/Temp.",
+    size: "368×178",
+    isNew: true,
+  },
+  {
+    id: "net",
+    titleId: "Radar Jaringan & Disk",
+    titleEn: "Network & Disk Radar",
+    descId: "Osiloskop RX/TX live + kapasitas & I/O disk utama.",
+    descEn: "Live RX/TX oscilloscope + main disk usage & I/O.",
+    size: "336×198",
+    isNew: true,
+  },
+  {
+    id: "vertical",
+    titleId: "Dock Desktop Vertikal",
+    titleEn: "Vertical Desktop Dock",
+    descId: "Strip ramping vertikal di sisi layar + tombol Trim RAM.",
+    descEn: "Slim vertical side-edge dock + 1-click Trim RAM.",
+    size: "184×324",
+    isNew: true,
   },
 ];
 
@@ -240,14 +301,18 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       disabled={disabled}
       role="switch"
       aria-checked={checked}
-      className={`w-10 h-5.5 rounded-full transition relative shrink-0 cursor-pointer disabled:opacity-50 ${
-        checked ? "" : "bg-slate-600"
+      className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-[4px] border transition cursor-pointer disabled:opacity-50 ${
+        checked
+          ? "border-transparent"
+          : "bg-[var(--ind-rail)] border-[var(--ind-line-strong)]"
       }`}
       style={checked ? { backgroundColor: "var(--accent-hex)" } : undefined}
     >
       <span
-        className={`absolute top-0.5 w-4.5 h-4.5 rounded-full bg-white shadow transition-all ${
-          checked ? "left-[19px]" : "left-0.5"
+        className={`inline-block h-3.5 w-3.5 transform rounded-[2px] transition-transform ${
+          checked
+            ? "translate-x-[18px] bg-white"
+            : "translate-x-[2px] bg-[var(--ind-muted)]"
         }`}
       />
     </button>
@@ -274,94 +339,132 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     const bgAlpha = (settings.widgetOpacity / 100).toFixed(2);
     const panelStyle: React.CSSProperties = {
       backgroundColor: settings.lightMode
-        ? `rgba(248, 250, 252, ${bgAlpha})`
-        : `rgba(14, 18, 26, ${bgAlpha})`,
-      borderColor: settings.lightMode ? "rgba(148, 163, 184, 0.55)" : "rgba(51, 65, 85, 0.9)",
+        ? `rgba(246, 247, 244, ${bgAlpha})`
+        : `rgba(25, 27, 30, ${bgAlpha})`,
+      borderColor: "var(--ind-line-strong)",
     };
 
     if (settings.widgetStyle === "pill") {
       return (
         <div
-          style={panelStyle}
-          className="rounded-full border px-4 py-2 flex items-center gap-3.5 text-xs font-mono shadow-lg max-w-full overflow-hidden"
+          style={{ ...panelStyle, borderLeftColor: "var(--accent-hex)" }}
+          className="rounded-[6px] border border-l-[3px] px-4 py-2 flex items-center gap-3.5 text-[11.5px] ind-mono max-w-full overflow-hidden"
         >
-          <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
+          <LedDot color="var(--ind-ok)" />
           {m.cpu && (
-            <span className="text-slate-200 whitespace-nowrap">
-              <span className="text-cyan-400">CPU</span> {pvCpu}
+            <span className="text-[var(--ind-ink)] whitespace-nowrap">
+              <span className="font-bold" style={{ color: "var(--accent-hex)" }}>
+                CPU
+              </span>{" "}
+              {pvCpu}
             </span>
           )}
           {m.ram && (
-            <span className="text-slate-200 whitespace-nowrap">
-              <span className="text-emerald-400">RAM</span> {pvRam}
+            <span className="text-[var(--ind-ink)] whitespace-nowrap">
+              <span className="font-bold" style={{ color: "var(--ind-ok)" }}>
+                RAM
+              </span>{" "}
+              {pvRam}
             </span>
           )}
           {m.gpu && (
-            <span className="text-slate-200 whitespace-nowrap">
-              <span className="text-violet-400">GPU</span> {pvGpu}
+            <span className="text-[var(--ind-ink)] whitespace-nowrap">
+              <span className="font-bold text-[var(--ind-muted)]">GPU</span> {pvGpu}
             </span>
           )}
           {m.temp && (
-            <span className="text-slate-200 whitespace-nowrap">
-              <span className="text-amber-400">{pvTemp}</span>
+            <span className="whitespace-nowrap font-bold" style={{ color: "var(--ind-warn)" }}>
+              {pvTemp}
             </span>
           )}
-          {m.bat && <span className="text-slate-300 whitespace-nowrap">{pvBat}</span>}
-          {m.net && <span className="text-sky-400 whitespace-nowrap hidden sm:inline">{pvNet}</span>}
+          {m.bat && <span className="text-[var(--ind-ink-2)] whitespace-nowrap">{pvBat}</span>}
+          {m.net && (
+            <span className="text-[var(--ind-muted)] whitespace-nowrap hidden sm:inline">
+              {pvNet}
+            </span>
+          )}
         </div>
       );
     }
 
     if (settings.widgetStyle === "gamer") {
       return (
-        <div style={panelStyle} className="w-full max-w-[348px] rounded-xl border p-3.5 shadow-xl space-y-2.5">
+        <div
+          style={{ ...panelStyle, borderTopColor: "var(--accent-hex)" }}
+          className="w-full max-w-[348px] rounded-[8px] border border-t-[2.5px] p-3.5 space-y-2.5"
+        >
           <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold tracking-wide text-cyan-300 flex items-center gap-1.5">
-              <Flame className="w-3.5 h-3.5" /> GAMER HUD
+            <span className="ind-head text-[var(--ind-ink)] flex items-center gap-1.5">
+              <Flame className="w-3.5 h-3.5" style={{ color: "var(--accent-hex)" }} /> GAMER HUD
             </span>
-            <span className="text-[10px] font-mono text-emerald-400">● LIVE</span>
+            <span className="ind-led-badge">
+              <LedDot color="var(--ind-ok)" />
+              LIVE
+            </span>
           </div>
           <div className="grid grid-cols-3 gap-2 text-center">
             {m.cpu && (
-              <div className="rounded-lg bg-slate-950/60 border border-slate-800 py-1.5 px-2">
-                <div className="text-[9px] text-slate-400">CPU</div>
-                <div className="text-sm font-bold text-cyan-300 tabular-nums">{pvCpu}</div>
+              <div className="rounded-[5px] bg-[var(--ind-rail)] border border-[var(--ind-line)] py-1.5 px-2">
+                <div className="ind-head text-[9px]">CPU</div>
+                <div
+                  className="ind-mono text-[13px] font-bold"
+                  style={{ color: "var(--accent-hex)" }}
+                >
+                  {pvCpu}
+                </div>
               </div>
             )}
             {m.gpu && (
-              <div className="rounded-lg bg-slate-950/60 border border-slate-800 py-1.5 px-2">
-                <div className="text-[9px] text-slate-400">GPU</div>
-                <div className="text-sm font-bold text-violet-300 tabular-nums">{pvGpu}</div>
+              <div className="rounded-[5px] bg-[var(--ind-rail)] border border-[var(--ind-line)] py-1.5 px-2">
+                <div className="ind-head text-[9px]">GPU</div>
+                <div className="ind-mono text-[13px] font-bold text-[var(--ind-ink)]">
+                  {pvGpu}
+                </div>
               </div>
             )}
             {m.ram && (
-              <div className="rounded-lg bg-slate-950/60 border border-slate-800 py-1.5 px-2">
-                <div className="text-[9px] text-slate-400">RAM</div>
-                <div className="text-sm font-bold text-emerald-400 tabular-nums">{pvRam}</div>
+              <div className="rounded-[5px] bg-[var(--ind-rail)] border border-[var(--ind-line)] py-1.5 px-2">
+                <div className="ind-head text-[9px]">RAM</div>
+                <div
+                  className="ind-mono text-[13px] font-bold"
+                  style={{ color: "var(--ind-ok)" }}
+                >
+                  {pvRam}
+                </div>
               </div>
             )}
           </div>
-          <svg viewBox="0 0 240 34" className="w-full h-8 rounded bg-slate-950/50">
+          <svg
+            viewBox="0 0 240 34"
+            className="w-full h-8 rounded-[4px] bg-[var(--ind-rail)] border border-[var(--ind-line)] block"
+          >
+            <line x1={0} y1={11} x2={240} y2={11} stroke="var(--ind-line)" strokeWidth="1" opacity={0.6} />
+            <line x1={0} y1={22} x2={240} y2={22} stroke="var(--ind-line)" strokeWidth="1" opacity={0.6} />
+            <path
+              d="M0,26 L24,22 L48,25 L72,18 L96,19 L120,13 L144,16 L168,12 L192,14 L216,10 L240,12 L240,34 L0,34 Z"
+              fill="var(--accent-hex)"
+              fillOpacity={0.14}
+            />
             <polyline
               fill="none"
-              stroke="#22d3ee"
-              strokeWidth="2"
+              stroke="var(--accent-hex)"
+              strokeWidth="1.8"
               points="0,26 24,22 48,25 72,18 96,19 120,13 144,16 168,12 192,14 216,10 240,12"
             />
             <polyline
               fill="none"
-              stroke="#34d399"
-              strokeWidth="1.5"
-              strokeDasharray="3 3"
+              stroke="var(--ind-ok)"
+              strokeWidth="1.4"
+              strokeDasharray="3 2"
               points="0,18 30,17 60,18 90,15 120,16 150,15 180,14 210,15 240,14"
             />
           </svg>
-          <div className="flex items-center justify-between text-[10px]">
-            <span className="font-mono text-amber-300">
+          <div className="flex items-center justify-between text-[10.5px]">
+            <span className="ind-mono" style={{ color: "var(--ind-warn)" }}>
               {m.temp ? pvTemp : ""} {m.bat ? `· ${pvBat}` : ""}
             </span>
             <span
-              className="px-2 py-0.5 rounded font-semibold text-white"
+              className="px-2 py-0.5 rounded-[4px] ind-mono font-semibold text-white"
               style={{ backgroundColor: "var(--accent-hex)" }}
             >
               Trim RAM
@@ -373,68 +476,320 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
     if (settings.widgetStyle === "power") {
       return (
-        <div style={panelStyle} className="w-full max-w-[320px] rounded-xl border p-3.5 shadow-xl space-y-2.5">
+        <div
+          style={{ ...panelStyle, borderTopColor: "var(--ind-ok)" }}
+          className="w-full max-w-[320px] rounded-[8px] border border-t-[2.5px] p-3.5 space-y-2.5"
+        >
           <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold text-emerald-400 flex items-center gap-1.5">
-              <Zap className="w-3.5 h-3.5" /> POWER &amp; THERMAL
+            <span className="ind-head text-[var(--ind-ink)] flex items-center gap-1.5">
+              <Zap className="w-3.5 h-3.5" style={{ color: "var(--ind-ok)" }} /> POWER &amp; THERMAL
             </span>
-            <span className="text-[10px] font-mono text-slate-300">{pvBat}</span>
+            <span className="ind-mono text-[10.5px] text-[var(--ind-ink-2)]">{pvBat}</span>
           </div>
           <div className="grid grid-cols-2 gap-2">
-            <div className="rounded-lg bg-slate-950/60 border border-slate-800 p-2">
-              <div className="text-[9px] text-slate-400">{en ? "Power Draw" : "Daya Watt"}</div>
-              <div className="text-sm font-bold text-amber-300 tabular-nums">12.4 W</div>
+            <div className="rounded-[5px] bg-[var(--ind-rail)] border border-[var(--ind-line)] p-2">
+              <div className="ind-head text-[9px]">{en ? "Power Draw" : "Daya Watt"}</div>
+              <div
+                className="ind-mono text-[13px] font-bold mt-0.5"
+                style={{ color: "var(--accent-hex)" }}
+              >
+                12.4 W
+              </div>
             </div>
-            <div className="rounded-lg bg-slate-950/60 border border-slate-800 p-2">
-              <div className="text-[9px] text-slate-400">{en ? "Primary Temp" : "Suhu Utama"}</div>
-              <div className="text-sm font-bold text-cyan-300 tabular-nums">{pvTemp}</div>
+            <div className="rounded-[5px] bg-[var(--ind-rail)] border border-[var(--ind-line)] p-2">
+              <div className="ind-head text-[9px]">{en ? "Primary Temp" : "Suhu Utama"}</div>
+              <div
+                className="ind-mono text-[13px] font-bold mt-0.5"
+                style={{ color: "var(--ind-warn)" }}
+              >
+                {pvTemp}
+              </div>
             </div>
           </div>
-          <div className="flex items-center justify-between text-[10px] text-slate-400 font-mono">
+          <div className="flex items-center justify-between text-[10px] text-[var(--ind-muted)] ind-mono">
             <span>Balanced</span>
-            <span>{m.cpu ? `CPU ${pvCpu}` : ""} {m.ram ? `· RAM ${pvRam}` : ""}</span>
+            <span>
+              {m.cpu ? `CPU ${pvCpu}` : ""} {m.ram ? `· RAM ${pvRam}` : ""}
+            </span>
+          </div>
+        </div>
+      );
+    }
+
+    if (settings.widgetStyle === "clock") {
+      const now = new Date();
+      const hh = String(now.getHours()).padStart(2, "0");
+      const mm = String(now.getMinutes()).padStart(2, "0");
+      const ss = String(now.getSeconds()).padStart(2, "0");
+      return (
+        <div
+          style={{ ...panelStyle, borderTopColor: "var(--accent-hex)" }}
+          className="w-full max-w-[320px] rounded-[8px] border border-t-[2.5px] p-3.5 space-y-2.5"
+        >
+          {settings.widgetShowHeader !== false && (
+            <div className="flex items-center justify-between text-[10.5px] ind-head text-[var(--ind-ink)]">
+              <span className="flex items-center gap-1.5">
+                <Clock className="w-3.5 h-3.5" style={{ color: "var(--accent-hex)" }} />
+                {en ? "DESKTOP CLOCK" : "JAM DESKTOP"}
+              </span>
+              <LedDot color="var(--ind-ok)" />
+            </div>
+          )}
+          <div className="flex items-baseline justify-between gap-2">
+            <div className="ind-mono text-[28px] font-bold text-[var(--ind-ink)] leading-none">
+              {hh}
+              <span style={{ color: "var(--accent-hex)" }}>:</span>
+              {mm}
+              <span className="text-[14px] text-[var(--ind-muted)] ml-1">{ss}</span>
+            </div>
+            <span className="ind-mono text-[10px] text-[var(--ind-muted)] uppercase">
+              {now.toLocaleDateString(en ? "en-US" : "id-ID", {
+                weekday: "short",
+                day: "numeric",
+                month: "short",
+              })}
+            </span>
+          </div>
+          <div className="grid grid-cols-4 gap-1.5 ind-mono text-[10px]">
+            <div className="rounded-[4px] bg-[var(--ind-rail)] border border-[var(--ind-line)] px-2 py-1">
+              <div className="text-[8.5px] text-[var(--ind-muted)]">CPU</div>
+              <div className="font-bold" style={{ color: "var(--accent-hex)" }}>
+                {pvCpu}
+              </div>
+            </div>
+            <div className="rounded-[4px] bg-[var(--ind-rail)] border border-[var(--ind-line)] px-2 py-1">
+              <div className="text-[8.5px] text-[var(--ind-muted)]">RAM</div>
+              <div className="font-bold" style={{ color: "var(--ind-ok)" }}>
+                {pvRam}
+              </div>
+            </div>
+            <div className="rounded-[4px] bg-[var(--ind-rail)] border border-[var(--ind-line)] px-2 py-1">
+              <div className="text-[8.5px] text-[var(--ind-muted)]">{en ? "TMP" : "SUH"}</div>
+              <div className="font-bold" style={{ color: "var(--ind-warn)" }}>
+                {pvTemp}
+              </div>
+            </div>
+            <div className="rounded-[4px] bg-[var(--ind-rail)] border border-[var(--ind-line)] px-2 py-1">
+              <div className="text-[8.5px] text-[var(--ind-muted)]">BAT</div>
+              <div className="font-bold text-[var(--ind-ink)]">{pvBat}</div>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    if (settings.widgetStyle === "gauges") {
+      const miniGauge = (lbl: string, pct: number, color: string) => {
+        const arc = Math.PI * 24;
+        const off = arc * (1 - Math.min(100, Math.max(0, pct)) / 100);
+        return (
+          <div className="rounded-[5px] bg-[var(--ind-rail)] border border-[var(--ind-line)] p-2 flex flex-col items-center">
+            <span className="ind-head text-[8.5px]">{lbl}</span>
+            <svg viewBox="0 0 64 38" className="w-full h-9 block">
+              <path
+                d="M 8 34 A 24 24 0 0 1 56 34"
+                fill="none"
+                stroke="var(--ind-seg-off)"
+                strokeWidth="5"
+              />
+              <path
+                d="M 8 34 A 24 24 0 0 1 56 34"
+                fill="none"
+                stroke={color}
+                strokeWidth="5"
+                strokeDasharray={arc}
+                strokeDashoffset={off}
+              />
+            </svg>
+            <span className="ind-mono text-[11px] font-bold" style={{ color }}>
+              {Math.round(pct)}%
+            </span>
+          </div>
+        );
+      };
+      return (
+        <div
+          style={{ ...panelStyle, borderTopColor: "var(--accent-hex)" }}
+          className="w-full max-w-[356px] rounded-[8px] border border-t-[2.5px] p-3.5 space-y-2.5"
+        >
+          {settings.widgetShowHeader !== false && (
+            <div className="flex items-center justify-between ind-head text-[var(--ind-ink)]">
+              <span className="flex items-center gap-1.5">
+                <Gauge className="w-3.5 h-3.5" style={{ color: "var(--accent-hex)" }} />
+                {en ? "INSTRUMENT GAUGES" : "PANEL INSTRUMEN"}
+              </span>
+              <LedDot color="var(--ind-ok)" />
+            </div>
+          )}
+          <div className="grid grid-cols-3 gap-2">
+            {miniGauge("CPU", snapshot?.cpuUsage ?? 24, "var(--accent-hex)")}
+            {miniGauge("RAM", snapshot?.memoryPercent ?? 58, "var(--ind-ok)")}
+            {miniGauge("GPU", snapshot?.gpu?.utilizationPercent ?? 18, "var(--ind-ink)")}
+          </div>
+          <div className="flex items-center justify-between text-[10px] ind-mono text-[var(--ind-muted)]">
+            <span>NET {pvNet}</span>
+            <span>DISK {pvDisk}</span>
+          </div>
+        </div>
+      );
+    }
+
+    if (settings.widgetStyle === "net") {
+      return (
+        <div
+          style={{ ...panelStyle, borderTopColor: "var(--accent-hex)" }}
+          className="w-full max-w-[336px] rounded-[8px] border border-t-[2.5px] p-3.5 space-y-2.5"
+        >
+          {settings.widgetShowHeader !== false && (
+            <div className="flex items-center justify-between ind-head text-[var(--ind-ink)]">
+              <span className="flex items-center gap-1.5">
+                <Wifi className="w-3.5 h-3.5" style={{ color: "var(--accent-hex)" }} />
+                {en ? "NETWORK & DISK" : "JARINGAN & DISK"}
+              </span>
+              <LedDot color="var(--ind-ok)" />
+            </div>
+          )}
+          <div className="grid grid-cols-2 gap-2 ind-mono">
+            <div className="rounded-[5px] bg-[var(--ind-rail)] border border-[var(--ind-line)] p-2">
+              <div className="text-[9px] text-[var(--ind-muted)]">↓ RX</div>
+              <div className="text-[12px] font-bold" style={{ color: "var(--accent-hex)" }}>
+                {snapshot ? formatSpeed(snapshot.netRxBytesPerSec) : "840 KB/s"}
+              </div>
+            </div>
+            <div className="rounded-[5px] bg-[var(--ind-rail)] border border-[var(--ind-line)] p-2">
+              <div className="text-[9px] text-[var(--ind-muted)]">↑ TX</div>
+              <div className="text-[12px] font-bold" style={{ color: "var(--ind-ok)" }}>
+                {snapshot ? formatSpeed(snapshot.netTxBytesPerSec) : "120 KB/s"}
+              </div>
+            </div>
+          </div>
+          <svg
+            viewBox="0 0 240 34"
+            className="w-full h-8 rounded-[4px] bg-[var(--ind-rail)] border border-[var(--ind-line)] block"
+          >
+            <path
+              d="M0,28 L24,22 L48,26 L72,14 L96,20 L120,10 L144,18 L168,12 L192,19 L216,11 L240,16 L240,34 L0,34 Z"
+              fill="var(--accent-hex)"
+              fillOpacity={0.14}
+            />
+            <polyline
+              fill="none"
+              stroke="var(--accent-hex)"
+              strokeWidth="1.6"
+              points="0,28 24,22 48,26 72,14 96,20 120,10 144,18 168,12 192,19 216,11 240,16"
+            />
+            <polyline
+              fill="none"
+              stroke="var(--ind-ok)"
+              strokeWidth="1.3"
+              strokeDasharray="3 2"
+              points="0,24 30,25 60,21 90,23 120,18 150,22 180,20 210,23 240,21"
+            />
+          </svg>
+        </div>
+      );
+    }
+
+    if (settings.widgetStyle === "vertical") {
+      const now = new Date();
+      return (
+        <div
+          style={{ ...panelStyle, borderLeftColor: "var(--accent-hex)" }}
+          className="w-[176px] rounded-[8px] border border-l-[3px] p-3 space-y-2.5 ind-mono"
+        >
+          {settings.widgetShowHeader !== false && (
+            <div className="flex items-center justify-between text-[10px] font-bold text-[var(--ind-ink)]">
+              <span>DOCK</span>
+              <LedDot color="var(--ind-ok)" />
+            </div>
+          )}
+          <div className="text-center border-b border-[var(--ind-line)] pb-2">
+            <div className="text-[20px] font-bold text-[var(--ind-ink)] leading-none">
+              {String(now.getHours()).padStart(2, "0")}
+              <span style={{ color: "var(--accent-hex)" }}>:</span>
+              {String(now.getMinutes()).padStart(2, "0")}
+            </div>
+            <div className="text-[9.5px] text-[var(--ind-muted)] mt-1">
+              {pvTemp} · {pvBat}
+            </div>
+          </div>
+          <div className="space-y-1.5 text-[10px]">
+            <div className="flex justify-between">
+              <span className="text-[var(--ind-muted)]">CPU</span>
+              <span className="font-bold" style={{ color: "var(--accent-hex)" }}>
+                {pvCpu}
+              </span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-[var(--ind-muted)]">RAM</span>
+              <span className="font-bold" style={{ color: "var(--ind-ok)" }}>
+                {pvRam}
+              </span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-[var(--ind-muted)]">GPU</span>
+              <span className="font-bold text-[var(--ind-ink)]">{pvGpu}</span>
+            </div>
+          </div>
+          <div
+            className="w-full py-1 rounded-[4px] text-center text-[9.5px] font-bold text-white"
+            style={{ backgroundColor: "var(--accent-hex)" }}
+          >
+            TRIM RAM
           </div>
         </div>
       );
     }
 
     return (
-      <div style={panelStyle} className="w-full max-w-[326px] rounded-xl border p-3.5 shadow-xl space-y-2.5">
-        <div className="flex items-center justify-between text-[11px] font-semibold text-slate-200">
+      <div
+        style={{ ...panelStyle, borderTopColor: "var(--accent-hex)" }}
+        className="w-full max-w-[326px] rounded-[8px] border border-t-[2.5px] p-3.5 space-y-2.5"
+      >
+        <div className="flex items-center justify-between text-[11px] font-semibold text-[var(--ind-ink)]">
           <span className="flex items-center gap-1.5">
-            <span className="w-2 h-2 rounded-full bg-emerald-400" />
+            <LedDot color="var(--ind-ok)" />
             {snapshot?.hostname || "MyDevice"}
           </span>
-          {m.bat && <span className="font-mono text-[10px] text-emerald-400">{pvBat}</span>}
+          {m.bat && (
+            <span className="ind-mono text-[10.5px]" style={{ color: "var(--ind-ok)" }}>
+              {pvBat}
+            </span>
+          )}
         </div>
         <div className="grid grid-cols-2 gap-2">
           {m.cpu && (
-            <div className="rounded-lg bg-slate-950/60 border border-slate-800 px-2.5 py-1.5">
-              <div className="text-[9px] text-slate-400">CPU</div>
-              <div className="text-sm font-bold text-slate-100 tabular-nums">{pvCpu}</div>
+            <div className="rounded-[5px] bg-[var(--ind-rail)] border border-[var(--ind-line)] px-2.5 py-1.5">
+              <div className="ind-head text-[9px]">CPU</div>
+              <div className="ind-mono text-[13px] font-bold text-[var(--ind-ink)]">{pvCpu}</div>
             </div>
           )}
           {m.ram && (
-            <div className="rounded-lg bg-slate-950/60 border border-slate-800 px-2.5 py-1.5">
-              <div className="text-[9px] text-slate-400">RAM</div>
-              <div className="text-sm font-bold text-slate-100 tabular-nums">{pvRam}</div>
+            <div className="rounded-[5px] bg-[var(--ind-rail)] border border-[var(--ind-line)] px-2.5 py-1.5">
+              <div className="ind-head text-[9px]">RAM</div>
+              <div className="ind-mono text-[13px] font-bold text-[var(--ind-ink)]">{pvRam}</div>
             </div>
           )}
           {m.gpu && (
-            <div className="rounded-lg bg-slate-950/60 border border-slate-800 px-2.5 py-1.5">
-              <div className="text-[9px] text-slate-400">GPU</div>
-              <div className="text-sm font-bold text-slate-100 tabular-nums">{pvGpu}</div>
+            <div className="rounded-[5px] bg-[var(--ind-rail)] border border-[var(--ind-line)] px-2.5 py-1.5">
+              <div className="ind-head text-[9px]">GPU</div>
+              <div className="ind-mono text-[13px] font-bold text-[var(--ind-ink)]">{pvGpu}</div>
             </div>
           )}
           {m.temp && (
-            <div className="rounded-lg bg-slate-950/60 border border-slate-800 px-2.5 py-1.5">
-              <div className="text-[9px] text-slate-400">Temp</div>
-              <div className="text-sm font-bold text-amber-300 tabular-nums">{pvTemp}</div>
+            <div className="rounded-[5px] bg-[var(--ind-rail)] border border-[var(--ind-line)] px-2.5 py-1.5">
+              <div className="ind-head text-[9px]">Temp</div>
+              <div
+                className="ind-mono text-[13px] font-bold"
+                style={{ color: "var(--ind-warn)" }}
+              >
+                {pvTemp}
+              </div>
             </div>
           )}
         </div>
         {(m.net || m.disk) && (
-          <div className="flex items-center justify-between text-[10px] font-mono text-slate-400">
+          <div className="flex items-center justify-between text-[10px] ind-mono text-[var(--ind-muted)]">
             <span>{m.net ? `NET ${pvNet}` : ""}</span>
             <span>{m.disk ? `DISK ${pvDisk}` : ""}</span>
           </div>
@@ -444,230 +799,558 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   };
 
   return (
-    <div className="space-y-5 pb-8">
+    <div className="space-y-4 pb-8">
       {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="space-y-3">
         <div>
-          <h1 className="text-xl font-bold text-slate-50">
+          <div className="ind-mono text-[10px] font-bold tracking-[0.12em] uppercase text-[var(--ind-muted)]">
+            MYDEVICE / APPLICATION SETTINGS
+          </div>
+          <h1 className="text-[20px] font-bold text-[var(--ind-ink)] tracking-tight mt-0.5">
             {en ? "Application Settings" : "Pengaturan Aplikasi"}
           </h1>
-          <p className="text-xs text-slate-400 mt-0.5">
+          <p className="text-[12px] text-[var(--ind-muted)] mt-0.5">
             {en
               ? "Customize appearance, tray behavior, Mini HUD Widget Studio, alerts, and local data."
               : "Atur tampilan, perilaku tray, Mini HUD Widget Studio, notifikasi alert, dan data lokal."}
           </p>
         </div>
-      </div>
 
-      {/* Horizontal Tab Bar */}
-      <div className="flex flex-wrap gap-1.5 border-b border-slate-800/80 pb-2">
-        {tabs.map((tab) => {
-          const Icon = tab.icon;
-          const active = activeTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => setActiveTab(tab.id)}
-              className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold transition cursor-pointer ${
-                active
-                  ? "bg-slate-800 text-slate-50 border border-slate-700"
-                  : "text-slate-400 hover:text-slate-100 hover:bg-slate-900 border border-transparent"
-              }`}
-            >
-              <Icon className="w-3.5 h-3.5" />
-              {tab.label}
-            </button>
-          );
-        })}
+        {/* Underline Tab Bar */}
+        <div className="flex items-center gap-1 overflow-x-auto border-b border-[var(--ind-line)]">
+          {tabs.map((tab) => {
+            const Icon = tab.icon;
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveTab(tab.id)}
+                className={`relative inline-flex items-center gap-1.5 px-3.5 py-2.5 text-[12px] whitespace-nowrap transition cursor-pointer ${
+                  active
+                    ? "font-semibold text-[var(--ind-ink)]"
+                    : "font-medium text-[var(--ind-muted)] hover:text-[var(--ind-ink-2)]"
+                }`}
+              >
+                <span style={active ? { color: "var(--accent-hex)" } : undefined}>
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
+                </span>
+                {tab.label}
+                {active && (
+                  <span
+                    className="absolute left-0 right-0 bottom-0 h-[2.5px]"
+                    style={{ backgroundColor: "var(--accent-hex)" }}
+                  />
+                )}
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       {/* TAB 1: GENERAL & APPEARANCE */}
       {activeTab === "general" && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-5 space-y-4">
-            <h2 className="text-sm font-bold text-slate-100 flex items-center gap-2">
-              <Sun className="w-4 h-4 text-amber-400" />
-              {en ? "Theme & Accent Color" : "Tema & Warna Aksen"}
-            </h2>
-            <div className="flex items-center justify-between gap-3 rounded-xl bg-slate-950/70 border border-slate-800 p-3.5">
-              <div>
-                <p className="text-xs font-semibold text-slate-100">
-                  {en ? "Light Mode" : "Mode Terang (Light Mode)"}
-                </p>
-                <p className="text-[11px] text-slate-400">
-                  {en ? "Switch between dark and light workspace." : "Ganti antara tema gelap dan terang."}
-                </p>
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div className="ind-mod p-4 space-y-3.5">
+              <h2 className="ind-head text-[var(--ind-ink)] flex items-center gap-2">
+                <Sun className="w-3.5 h-3.5" style={{ color: "var(--ind-warn)" }} />
+                {en ? "Theme, Surface & Accent Color" : "Tema, Material & Warna Aksen"}
+              </h2>
+              <div className="flex items-center justify-between gap-3 rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] p-3.5">
+                <div>
+                  <p className="text-[12px] font-semibold text-[var(--ind-ink)]">
+                    {en ? "Light Mode" : "Mode Terang (Light Mode)"}
+                  </p>
+                  <p className="text-[11px] text-[var(--ind-muted)]">
+                    {en
+                      ? "Switch between dark and light workspace."
+                      : "Ganti antara tema gelap dan terang."}
+                  </p>
+                </div>
+                <ToggleSwitch
+                  checked={settings.lightMode}
+                  onToggle={() => onChange((prev) => ({ ...prev, lightMode: !prev.lightMode }))}
+                />
               </div>
-              <ToggleSwitch
-                checked={settings.lightMode}
-                onToggle={() => onChange((prev) => ({ ...prev, lightMode: !prev.lightMode }))}
-              />
+
+              <div className="space-y-1.5">
+                <span className="ind-head text-[9.5px] block">
+                  {en ? "Surface Material" : "Material Permukaan"}
+                </span>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(
+                    [
+                      { id: "default", label: settings.lightMode ? "Aluminum" : "Obsidian" },
+                      { id: "oled", label: settings.lightMode ? "Pure White" : "Carbon OLED" },
+                      { id: "warm", label: settings.lightMode ? "Warm Paper" : "Warm Graphite" },
+                    ] as { id: SurfacePreset; label: string }[]
+                  ).map((opt) => {
+                    const active = (settings.surfacePreset || "default") === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => onChange((prev) => ({ ...prev, surfacePreset: opt.id }))}
+                        className={`py-2 px-2 rounded-[5px] border ind-mono text-[10.5px] font-semibold cursor-pointer transition ${
+                          active
+                            ? "bg-[var(--ind-mod-2)] border-[var(--ind-line-strong)] border-t-[2px] text-[var(--ind-ink)]"
+                            : "bg-[var(--ind-rail)] border-[var(--ind-line)] text-[var(--ind-muted)] hover:text-[var(--ind-ink)]"
+                        }`}
+                        style={active ? { borderTopColor: "var(--accent-hex)" } : undefined}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                {ACCENT_OPTIONS.map((opt) => {
+                  const selected = !settings.customAccentHex && settings.theme === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() =>
+                        onChange((prev) => ({
+                          ...prev,
+                          theme: opt.id,
+                          customAccentHex: null,
+                        }))
+                      }
+                      className={`flex items-center gap-2.5 px-3 py-2 rounded-[6px] border text-[11.5px] font-semibold transition cursor-pointer ${
+                        selected
+                          ? "bg-[var(--ind-mod-2)] border-[var(--ind-line-strong)] border-l-[3px] text-[var(--ind-ink)]"
+                          : "bg-[var(--ind-rail)] border-[var(--ind-line)] text-[var(--ind-ink-2)] hover:border-[var(--ind-line-strong)]"
+                      }`}
+                      style={selected ? { borderLeftColor: opt.hex } : undefined}
+                    >
+                      <span
+                        className="w-3.5 h-3.5 rounded-[2px] shrink-0 border border-white/20"
+                        style={{ backgroundColor: opt.hex }}
+                      />
+                      <span className="truncate">{opt.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex items-center justify-between gap-3 rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] p-3">
+                <div>
+                  <p className="text-[12px] font-semibold text-[var(--ind-ink)]">
+                    {en ? "Custom Accent Color" : "Warna Aksen Kustom (Hex)"}
+                  </p>
+                  <p className="text-[10.5px] text-[var(--ind-muted)] ind-mono">
+                    {settings.customAccentHex
+                      ? settings.customAccentHex.toUpperCase()
+                      : en
+                      ? "Using preset palette"
+                      : "Memakai warna preset"}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="color"
+                    value={
+                      settings.customAccentHex ||
+                      ACCENT_OPTIONS.find((a) => a.id === settings.theme)?.hex ||
+                      "#ea580c"
+                    }
+                    onChange={(e) =>
+                      onChange((prev) => ({ ...prev, customAccentHex: e.target.value }))
+                    }
+                    className="w-8 h-7 rounded-[4px] border border-[var(--ind-line-strong)] bg-transparent cursor-pointer"
+                  />
+                  {settings.customAccentHex && (
+                    <button
+                      type="button"
+                      onClick={() => onChange((prev) => ({ ...prev, customAccentHex: null }))}
+                      className="ind-act-btn px-2 py-1 rounded-[4px] ind-mono text-[10px] font-semibold cursor-pointer"
+                    >
+                      Reset
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-3 rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] p-3.5">
+                <div>
+                  <p className="text-[12px] font-semibold text-[var(--ind-ink)]">
+                    {en ? "Interface Language" : "Bahasa Antarmuka"}
+                  </p>
+                  <p className="text-[11px] text-[var(--ind-muted)]">
+                    {en
+                      ? "Applies to UI, tray menu, and backend messages."
+                      : "Berlaku untuk UI, menu tray, dan pesan sistem."}
+                  </p>
+                </div>
+                <div className="flex rounded-[5px] bg-[var(--ind-mod)] border border-[var(--ind-line-strong)] p-0.5 ind-mono text-[11px] font-semibold">
+                  {(["id", "en"] as const).map((lng) => (
+                    <button
+                      key={lng}
+                      type="button"
+                      onClick={() => onChange((prev) => ({ ...prev, language: lng }))}
+                      className={`px-3 py-1 rounded-[3px] uppercase cursor-pointer transition ${
+                        settings.language === lng
+                          ? "text-white"
+                          : "text-[var(--ind-muted)] hover:text-[var(--ind-ink)]"
+                      }`}
+                      style={
+                        settings.language === lng
+                          ? { backgroundColor: "var(--accent-hex)" }
+                          : undefined
+                      }
+                    >
+                      {lng}
+                    </button>
+                  ))}
+                </div>
+              </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-2">
-              {ACCENT_OPTIONS.map((opt) => {
-                const selected = settings.theme === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => onChange((prev) => ({ ...prev, theme: opt.id }))}
-                    className={`flex items-center gap-2.5 px-3 py-2.5 rounded-xl border text-xs font-semibold transition cursor-pointer ${
-                      selected
-                        ? "bg-slate-800 border-slate-500 text-slate-50"
-                        : "bg-slate-950/70 border-slate-800 text-slate-300 hover:bg-slate-800/50"
-                    }`}
-                  >
-                    <span
-                      className="w-4 h-4 rounded-full shrink-0 border border-white/20"
-                      style={{ backgroundColor: opt.hex }}
-                    />
-                    {opt.label}
-                  </button>
-                );
-              })}
-            </div>
+            <div className="ind-mod p-4 space-y-3.5">
+              <h2 className="ind-head text-[var(--ind-ink)] flex items-center gap-2">
+                <LayoutGrid className="w-3.5 h-3.5" style={{ color: "var(--accent-hex)" }} />
+                {en ? "Display & Startup Preferences" : "Preferensi Tampilan & Awal"}
+              </h2>
 
-            <div className="flex items-center justify-between gap-3 rounded-xl bg-slate-950/70 border border-slate-800 p-3.5">
-              <div>
-                <p className="text-xs font-semibold text-slate-100">
-                  {en ? "Interface Language" : "Bahasa Antarmuka"}
-                </p>
-                <p className="text-[11px] text-slate-400">
-                  {en ? "Applies to UI, tray menu, and backend messages." : "Berlaku untuk UI, menu tray, dan pesan sistem."}
-                </p>
+              <div className="rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] p-3.5 space-y-1.5">
+                <label className="text-[12px] font-semibold text-[var(--ind-ink)] block">
+                  {en ? "Default Startup Page" : "Halaman Awal Saat Dibuka"}
+                </label>
+                <select
+                  value={settings.defaultStartupPage}
+                  onChange={(e) =>
+                    onChange((prev) => ({
+                      ...prev,
+                      defaultStartupPage: e.target.value as StartupPageTab,
+                    }))
+                  }
+                  className="w-full rounded-[5px] bg-[var(--ind-mod)] border border-[var(--ind-line-strong)] px-3 py-2 text-[12px] text-[var(--ind-ink)] focus:outline-none focus:border-[var(--accent-hex)]"
+                >
+                  <option value="dashboard">Overview (Dashboard)</option>
+                  <option value="processes">Processes</option>
+                  <option value="health">Hardware Health</option>
+                  <option value="storage">Storage &amp; Clean</option>
+                  <option value="security">Security</option>
+                  <option value="tools">System Tools</option>
+                </select>
               </div>
-              <div className="flex rounded-lg bg-slate-900 border border-slate-700 p-0.5 text-xs font-semibold">
-                {(["id", "en"] as const).map((lng) => (
-                  <button
-                    key={lng}
-                    type="button"
-                    onClick={() => onChange((prev) => ({ ...prev, language: lng }))}
-                    className={`px-3 py-1 rounded-md uppercase cursor-pointer transition ${
-                      settings.language === lng
-                        ? "bg-cyan-600 text-white"
-                        : "text-slate-400 hover:text-slate-100"
-                    }`}
-                  >
-                    {lng}
-                  </button>
-                ))}
+
+              <div className="flex items-center justify-between gap-3 rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] p-3.5">
+                <div>
+                  <p className="text-[12px] font-semibold text-[var(--ind-ink)]">
+                    {en ? "Temperature Unit" : "Satuan Suhu"}
+                  </p>
+                  <p className="text-[11px] text-[var(--ind-muted)]">
+                    {en
+                      ? "Used on Dashboard, Health, and Widget."
+                      : "Dipakai di Dashboard, Health, dan Widget."}
+                  </p>
+                </div>
+                <div className="flex rounded-[5px] bg-[var(--ind-mod)] border border-[var(--ind-line-strong)] p-0.5 ind-mono text-[11px] font-semibold">
+                  {(["C", "F"] as TempUnit[]).map((u) => (
+                    <button
+                      key={u}
+                      type="button"
+                      onClick={() => onChange((prev) => ({ ...prev, tempUnit: u }))}
+                      className={`px-3 py-1 rounded-[3px] cursor-pointer transition ${
+                        settings.tempUnit === u
+                          ? "text-white"
+                          : "text-[var(--ind-muted)] hover:text-[var(--ind-ink)]"
+                      }`}
+                      style={
+                        settings.tempUnit === u
+                          ? { backgroundColor: "var(--accent-hex)" }
+                          : undefined
+                      }
+                    >
+                      °{u}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-3 rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] p-3.5">
+                <div>
+                  <p className="text-[12px] font-semibold text-[var(--ind-ink)]">
+                    {en ? "Compact Dashboard Mode" : "Mode Dashboard Ringkas"}
+                  </p>
+                  <p className="text-[11px] text-[var(--ind-muted)]">
+                    {en
+                      ? "Focus only on primary live metrics."
+                      : "Tampilkan kartu metrik inti agar lebih padat."}
+                  </p>
+                </div>
+                <ToggleSwitch
+                  checked={settings.compactMode}
+                  onToggle={() => onChange((prev) => ({ ...prev, compactMode: !prev.compactMode }))}
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-3 rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] p-3.5">
+                <div className="flex items-start gap-2.5">
+                  <Feather className="w-4 h-4 mt-0.5 shrink-0" style={{ color: "var(--ind-ok)" }} />
+                  <div>
+                    <p className="text-[12px] font-semibold text-[var(--ind-ink)]">
+                      {en ? "Low-RAM Mode (Lite Mode)" : "Mode Hemat RAM (Lite Mode)"}
+                    </p>
+                    <p className="text-[11px] text-[var(--ind-muted)]">
+                      {en
+                        ? "Polling ≥ 3.5s, disables blur/animations & trims WebView2 working set."
+                        : "Polling ≥ 3,5 dtk, matikan blur/animasi & pangkas memori WebView2."}
+                    </p>
+                  </div>
+                </div>
+                <ToggleSwitch
+                  checked={settings.liteMode}
+                  onToggle={() => onChange((prev) => ({ ...prev, liteMode: !prev.liteMode }))}
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-3 rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] p-3.5">
+                <div className="flex items-start gap-2.5">
+                  <EyeOff className="w-4 h-4 mt-0.5 shrink-0" style={{ color: "var(--ind-warn)" }} />
+                  <div>
+                    <p className="text-[12px] font-semibold text-[var(--ind-ink)]">
+                      {en ? "Default Privacy Mask (Specs)" : "Sensor Privasi Default (Spesifikasi)"}
+                    </p>
+                    <p className="text-[11px] text-[var(--ind-muted)]">
+                      {en
+                        ? "Hide Serial Number, IPv4, and MAC automatically when opening Specs."
+                        : "Otomatis sensor Serial Number, IPv4 & MAC saat membuka Spesifikasi."}
+                    </p>
+                  </div>
+                </div>
+                <ToggleSwitch
+                  checked={settings.defaultPrivacyMask}
+                  onToggle={() =>
+                    onChange((prev) => ({ ...prev, defaultPrivacyMask: !prev.defaultPrivacyMask }))
+                  }
+                />
               </div>
             </div>
           </div>
 
-          <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-5 space-y-4">
-            <h2 className="text-sm font-bold text-slate-100 flex items-center gap-2">
-              <LayoutGrid className="w-4 h-4 text-cyan-400" />
-              {en ? "Display & Startup Preferences" : "Preferensi Tampilan & Awal"}
+          {/* Sophistication & Aesthetics Studio */}
+          <div className="ind-mod p-4 space-y-4">
+            <h2 className="ind-head text-[var(--ind-ink)] flex items-center gap-2">
+              <SlidersHorizontal className="w-3.5 h-3.5" style={{ color: "var(--accent-hex)" }} />
+              {en
+                ? "Interface Aesthetics & Refinement"
+                : "Kecantikan & Kecanggihan Antarmuka"}
             </h2>
 
-            <div className="rounded-xl bg-slate-950/70 border border-slate-800 p-3.5 space-y-1.5">
-              <label className="text-xs font-semibold text-slate-100 block">
-                {en ? "Default Startup Page" : "Halaman Awal Saat Dibuka"}
-              </label>
-              <select
-                value={settings.defaultStartupPage}
-                onChange={(e) =>
-                  onChange((prev) => ({
-                    ...prev,
-                    defaultStartupPage: e.target.value as StartupPageTab,
-                  }))
-                }
-                className="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-slate-100 focus:outline-none"
-              >
-                <option value="dashboard">Overview (Dashboard)</option>
-                <option value="processes">Processes</option>
-                <option value="health">Hardware Health</option>
-                <option value="storage">Storage &amp; Clean</option>
-                <option value="security">Security</option>
-                <option value="tools">System Tools</option>
-              </select>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div className="rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] p-3 space-y-2">
+                <span className="ind-head text-[9.5px] block">
+                  {en ? "Corner Radius Style" : "Gaya Sudut Kartu"}
+                </span>
+                <div className="grid grid-cols-3 gap-1">
+                  {(
+                    [
+                      { id: "sharp", label: en ? "Sharp" : "Tajam" },
+                      { id: "standard", label: en ? "Standard" : "Standar" },
+                      { id: "soft", label: en ? "Soft" : "Lembut" },
+                    ] as { id: UiRadius; label: string }[]
+                  ).map((opt) => {
+                    const active = (settings.uiRadius || "standard") === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => onChange((prev) => ({ ...prev, uiRadius: opt.id }))}
+                        className={`py-1.5 rounded-[4px] border ind-mono text-[10.5px] font-semibold cursor-pointer transition ${
+                          active
+                            ? "text-white border-transparent"
+                            : "bg-[var(--ind-mod)] border-[var(--ind-line)] text-[var(--ind-muted)] hover:text-[var(--ind-ink)]"
+                        }`}
+                        style={active ? { backgroundColor: "var(--accent-hex)" } : undefined}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] p-3 space-y-2">
+                <span className="ind-head text-[9.5px] block">
+                  {en ? "Interface Scale" : "Skala Antarmuka"}
+                </span>
+                <div className="grid grid-cols-3 gap-1">
+                  {([90, 100, 110] as const).map((sc) => {
+                    const active = (settings.uiScale || 100) === sc;
+                    return (
+                      <button
+                        key={sc}
+                        type="button"
+                        onClick={() => onChange((prev) => ({ ...prev, uiScale: sc }))}
+                        className={`py-1.5 rounded-[4px] border ind-mono text-[10.5px] font-semibold cursor-pointer transition ${
+                          active
+                            ? "text-white border-transparent"
+                            : "bg-[var(--ind-mod)] border-[var(--ind-line)] text-[var(--ind-muted)] hover:text-[var(--ind-ink)]"
+                        }`}
+                        style={active ? { backgroundColor: "var(--accent-hex)" } : undefined}
+                      >
+                        {sc}%
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] p-3 space-y-2">
+                <span className="ind-head text-[9.5px] block">
+                  {en ? "Typography Style" : "Gaya Tipografi"}
+                </span>
+                <div className="grid grid-cols-3 gap-1">
+                  {(
+                    [
+                      { id: "default", label: en ? "Default" : "Standar" },
+                      { id: "mono", label: "Mono" },
+                      { id: "clean", label: en ? "Clean" : "Bersih" },
+                    ] as { id: UiFontStyle; label: string }[]
+                  ).map((opt) => {
+                    const active = (settings.uiFont || "default") === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => onChange((prev) => ({ ...prev, uiFont: opt.id }))}
+                        className={`py-1.5 rounded-[4px] border ind-mono text-[10.5px] font-semibold cursor-pointer transition ${
+                          active
+                            ? "text-white border-transparent"
+                            : "bg-[var(--ind-mod)] border-[var(--ind-line)] text-[var(--ind-muted)] hover:text-[var(--ind-ink)]"
+                        }`}
+                        style={active ? { backgroundColor: "var(--accent-hex)" } : undefined}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
             </div>
 
-            <div className="flex items-center justify-between gap-3 rounded-xl bg-slate-950/70 border border-slate-800 p-3.5">
-              <div>
-                <p className="text-xs font-semibold text-slate-100">
-                  {en ? "Temperature Unit" : "Satuan Suhu"}
-                </p>
-                <p className="text-[11px] text-slate-400">
-                  {en ? "Used on Dashboard, Health, and Widget." : "Dipakai di Dashboard, Health, dan Widget."}
-                </p>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div className="flex items-center justify-between gap-3 rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] p-3">
+                <div>
+                  <p className="text-[12px] font-semibold text-[var(--ind-ink)]">
+                    {en ? "Compact Sidebar Rail" : "Sidebar Mode Ringkas (Ikon Saja)"}
+                  </p>
+                  <p className="text-[10.5px] text-[var(--ind-muted)]">
+                    {en
+                      ? "Shrink left rail to icons for wider content space."
+                      : "Perkecil panel kiri jadi ikon agar ruang konten lebih luas."}
+                  </p>
+                </div>
+                <ToggleSwitch
+                  checked={Boolean(settings.sidebarCompact)}
+                  onToggle={() =>
+                    onChange((prev) => ({ ...prev, sidebarCompact: !prev.sidebarCompact }))
+                  }
+                />
               </div>
-              <div className="flex rounded-lg bg-slate-900 border border-slate-700 p-0.5 text-xs font-semibold">
-                {(["C", "F"] as TempUnit[]).map((u) => (
+
+              <div className="flex items-center justify-between gap-3 rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] p-3">
+                <div>
+                  <p className="text-[12px] font-semibold text-[var(--ind-ink)]">
+                    {en ? "Instrument Ruler Ticks" : "Skala Penggaris Instrumen"}
+                  </p>
+                  <p className="text-[10.5px] text-[var(--ind-muted)]">
+                    {en
+                      ? "Show precision calibration ticks on Overview bezels."
+                      : "Tampilkan garis kalibrasi halus di bezel kartu Overview."}
+                  </p>
+                </div>
+                <ToggleSwitch
+                  checked={settings.showInstrumentTicks !== false}
+                  onToggle={() =>
+                    onChange((prev) => ({
+                      ...prev,
+                      showInstrumentTicks: prev.showInstrumentTicks === false,
+                    }))
+                  }
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-3 rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] p-3">
+                <div>
+                  <p className="text-[12px] font-semibold text-[var(--ind-ink)]">
+                    {en ? "Bottom Live Status Bar" : "Tampilkan Live Status Bar Bawah"}
+                  </p>
+                  <p className="text-[10.5px] text-[var(--ind-muted)]">
+                    {en
+                      ? "Hide for an ultra-minimal borderless workspace."
+                      : "Sembunyikan jika ingin tampilan lebih minimalis."}
+                  </p>
+                </div>
+                <ToggleSwitch
+                  checked={settings.showStatusBar !== false}
+                  onToggle={() =>
+                    onChange((prev) => ({
+                      ...prev,
+                      showStatusBar: prev.showStatusBar === false,
+                    }))
+                  }
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-3 rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] p-3">
+                <div>
+                  <p className="text-[12px] font-semibold text-[var(--ind-ink)]">
+                    {en ? "Reduced Motion" : "Kurangi Animasi UI"}
+                  </p>
+                  <p className="text-[10.5px] text-[var(--ind-muted)]">
+                    {en
+                      ? "Snappy zero-delay transitions for maximum responsiveness."
+                      : "Transisi instan tanpa animasi agar terasa makin responsif."}
+                  </p>
+                </div>
+                <ToggleSwitch
+                  checked={Boolean(settings.reducedMotion)}
+                  onToggle={() =>
+                    onChange((prev) => ({ ...prev, reducedMotion: !prev.reducedMotion }))
+                  }
+                />
+              </div>
+
+              <div className="md:col-span-2 flex flex-wrap items-center justify-between gap-3 rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] p-3">
+                <div className="flex items-start gap-2.5">
+                  <Volume2 className="w-4 h-4 mt-0.5 shrink-0" style={{ color: "var(--accent-hex)" }} />
+                  <div>
+                    <p className="text-[12px] font-semibold text-[var(--ind-ink)]">
+                      {en ? "Alert Audio Chime" : "Bunyi Notifikasi Alert (Chime)"}
+                    </p>
+                    <p className="text-[10.5px] text-[var(--ind-muted)]">
+                      {en
+                        ? "Play a subtle hardware tone on alerts (automatically muted in Focus Mode)."
+                        : "Putar nada instrumen lembut saat ada alert (otomatis senyap di Focus Mode)."}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2.5">
                   <button
-                    key={u}
                     type="button"
-                    onClick={() => onChange((prev) => ({ ...prev, tempUnit: u }))}
-                    className={`px-3 py-1 rounded-md cursor-pointer transition ${
-                      settings.tempUnit === u
-                        ? "bg-cyan-600 text-white"
-                        : "text-slate-400 hover:text-slate-100"
-                    }`}
+                    onClick={() => playAlertChime("warning")}
+                    className="ind-act-btn px-2.5 py-1 rounded-[4px] ind-mono text-[10.5px] font-semibold cursor-pointer"
                   >
-                    °{u}
+                    {en ? "Test Sound" : "Tes Bunyi"}
                   </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="flex items-center justify-between gap-3 rounded-xl bg-slate-950/70 border border-slate-800 p-3.5">
-              <div>
-                <p className="text-xs font-semibold text-slate-100">
-                  {en ? "Compact Dashboard Mode" : "Mode Dashboard Ringkas"}
-                </p>
-                <p className="text-[11px] text-slate-400">
-                  {en ? "Focus only on primary live metrics." : "Tampilkan kartu metrik inti agar lebih padat."}
-                </p>
-              </div>
-              <ToggleSwitch
-                checked={settings.compactMode}
-                onToggle={() => onChange((prev) => ({ ...prev, compactMode: !prev.compactMode }))}
-              />
-            </div>
-
-            <div className="flex items-center justify-between gap-3 rounded-xl bg-slate-950/70 border border-slate-800 p-3.5">
-              <div className="flex items-start gap-2.5">
-                <Feather className="w-4 h-4 text-emerald-400 mt-0.5 shrink-0" />
-                <div>
-                  <p className="text-xs font-semibold text-slate-100">
-                    {en ? "Low-RAM Mode (Lite Mode)" : "Mode Hemat RAM (Lite Mode)"}
-                  </p>
-                  <p className="text-[11px] text-slate-400">
-                    {en
-                      ? "Polling ≥ 3.5s, disables blur/animations & trims WebView2 working set."
-                      : "Polling ≥ 3,5 dtk, matikan blur/animasi & pangkas memori WebView2."}
-                  </p>
+                  <ToggleSwitch
+                    checked={Boolean(settings.alertSoundEnabled)}
+                    onToggle={() =>
+                      onChange((prev) => ({
+                        ...prev,
+                        alertSoundEnabled: !prev.alertSoundEnabled,
+                      }))
+                    }
+                  />
                 </div>
               </div>
-              <ToggleSwitch
-                checked={settings.liteMode}
-                onToggle={() => onChange((prev) => ({ ...prev, liteMode: !prev.liteMode }))}
-              />
-            </div>
-
-            <div className="flex items-center justify-between gap-3 rounded-xl bg-slate-950/70 border border-slate-800 p-3.5">
-              <div className="flex items-start gap-2.5">
-                <EyeOff className="w-4 h-4 text-amber-400 mt-0.5 shrink-0" />
-                <div>
-                  <p className="text-xs font-semibold text-slate-100">
-                    {en ? "Default Privacy Mask (Specs)" : "Sensor Privasi Default (Spesifikasi)"}
-                  </p>
-                  <p className="text-[11px] text-slate-400">
-                    {en
-                      ? "Hide Serial Number, IPv4, and MAC automatically when opening Specs."
-                      : "Otomatis sensor Serial Number, IPv4 & MAC saat membuka Spesifikasi."}
-                  </p>
-                </div>
-              </div>
-              <ToggleSwitch
-                checked={settings.defaultPrivacyMask}
-                onToggle={() =>
-                  onChange((prev) => ({ ...prev, defaultPrivacyMask: !prev.defaultPrivacyMask }))
-                }
-              />
             </div>
           </div>
         </div>
@@ -676,18 +1359,18 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       {/* TAB 2: STARTUP & TRAY */}
       {activeTab === "startup" && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-5 space-y-4">
-            <h2 className="text-sm font-bold text-slate-100 flex items-center gap-2">
-              <Power className="w-4 h-4 text-emerald-400" />
+          <div className="ind-mod p-4 space-y-3.5">
+            <h2 className="ind-head text-[var(--ind-ink)] flex items-center gap-2">
+              <Power className="w-3.5 h-3.5" style={{ color: "var(--ind-ok)" }} />
               {en ? "Startup & Window Behavior" : "Startup & Perilaku Jendela"}
             </h2>
 
-            <div className="flex items-center justify-between gap-3 rounded-xl bg-slate-950/70 border border-slate-800 p-3.5">
+            <div className="flex items-center justify-between gap-3 rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] p-3.5">
               <div>
-                <p className="text-xs font-semibold text-slate-100">
+                <p className="text-[12px] font-semibold text-[var(--ind-ink)]">
                   {en ? "Start with Windows" : "Jalankan Otomatis Saat Windows Menyala"}
                 </p>
-                <p className="text-[11px] text-slate-400">
+                <p className="text-[11px] text-[var(--ind-muted)]">
                   {en
                     ? "Launches quietly in the background (--minimized)."
                     : "Berjalan ringan di latar belakang (--minimized)."}
@@ -696,42 +1379,46 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               <ToggleSwitch checked={autostart} disabled={savingAuto} onToggle={handleToggleAutostart} />
             </div>
 
-            <div className="rounded-xl bg-slate-950/70 border border-slate-800 p-3.5 space-y-2">
-              <p className="text-xs font-semibold text-slate-100">
+            <div className="rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] p-3.5 space-y-2">
+              <p className="text-[12px] font-semibold text-[var(--ind-ink)]">
                 {en ? "Close Button (X) Action" : "Aksi Tombol Tutup (X)"}
               </p>
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
                   onClick={() => onChange((prev) => ({ ...prev, closeToTray: true }))}
-                  className={`px-3 py-2 rounded-xl border text-xs font-semibold cursor-pointer transition ${
+                  className={`px-3 py-2 rounded-[5px] border text-[11.5px] font-semibold cursor-pointer transition ${
                     settings.closeToTray
-                      ? "bg-cyan-500/15 border-cyan-500/45 text-cyan-300"
-                      : "bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200"
+                      ? "bg-[var(--ind-mod-2)] border-[var(--ind-line-strong)] border-t-[2.5px] text-[var(--ind-ink)]"
+                      : "bg-[var(--ind-mod)] border-[var(--ind-line)] text-[var(--ind-muted)] hover:text-[var(--ind-ink)]"
                   }`}
+                  style={settings.closeToTray ? { borderTopColor: "var(--accent-hex)" } : undefined}
                 >
                   {en ? "Minimize to Tray" : "Sembunyikan ke Tray"}
                 </button>
                 <button
                   type="button"
                   onClick={() => onChange((prev) => ({ ...prev, closeToTray: false }))}
-                  className={`px-3 py-2 rounded-xl border text-xs font-semibold cursor-pointer transition ${
+                  className={`px-3 py-2 rounded-[5px] border text-[11.5px] font-semibold cursor-pointer transition ${
                     !settings.closeToTray
-                      ? "bg-rose-500/15 border-rose-500/45 text-rose-300"
-                      : "bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200"
+                      ? "bg-[var(--ind-mod-2)] border-[var(--ind-line-strong)] border-t-[2.5px] text-[var(--ind-ink)]"
+                      : "bg-[var(--ind-mod)] border-[var(--ind-line)] text-[var(--ind-muted)] hover:text-[var(--ind-ink)]"
                   }`}
+                  style={!settings.closeToTray ? { borderTopColor: "var(--ind-bad)" } : undefined}
                 >
                   {en ? "Quit Application" : "Keluar Sepenuhnya"}
                 </button>
               </div>
             </div>
 
-            <div className="flex items-center justify-between gap-3 rounded-xl bg-slate-950/70 border border-slate-800 p-3.5">
+            <div className="flex items-center justify-between gap-3 rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] p-3.5">
               <div>
-                <p className="text-xs font-semibold text-slate-100">
-                  {en ? "Auto Eco Mode on Low Battery (<20%)" : "Otomatis Power Saver Saat Baterai <20%"}
+                <p className="text-[12px] font-semibold text-[var(--ind-ink)]">
+                  {en
+                    ? "Auto Eco Mode on Low Battery (<20%)"
+                    : "Otomatis Power Saver Saat Baterai <20%"}
                 </p>
-                <p className="text-[11px] text-slate-400">
+                <p className="text-[11px] text-[var(--ind-muted)]">
                   {en
                     ? "Automatically switches to Power Saver when discharging below 20%."
                     : "Otomatis berpindah ke Power Saver saat tidak dicas dan di bawah 20%."}
@@ -746,12 +1433,12 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             </div>
           </div>
 
-          <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-5 space-y-4">
-            <h2 className="text-sm font-bold text-slate-100 flex items-center gap-2">
-              <Gauge className="w-4 h-4 text-cyan-400" />
+          <div className="ind-mod p-4 space-y-3.5">
+            <h2 className="ind-head text-[var(--ind-ink)] flex items-center gap-2">
+              <Gauge className="w-3.5 h-3.5" style={{ color: "var(--accent-hex)" }} />
               {en ? "System Tray Icon Mode" : "Mode Ikon System Tray"}
             </h2>
-            <p className="text-xs text-slate-400">
+            <p className="text-[12px] text-[var(--ind-muted)]">
               {en
                 ? "Choose what MyDevice displays live on your Windows taskbar tray."
                 : "Pilih indikator live yang ditampilkan di pojok taskbar Windows."}
@@ -774,42 +1461,47 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                       trayTempIcon: opt.id !== "logo",
                     }))
                   }
-                  className={`py-2.5 px-3 rounded-xl border text-xs font-semibold cursor-pointer transition ${
+                  className={`py-2.5 px-3 rounded-[5px] border ind-mono text-[11.5px] font-semibold cursor-pointer transition ${
                     settings.trayIconMode === opt.id
-                      ? "bg-cyan-500/15 border-cyan-500/45 text-cyan-300"
-                      : "bg-slate-950/70 border-slate-800 text-slate-400 hover:text-slate-200"
+                      ? "bg-[var(--ind-mod-2)] border-[var(--ind-line-strong)] border-t-[2.5px] text-[var(--ind-ink)]"
+                      : "bg-[var(--ind-rail)] border-[var(--ind-line)] text-[var(--ind-muted)] hover:text-[var(--ind-ink)]"
                   }`}
+                  style={
+                    settings.trayIconMode === opt.id
+                      ? { borderTopColor: "var(--accent-hex)" }
+                      : undefined
+                  }
                 >
                   {opt.label}
                 </button>
               ))}
             </div>
 
-            <div className="rounded-xl bg-slate-950/70 border border-slate-800 p-4 space-y-2.5">
+            <div className="rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] p-4 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-xs font-semibold text-slate-100">
-                  <Keyboard className="w-4 h-4 text-slate-400" />
+                <div className="flex items-center gap-2 text-[12px] font-semibold text-[var(--ind-ink)]">
+                  <Keyboard className="w-4 h-4 text-[var(--ind-muted)]" />
                   {en ? "Keyboard Shortcuts" : "Pintasan Keyboard"}
                 </div>
                 <button
                   type="button"
                   onClick={() => setActiveTab("shortcuts")}
-                  className="text-[11px] font-semibold text-cyan-400 hover:text-cyan-300 cursor-pointer"
+                  className="ind-act-btn px-2.5 py-1 rounded-[5px] ind-mono text-[10.5px] font-semibold cursor-pointer"
                 >
                   {en ? "Customize →" : "Atur Pintasan →"}
                 </button>
               </div>
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-slate-400">Command Palette</span>
-                <kbd className="px-2 py-0.5 rounded bg-slate-800 border border-slate-700 font-mono text-[10px] text-slate-200">
+              <div className="flex items-center justify-between text-[12px]">
+                <span className="text-[var(--ind-muted)]">Command Palette</span>
+                <kbd className="px-2 py-0.5 rounded-[4px] bg-[var(--ind-mod)] border border-[var(--ind-line-strong)] ind-mono text-[10.5px] text-[var(--ind-ink)]">
                   {settings.shortcuts.inApp.commandPalette || (en ? "Disabled" : "Nonaktif")}
                 </kbd>
               </div>
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-slate-400">
+              <div className="flex items-center justify-between text-[12px]">
+                <span className="text-[var(--ind-muted)]">
                   {en ? "Show / Hide MyDevice" : "Tampilkan / Sembunyikan MyDevice"}
                 </span>
-                <kbd className="px-2 py-0.5 rounded bg-slate-800 border border-slate-700 font-mono text-[10px] text-slate-200">
+                <kbd className="px-2 py-0.5 rounded-[4px] bg-[var(--ind-mod)] border border-[var(--ind-line-strong)] ind-mono text-[10.5px] text-[var(--ind-ink)]">
                   {settings.shortcuts.global.toggleWindow || (en ? "Disabled" : "Nonaktif")}
                 </kbd>
               </div>
@@ -832,13 +1524,13 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       {activeTab === "widget" && (
         <div className="space-y-4">
           {/* Live Interactive Preview */}
-          <div className="rounded-2xl bg-gradient-to-br from-slate-900 via-slate-950 to-slate-900 border border-slate-800/90 p-5 space-y-3">
+          <div className="ind-mod p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h2 className="text-sm font-bold text-slate-100">
+                <h2 className="ind-head text-[var(--ind-ink)]">
                   {en ? "Live Widget Studio Preview" : "Pratinjau Langsung Widget Studio"}
                 </h2>
-                <p className="text-[11px] text-slate-400">
+                <p className="text-[11px] text-[var(--ind-muted)] mt-0.5">
                   {en
                     ? "Preview reflects your current CPU/RAM/Temp, style, opacity, and metric toggles."
                     : "Pratinjau mengikuti data live, gaya, transparansi, dan metrik pilihanmu."}
@@ -847,7 +1539,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               <button
                 type="button"
                 onClick={handleToggleWidgetClick}
-                className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold text-white cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[6px] ind-mono text-[11px] font-semibold text-white hover:brightness-110 transition cursor-pointer"
                 style={{ backgroundColor: "var(--accent-hex)" }}
               >
                 <PictureInPicture2 className="w-3.5 h-3.5" />
@@ -860,21 +1552,15 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   : "Buka Mini HUD"}
               </button>
             </div>
-            <div
-              className={`rounded-xl border border-slate-800/80 min-h-[150px] p-5 flex items-center justify-center ${
-                settings.lightMode
-                  ? "bg-[radial-gradient(circle_at_top,#e2e8f0_0%,#cbd5e1_100%)]"
-                  : "bg-[radial-gradient(circle_at_top,#1e293b_0%,#020617_75%)]"
-              }`}
-            >
+            <div className="rounded-[6px] border border-[var(--ind-line)] bg-[var(--ind-rail)] min-h-[150px] p-5 flex items-center justify-center">
               {renderWidgetPreview()}
             </div>
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             {/* Style Preset Cards */}
-            <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-5 space-y-3">
-              <h3 className="text-sm font-bold text-slate-100">
+            <div className="ind-mod p-4 space-y-3">
+              <h3 className="ind-head text-[var(--ind-ink)]">
                 {en ? "HUD Style Preset" : "Pilih Gaya Widget HUD"}
               </h3>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -885,19 +1571,30 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                       key={opt.id}
                       type="button"
                       onClick={() => onChange((prev) => ({ ...prev, widgetStyle: opt.id }))}
-                      className={`text-left rounded-xl border p-3 transition cursor-pointer ${
+                      className={`text-left rounded-[6px] border p-3 transition cursor-pointer ${
                         selected
-                          ? "bg-cyan-500/12 border-cyan-500/50 text-slate-50"
-                          : "bg-slate-950/70 border-slate-800 text-slate-300 hover:bg-slate-800/50"
+                          ? "bg-[var(--ind-mod-2)] border-[var(--ind-line-strong)] border-l-[3px] text-[var(--ind-ink)]"
+                          : "bg-[var(--ind-rail)] border-[var(--ind-line)] text-[var(--ind-ink-2)] hover:border-[var(--ind-line-strong)]"
                       }`}
+                      style={selected ? { borderLeftColor: "var(--accent-hex)" } : undefined}
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-bold">
-                          {en ? opt.titleEn : opt.titleId}
+                        <span className="text-[12px] font-bold flex items-center gap-1.5 min-w-0">
+                          <span className="truncate">{en ? opt.titleEn : opt.titleId}</span>
+                          {opt.isNew && (
+                            <span
+                              className="px-1 py-[1px] rounded-[2px] ind-mono text-[8.5px] font-bold text-white shrink-0"
+                              style={{ backgroundColor: "var(--accent-hex)" }}
+                            >
+                              NEW
+                            </span>
+                          )}
                         </span>
-                        <span className="text-[9px] font-mono text-slate-500">{opt.size}</span>
+                        <span className="text-[9.5px] ind-mono text-[var(--ind-muted)] shrink-0">
+                          {opt.size}
+                        </span>
                       </div>
-                      <p className="text-[11px] text-slate-400 mt-1 leading-snug">
+                      <p className="text-[11px] text-[var(--ind-muted)] mt-1 leading-snug">
                         {en ? opt.descEn : opt.descId}
                       </p>
                     </button>
@@ -906,32 +1603,166 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               </div>
             </div>
 
-            {/* Opacity, Metrics & Behavior */}
-            <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-5 space-y-4">
-              <div className="space-y-1.5">
-                <div className="flex justify-between text-xs">
-                  <span className="font-semibold text-slate-100">
-                    {en ? "Background Opacity" : "Transparansi Latar"}
+            {/* Layer, Snap, Opacity, Scale, Metrics & Behavior */}
+            <div className="ind-mod p-4 space-y-4">
+              {/* 3-Mode Desktop Layer Selector */}
+              <div className="space-y-2">
+                <div>
+                  <span className="ind-head text-[var(--ind-ink)] block">
+                    {en ? "Window Layer Mode" : "Posisi Lapisan Widget (Layer)"}
                   </span>
-                  <span className="font-mono font-bold text-cyan-300 tabular-nums">
-                    {settings.widgetOpacity}%
-                  </span>
+                  <p className="text-[10.5px] text-[var(--ind-muted)] mt-0.5">
+                    {en
+                      ? "Choose 'Desktop' so the widget stays behind apps like a desktop gadget."
+                      : "Pilih 'Diam di Desktop' agar widget menempel di desktop & tidak menutupi aplikasi."}
+                  </p>
                 </div>
-                <input
-                  type="range"
-                  min={70}
-                  max={100}
-                  step={1}
-                  value={settings.widgetOpacity}
-                  onChange={(e) =>
-                    onChange((prev) => ({ ...prev, widgetOpacity: Number(e.target.value) }))
-                  }
-                  className="w-full accent-cyan-500 cursor-pointer"
-                />
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(
+                    [
+                      {
+                        id: "desktop" as WidgetLayer,
+                        label: en ? "Desktop" : "Diam di Desktop",
+                        icon: Pin,
+                      },
+                      {
+                        id: "normal" as WidgetLayer,
+                        label: "Normal",
+                        icon: Layers,
+                      },
+                      {
+                        id: "top" as WidgetLayer,
+                        label: en ? "On Top" : "Selalu di Atas",
+                        icon: ArrowUpToLine,
+                      },
+                    ]
+                  ).map((mode) => {
+                    const MIcon = mode.icon;
+                    const active = (settings.widgetLayer || "desktop") === mode.id;
+                    return (
+                      <button
+                        key={mode.id}
+                        type="button"
+                        onClick={() =>
+                          onChange((prev) => ({
+                            ...prev,
+                            widgetLayer: mode.id,
+                            widgetAlwaysOnTop: mode.id === "top",
+                          }))
+                        }
+                        className={`flex flex-col items-center gap-1 py-2 px-2 rounded-[5px] border ind-mono text-[10px] font-semibold cursor-pointer transition ${
+                          active
+                            ? "bg-[var(--ind-mod-2)] border-[var(--accent-hex)] text-[var(--ind-ink)]"
+                            : "bg-[var(--ind-rail)] border-[var(--ind-line)] text-[var(--ind-muted)] hover:text-[var(--ind-ink)]"
+                        }`}
+                      >
+                        <MIcon
+                          className="w-3.5 h-3.5"
+                          style={
+                            active
+                              ? {
+                                  color:
+                                    mode.id === "desktop"
+                                      ? "var(--ind-ok)"
+                                      : "var(--accent-hex)",
+                                }
+                              : undefined
+                          }
+                        />
+                        <span className="truncate max-w-full">{mode.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* 1-Click Corner Snap */}
+              <div className="space-y-1.5">
+                <span className="ind-head text-[var(--ind-ink)] block">
+                  {en ? "Quick Snap Position" : "Snap Posisi ke Sudut Layar"}
+                </span>
+                <div className="grid grid-cols-5 gap-1">
+                  {(
+                    [
+                      { id: "top-left" as WidgetSnapCorner, label: en ? "TL" : "K.Atas" },
+                      { id: "top-right" as WidgetSnapCorner, label: en ? "TR" : "Ka.Atas" },
+                      { id: "bottom-left" as WidgetSnapCorner, label: en ? "BL" : "K.Bawah" },
+                      { id: "bottom-right" as WidgetSnapCorner, label: en ? "BR" : "Ka.Bawah" },
+                      { id: "center" as WidgetSnapCorner, label: en ? "Mid" : "Tengah" },
+                    ]
+                  ).map((pos) => (
+                    <button
+                      key={pos.id}
+                      type="button"
+                      onClick={() => {
+                        api
+                          .snapWidgetPosition(pos.id)
+                          .then(() => {
+                            setWidgetOpen(true);
+                          })
+                          .catch((e) => onToast("error", String(e)));
+                      }}
+                      className="ind-act-btn py-1.5 rounded-[4px] ind-mono text-[9.5px] font-semibold cursor-pointer"
+                    >
+                      {pos.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Opacity & Scale */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <div className="flex justify-between text-[12px]">
+                    <span className="font-semibold text-[var(--ind-ink)]">
+                      {en ? "Opacity" : "Transparansi"}
+                    </span>
+                    <span className="ind-mono font-bold" style={{ color: "var(--accent-hex)" }}>
+                      {settings.widgetOpacity}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={40}
+                    max={100}
+                    step={1}
+                    value={settings.widgetOpacity}
+                    onChange={(e) =>
+                      onChange((prev) => ({ ...prev, widgetOpacity: Number(e.target.value) }))
+                    }
+                    className="w-full cursor-pointer"
+                    style={{ accentColor: "var(--accent-hex)" }}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <span className="font-semibold text-[12px] text-[var(--ind-ink)] block">
+                    {en ? "Widget Scale" : "Skala Ukuran"}
+                  </span>
+                  <div className="grid grid-cols-3 gap-1">
+                    {[85, 100, 115].map((sc) => {
+                      const active = (settings.widgetScale || 100) === sc;
+                      return (
+                        <button
+                          key={sc}
+                          type="button"
+                          onClick={() => onChange((prev) => ({ ...prev, widgetScale: sc }))}
+                          className={`py-1 rounded-[4px] border ind-mono text-[10.5px] font-semibold cursor-pointer transition ${
+                            active
+                              ? "text-white border-transparent"
+                              : "bg-[var(--ind-rail)] border-[var(--ind-line)] text-[var(--ind-muted)] hover:text-[var(--ind-ink)]"
+                          }`}
+                          style={active ? { backgroundColor: "var(--accent-hex)" } : undefined}
+                        >
+                          {sc}%
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
               </div>
 
               <div className="space-y-2">
-                <span className="text-xs font-semibold text-slate-100 block">
+                <span className="ind-head text-[var(--ind-ink)] block">
                   {en ? "Visible Metrics" : "Metrik yang Ditampilkan"}
                 </span>
                 <div className="flex flex-wrap gap-1.5">
@@ -942,38 +1773,48 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                         key={key}
                         type="button"
                         onClick={() => handleToggleMetric(key)}
-                        className={`px-2.5 py-1 rounded-lg border text-xs font-semibold cursor-pointer transition ${
-                          active
-                            ? "bg-cyan-500/15 border-cyan-500/45 text-cyan-300"
-                            : "bg-slate-950/70 border-slate-800 text-slate-500 hover:text-slate-300"
+                        className={`ind-led-badge cursor-pointer transition ${
+                          active ? "text-[var(--ind-ink)]" : "opacity-60 hover:opacity-100"
                         }`}
+                        style={active ? { borderColor: "var(--accent-hex)" } : undefined}
                       >
-                        {label}
+                        <LedDot color={active ? "var(--accent-hex)" : "var(--ind-muted)"} />
+                        {label.toUpperCase()}
                       </button>
                     );
                   })}
                 </div>
               </div>
 
-              <div className="space-y-2 pt-1 border-t border-slate-800/70">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="text-slate-200 font-medium">
-                    {en ? "Always on Top" : "Selalu di Atas (Always on Top)"}
-                  </span>
+              <div className="space-y-2.5 pt-2.5 border-t border-[var(--ind-line)]">
+                <div className="flex items-center justify-between gap-3 text-[12px]">
+                  <div>
+                    <span className="text-[var(--ind-ink)] font-medium">
+                      {en ? "Lock Position (Prevent Drag)" : "Kunci Posisi (Anti-Geser)"}
+                    </span>
+                    <p className="text-[10.5px] text-[var(--ind-muted)]">
+                      {en
+                        ? "Keep widget fixed in place while buttons remain clickable."
+                        : "Cegah widget tergeser tak sengaja, tombol tetap bisa diklik."}
+                    </p>
+                  </div>
                   <ToggleSwitch
-                    checked={settings.widgetAlwaysOnTop}
+                    checked={Boolean(settings.widgetLockPosition)}
                     onToggle={() =>
-                      onChange((prev) => ({ ...prev, widgetAlwaysOnTop: !prev.widgetAlwaysOnTop }))
+                      onChange((prev) => ({
+                        ...prev,
+                        widgetLockPosition: !prev.widgetLockPosition,
+                      }))
                     }
                   />
                 </div>
-                <div className="flex items-center justify-between gap-3 text-xs">
+                <div className="flex items-center justify-between gap-3 text-[12px]">
                   <div>
-                    <span className="text-slate-200 font-medium flex items-center gap-1.5">
-                      <Lock className="w-3.5 h-3.5 text-amber-400" />
-                      {en ? "Lock Position / Click-Through" : "Kunci Posisi / Tembus Klik"}
+                    <span className="text-[var(--ind-ink)] font-medium flex items-center gap-1.5">
+                      <Lock className="w-3.5 h-3.5" style={{ color: "var(--ind-warn)" }} />
+                      {en ? "Click-Through Mode" : "Tembus Klik (Click-Through)"}
                     </span>
-                    <p className="text-[10px] text-slate-400">
+                    <p className="text-[10.5px] text-[var(--ind-muted)]">
                       {en
                         ? "Mouse clicks pass through widget. Turn off here anytime to unlock."
                         : "Klik mouse menembus widget. Matikan di sini kapan saja untuk membuka kunci."}
@@ -986,8 +1827,22 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     }
                   />
                 </div>
-                <div className="flex items-center justify-between text-xs">
-                  <span className="text-slate-200 font-medium">
+                <div className="flex items-center justify-between text-[12px]">
+                  <span className="text-[var(--ind-ink)] font-medium">
+                    {en ? "Show Widget Header Bar" : "Tampilkan Header Widget"}
+                  </span>
+                  <ToggleSwitch
+                    checked={settings.widgetShowHeader !== false}
+                    onToggle={() =>
+                      onChange((prev) => ({
+                        ...prev,
+                        widgetShowHeader: prev.widgetShowHeader === false,
+                      }))
+                    }
+                  />
+                </div>
+                <div className="flex items-center justify-between text-[12px]">
+                  <span className="text-[var(--ind-ink)] font-medium">
                     {en ? "Auto-show Widget on Startup" : "Tampilkan Widget Saat Aplikasi Dibuka"}
                   </span>
                   <ToggleSwitch
@@ -1006,13 +1861,13 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       {/* TAB 4: MONITORING & ALERTS */}
       {activeTab === "alerts" && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-5 space-y-4">
-            <h2 className="text-sm font-bold text-slate-100 flex items-center gap-2">
-              <Cpu className="w-4 h-4 text-cyan-400" />
+          <div className="ind-mod p-4 space-y-3.5">
+            <h2 className="ind-head text-[var(--ind-ink)] flex items-center gap-2">
+              <Cpu className="w-3.5 h-3.5" style={{ color: "var(--accent-hex)" }} />
               {en ? "Telemetry & Watchdog" : "Telemetri & Watchdog"}
             </h2>
-            <div className="rounded-xl bg-slate-950/70 border border-slate-800 p-3.5 space-y-1.5">
-              <label className="text-xs font-semibold text-slate-100 block">
+            <div className="rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] p-3.5 space-y-1.5">
+              <label className="text-[12px] font-semibold text-[var(--ind-ink)] block">
                 {en ? "Polling Interval" : "Interval Pembaruan Data"}
               </label>
               <select
@@ -1020,7 +1875,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 onChange={(e) =>
                   onChange((prev) => ({ ...prev, pollIntervalMs: Number(e.target.value) || 1500 }))
                 }
-                className="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-slate-100 focus:outline-none"
+                className="w-full rounded-[5px] bg-[var(--ind-mod)] border border-[var(--ind-line-strong)] px-3 py-2 text-[12px] text-[var(--ind-ink)] focus:outline-none focus:border-[var(--accent-hex)]"
               >
                 <option value={1000}>1.0s ({en ? "Fast" : "Cepat"})</option>
                 <option value={1500}>1.5s ({en ? "Recommended" : "Rekomendasi"})</option>
@@ -1029,12 +1884,12 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               </select>
             </div>
 
-            <div className="flex items-center justify-between gap-3 rounded-xl bg-slate-950/70 border border-slate-800 p-3.5">
+            <div className="flex items-center justify-between gap-3 rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] p-3.5">
               <div>
-                <p className="text-xs font-semibold text-slate-100">
+                <p className="text-[12px] font-semibold text-[var(--ind-ink)]">
                   {en ? "Smart Desktop Alerts" : "Notifikasi Smart Alerts"}
                 </p>
-                <p className="text-[11px] text-slate-400">
+                <p className="text-[11px] text-[var(--ind-muted)]">
                   {en
                     ? "Notify when CPU, RAM, Temp, Disk C:, or Battery hits limit."
                     : "Beri tahu saat CPU, RAM, Suhu, Disk C:, atau Baterai melewati batas."}
@@ -1046,12 +1901,14 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               />
             </div>
 
-            <div className="flex items-center justify-between gap-3 rounded-xl bg-slate-950/70 border border-slate-800 p-3.5">
+            <div className="flex items-center justify-between gap-3 rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] p-3.5">
               <div className="flex items-start gap-2.5">
-                <Shield className="w-4 h-4 text-emerald-400 mt-0.5 shrink-0" />
+                <Shield className="w-4 h-4 mt-0.5 shrink-0" style={{ color: "var(--ind-ok)" }} />
                 <div>
-                  <p className="text-xs font-semibold text-slate-100">Security Watchdog</p>
-                  <p className="text-[11px] text-slate-400">
+                  <p className="text-[12px] font-semibold text-[var(--ind-ink)]">
+                    Security Watchdog
+                  </p>
+                  <p className="text-[11px] text-[var(--ind-muted)]">
                     {en
                       ? "Alert on new startup entries or active Camera/Mic usage."
                       : "Peringatkan jika ada startup baru atau Kamera/Mikrofon aktif."}
@@ -1084,20 +1941,20 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   )
                   .catch((e) => onToast("error", String(e)))
               }
-              className="text-xs font-semibold text-cyan-400 hover:underline cursor-pointer"
+              className="ind-act-btn px-3 py-1.5 rounded-[6px] ind-mono text-[11px] font-semibold cursor-pointer"
             >
               {en ? "Send Test Desktop Notification →" : "Kirim Tes Notifikasi Desktop →"}
             </button>
           </div>
 
-          <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-5 space-y-4">
-            <h2 className="text-sm font-bold text-slate-100 flex items-center gap-2">
-              <Bell className="w-4 h-4 text-amber-400" />
+          <div className="ind-mod p-4 space-y-3.5">
+            <h2 className="ind-head text-[var(--ind-ink)] flex items-center gap-2">
+              <Bell className="w-3.5 h-3.5" style={{ color: "var(--ind-warn)" }} />
               {en ? "Alert Thresholds" : "Batas Peringatan (Threshold)"}
             </h2>
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs">
-              <label className="rounded-xl bg-slate-950/70 border border-slate-800 p-3">
-                <span className="text-[10px] text-slate-400 block">CPU &gt; (%)</span>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-[12px]">
+              <label className="rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] focus-within:border-[var(--accent-hex)] p-3">
+                <span className="ind-head text-[9.5px] block">CPU &gt; (%)</span>
                 <input
                   type="number"
                   min={50}
@@ -1105,11 +1962,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   value={cpuDraft}
                   onChange={(e) => setCpuDraft(e.target.value)}
                   onBlur={() => commitClamped(cpuDraft, 50, 100, 95, "cpuAlertThreshold", setCpuDraft)}
-                  className="w-full mt-1 bg-transparent font-mono font-bold text-slate-100 focus:outline-none"
+                  className="w-full mt-1 bg-transparent ind-mono font-bold text-[15px] text-[var(--ind-ink)] focus:outline-none"
                 />
               </label>
-              <label className="rounded-xl bg-slate-950/70 border border-slate-800 p-3">
-                <span className="text-[10px] text-slate-400 block">RAM &gt; (%)</span>
+              <label className="rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] focus-within:border-[var(--accent-hex)] p-3">
+                <span className="ind-head text-[9.5px] block">RAM &gt; (%)</span>
                 <input
                   type="number"
                   min={50}
@@ -1117,11 +1974,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   value={ramDraft}
                   onChange={(e) => setRamDraft(e.target.value)}
                   onBlur={() => commitClamped(ramDraft, 50, 99, 90, "ramAlertThreshold", setRamDraft)}
-                  className="w-full mt-1 bg-transparent font-mono font-bold text-slate-100 focus:outline-none"
+                  className="w-full mt-1 bg-transparent ind-mono font-bold text-[15px] text-[var(--ind-ink)] focus:outline-none"
                 />
               </label>
-              <label className="rounded-xl bg-slate-950/70 border border-slate-800 p-3">
-                <span className="text-[10px] text-slate-400 block">Disk C: &lt; (GB)</span>
+              <label className="rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] focus-within:border-[var(--accent-hex)] p-3">
+                <span className="ind-head text-[9.5px] block">Disk C: &lt; (GB)</span>
                 <input
                   type="number"
                   min={1}
@@ -1131,11 +1988,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   onBlur={() =>
                     commitClamped(diskDraft, 1, 100, 15, "diskLowGbThreshold", setDiskDraft)
                   }
-                  className="w-full mt-1 bg-transparent font-mono font-bold text-slate-100 focus:outline-none"
+                  className="w-full mt-1 bg-transparent ind-mono font-bold text-[15px] text-[var(--ind-ink)] focus:outline-none"
                 />
               </label>
-              <label className="rounded-xl bg-slate-950/70 border border-slate-800 p-3">
-                <span className="text-[10px] text-slate-400 block">
+              <label className="rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] focus-within:border-[var(--accent-hex)] p-3">
+                <span className="ind-head text-[9.5px] block">
                   {en ? "Temp > (°C)" : "Suhu > (°C)"}
                 </span>
                 <input
@@ -1147,16 +2004,16 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   onBlur={() =>
                     commitClamped(tempDraft, 60, 105, 85, "tempAlertThreshold", setTempDraft)
                   }
-                  className="w-full mt-1 bg-transparent font-mono font-bold text-slate-100 focus:outline-none"
+                  className="w-full mt-1 bg-transparent ind-mono font-bold text-[15px] text-[var(--ind-ink)] focus:outline-none"
                 />
                 {settings.tempUnit === "F" && (
-                  <span className="text-[9px] text-slate-500 font-mono">
+                  <span className="text-[9.5px] text-[var(--ind-muted)] ind-mono">
                     ≈ {formatTemp(settings.tempAlertThreshold, "F")}
                   </span>
                 )}
               </label>
-              <label className="rounded-xl bg-slate-950/70 border border-slate-800 p-3">
-                <span className="text-[10px] text-slate-400 block">
+              <label className="rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] focus-within:border-[var(--accent-hex)] p-3">
+                <span className="ind-head text-[9.5px] block">
                   {en ? "Battery < (%)" : "Baterai < (%)"}
                 </span>
                 <input
@@ -1168,7 +2025,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   onBlur={() =>
                     commitClamped(batDraft, 5, 50, 20, "batteryLowAlertThreshold", setBatDraft)
                   }
-                  className="w-full mt-1 bg-transparent font-mono font-bold text-slate-100 focus:outline-none"
+                  className="w-full mt-1 bg-transparent ind-mono font-bold text-[15px] text-[var(--ind-ink)] focus:outline-none"
                 />
               </label>
             </div>
@@ -1179,15 +2036,18 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       {/* TAB 5: AUTO-CLEAN & DATA */}
       {activeTab === "data" && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-5 space-y-4">
+          <div className="ind-mod p-4 space-y-3.5">
             <div className="flex items-center justify-between gap-3">
               <div className="flex items-start gap-2.5">
-                <Sparkles className="w-4 h-4 text-cyan-400 shrink-0 mt-0.5" />
+                <Sparkles
+                  className="w-4 h-4 shrink-0 mt-0.5"
+                  style={{ color: "var(--accent-hex)" }}
+                />
                 <div>
-                  <h2 className="text-sm font-bold text-slate-100">
+                  <h2 className="ind-head text-[var(--ind-ink)]">
                     {en ? "Scheduled Safe Auto-Clean" : "Auto-Clean Terjadwal (%TEMP%)"}
                   </h2>
-                  <p className="text-[11px] text-slate-400">
+                  <p className="text-[11px] text-[var(--ind-muted)] mt-0.5">
                     {en
                       ? "Cleans safe user temp & browser cache on schedule or low C: space."
                       : "Bersihkan %TEMP% & cache browser secara aman sesuai jadwal atau saat Drive C: menipis."}
@@ -1202,9 +2062,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               />
             </div>
 
-            <div className="grid grid-cols-2 gap-2.5 text-xs">
-              <label className="rounded-xl bg-slate-950/70 border border-slate-800 p-3">
-                <span className="text-[10px] text-slate-400 block">
+            <div className="grid grid-cols-2 gap-2.5 text-[12px]">
+              <label className="rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] focus-within:border-[var(--accent-hex)] p-3">
+                <span className="ind-head text-[9.5px] block">
                   {en ? "Interval (days)" : "Interval (hari)"}
                 </span>
                 <select
@@ -1215,15 +2075,15 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                       autoCleanIntervalDays: Number(e.target.value) || 7,
                     }))
                   }
-                  className="w-full mt-1 bg-slate-950 font-mono font-bold text-slate-100 focus:outline-none"
+                  className="w-full mt-1 bg-[var(--ind-rail)] ind-mono font-bold text-[12.5px] text-[var(--ind-ink)] focus:outline-none"
                 >
                   <option value={3}>{en ? "Every 3 days" : "Tiap 3 hari"}</option>
                   <option value={7}>{en ? "Weekly (7 days)" : "Mingguan (7 hari)"}</option>
                   <option value={14}>{en ? "Bi-weekly (14 days)" : "Tiap 14 hari"}</option>
                 </select>
               </label>
-              <label className="rounded-xl bg-slate-950/70 border border-slate-800 p-3">
-                <span className="text-[10px] text-slate-400 block">
+              <label className="rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] focus-within:border-[var(--accent-hex)] p-3">
+                <span className="ind-head text-[9.5px] block">
                   {en ? "If C: free < (GB)" : "Jika C: kosong < (GB)"}
                 </span>
                 <input
@@ -1242,17 +2102,19 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                       setAutoCleanDiskDraft
                     )
                   }
-                  className="w-full mt-1 bg-transparent font-mono font-bold text-slate-100 focus:outline-none"
+                  className="w-full mt-1 bg-transparent ind-mono font-bold text-[15px] text-[var(--ind-ink)] focus:outline-none"
                 />
               </label>
             </div>
 
-            <div className="flex items-center justify-between text-xs text-slate-400">
-              <span>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-[var(--ind-muted)]">
+              <span className="ind-mono">
                 {settings.lastAutoCleanAt
-                  ? `${en ? "Last run" : "Terakhir"}: ${new Date(settings.lastAutoCleanAt).toLocaleDateString(
-                      en ? "en-US" : "id-ID"
-                    )} (${formatBytes(settings.lastAutoCleanFreed)})`
+                  ? `${en ? "Last run" : "Terakhir"}: ${new Date(
+                      settings.lastAutoCleanAt
+                    ).toLocaleDateString(en ? "en-US" : "id-ID")} (${formatBytes(
+                      settings.lastAutoCleanFreed
+                    )})`
                   : en
                   ? "Never run automatically yet"
                   : "Belum pernah dijalankan otomatis"}
@@ -1260,34 +2122,39 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               <button
                 type="button"
                 onClick={onRunAutoCleanNow}
-                className="font-semibold text-cyan-400 hover:underline cursor-pointer"
+                className="ind-act-btn px-3 py-1.5 rounded-[6px] ind-mono text-[11px] font-semibold cursor-pointer"
               >
                 {en ? "Run Now →" : "Jalankan Sekarang →"}
               </button>
             </div>
           </div>
 
-          <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-5 space-y-4">
-            <h2 className="text-sm font-bold text-slate-100 flex items-center gap-2">
-              <RotateCcw className="w-4 h-4 text-cyan-400" />
+          <div className="ind-mod p-4 space-y-3.5">
+            <h2 className="ind-head text-[var(--ind-ink)] flex items-center gap-2">
+              <RotateCcw className="w-3.5 h-3.5" style={{ color: "var(--accent-hex)" }} />
               {en ? "App Preferences" : "Preferensi Aplikasi"}
             </h2>
-            <p className="text-xs text-slate-400 leading-relaxed">
+            <p className="text-[12px] text-[var(--ind-muted)] leading-relaxed">
               {en
                 ? "This only resets MyDevice display and alert preferences (theme, language, widget style, thresholds). Your Windows files, apps, and saved API keys are never touched."
                 : "Opsi ini hanya mengembalikan pengaturan tampilan & alert milik MyDevice (tema, bahasa, gaya widget, batas notifikasi). File Windows, aplikasi lain, dan API key kamu tetap aman tidak tersentuh."}
             </p>
 
             {confirmReset ? (
-              <div className="rounded-xl bg-rose-500/10 border border-rose-500/35 p-3 flex items-center justify-between gap-2 text-xs">
-                <span className="text-rose-300 font-medium">
-                  {en ? "Reset MyDevice preferences to defaults?" : "Kembalikan preferensi MyDevice ke bawaan?"}
+              <div
+                className="rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] border-l-[3px] p-3 flex flex-wrap items-center justify-between gap-2 text-[12px]"
+                style={{ borderLeftColor: "var(--ind-bad)" }}
+              >
+                <span className="font-semibold text-[var(--ind-ink)]">
+                  {en
+                    ? "Reset MyDevice preferences to defaults?"
+                    : "Kembalikan preferensi MyDevice ke bawaan?"}
                 </span>
                 <div className="flex gap-1.5 shrink-0">
                   <button
                     type="button"
                     onClick={() => setConfirmReset(false)}
-                    className="px-2.5 py-1 rounded-lg bg-slate-800 text-slate-200 cursor-pointer"
+                    className="ind-act-btn px-2.5 py-1 rounded-[5px] ind-mono text-[11px] font-semibold cursor-pointer"
                   >
                     {en ? "Cancel" : "Batal"}
                   </button>
@@ -1297,7 +2164,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                       onResetDefaults();
                       setConfirmReset(false);
                     }}
-                    className="px-2.5 py-1 rounded-lg bg-rose-600 text-white font-semibold cursor-pointer"
+                    className="px-2.5 py-1 rounded-[5px] ind-mono text-[11px] font-semibold text-white hover:brightness-110 transition cursor-pointer"
+                    style={{ backgroundColor: "var(--ind-bad)" }}
                   >
                     Reset
                   </button>
@@ -1307,9 +2175,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               <button
                 type="button"
                 onClick={() => setConfirmReset(true)}
-                className="w-full flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl bg-slate-950/70 hover:bg-slate-800 border border-slate-800 text-xs font-semibold text-slate-200 cursor-pointer"
+                className="ind-act-danger w-full flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-[6px] ind-mono text-[11px] font-semibold cursor-pointer"
               >
-                <RotateCcw className="w-4 h-4 text-slate-400" />
+                <RotateCcw className="w-3.5 h-3.5" />
                 {en ? "Reset App Preferences" : "Kembalikan Pengaturan Bawaan"}
               </button>
             )}

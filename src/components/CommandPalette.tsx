@@ -146,14 +146,14 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   return (
     <div
       onClick={onClose}
-      className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-start justify-center pt-20 p-4"
+      className="fixed inset-0 z-50 bg-black/70 flex items-start justify-center pt-20 p-4"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-xl rounded-xl bg-slate-900 border border-slate-700 shadow-2xl overflow-hidden"
+        className="w-full max-w-xl rounded-[8px] bg-[var(--ind-bg)] border border-[var(--ind-line-strong)] shadow-2xl overflow-hidden"
       >
-        <div className="flex items-center gap-2.5 px-4 py-3 border-b border-slate-800">
-          <Search className="w-4 h-4 text-slate-400 shrink-0" />
+        <div className="flex items-center gap-2.5 px-4 py-3 bg-[var(--ind-rail)] border-b border-[var(--ind-line)]">
+          <Search className="w-4 h-4 shrink-0" style={{ color: "var(--accent-hex)" }} />
           <input
             ref={inputRef}
             type="text"
@@ -164,14 +164,14 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                 ? "Type a command, feature, or page (e.g. diagnose, lock, winget, dns, hosts, booster, sleep)..."
                 : "Ketik perintah, fitur, atau halaman (misal: diagnosa, lock, winget, dns, hosts, booster, tidur)..."
             }
-            className="flex-1 bg-transparent text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none"
+            className="flex-1 bg-transparent text-[13px] text-[var(--ind-ink)] placeholder:text-[var(--ind-muted)] focus:outline-none"
           />
-          <kbd className="px-1.5 py-0.5 rounded bg-slate-800 text-[10px] font-mono text-slate-400">
+          <kbd className="px-1.5 py-0.5 rounded-[3px] bg-[var(--ind-mod)] border border-[var(--ind-line-strong)] ind-mono text-[10px] font-bold text-[var(--ind-muted)]">
             ESC
           </kbd>
         </div>
 
-        <div className="max-h-80 overflow-y-auto p-1.5">
+        <div className="max-h-80 overflow-y-auto p-1.5 space-y-0.5">
           {filtered.map((cmd, idx) => {
             const Icon = cmd.icon;
             const active = idx === selectedIdx;
@@ -186,33 +186,62 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                   cmd.run();
                   onClose();
                 }}
-                className={`w-full flex items-center justify-between gap-3 px-3 py-2 rounded-lg text-left text-xs transition cursor-pointer ${
+                className={`w-full flex items-center justify-between gap-3 px-3 py-2 rounded-[4px] border text-left text-[12px] transition cursor-pointer ${
                   active
-                    ? "bg-slate-800 text-slate-50 font-semibold"
-                    : "text-slate-300 hover:bg-slate-800/50"
+                    ? "font-semibold"
+                    : "border-transparent text-[var(--ind-ink-2)] hover:bg-[var(--ind-mod)]"
                 }`}
+                style={
+                  active
+                    ? {
+                        backgroundColor: "var(--ind-mod-2)",
+                        borderColor: "var(--ind-line-strong)",
+                        borderLeftWidth: "2px",
+                        borderLeftColor: "var(--accent-hex)",
+                        color: "var(--ind-ink)",
+                      }
+                    : undefined
+                }
               >
                 <span className="flex items-center gap-2.5 min-w-0">
                   <Icon
-                    className="w-4 h-4 shrink-0"
+                    className="w-3.5 h-3.5 shrink-0"
                     style={active ? { color: "var(--accent-hex)" } : undefined}
                   />
                   <span className="truncate">{cmd.label}</span>
                 </span>
-                <span className="flex items-center gap-2 shrink-0 text-[10px] text-slate-500">
-                  <span>{cmd.category}</span>
-                  {active && <CornerDownLeft className="w-3 h-3 text-slate-400" />}
+                <span className="flex items-center gap-2 shrink-0">
+                  <span className="ind-mono text-[9.5px] uppercase tracking-[0.06em] px-1.5 py-[1px] rounded-[3px] bg-[var(--ind-rail)] border border-[var(--ind-line)] text-[var(--ind-muted)]">
+                    {cmd.category}
+                  </span>
+                  {active && (
+                    <CornerDownLeft
+                      className="w-3 h-3 shrink-0"
+                      style={{ color: "var(--accent-hex)" }}
+                    />
+                  )}
                 </span>
               </button>
             );
           })}
           {filtered.length === 0 && (
-            <div className="py-8 text-center text-xs text-slate-500">
+            <div className="py-8 text-center text-[12px] text-[var(--ind-muted)] ind-mono">
               {en
                 ? `No commands matching "${query}".`
                 : `Tidak ada perintah yang cocok dengan "${query}".`}
             </div>
           )}
+        </div>
+
+        <div className="px-3.5 py-2 border-t border-[var(--ind-line)] bg-[var(--ind-rail)] flex items-center justify-between ind-mono text-[9.5px] tracking-[0.06em] uppercase text-[var(--ind-muted)]">
+          <span>
+            {en
+              ? "↑↓ NAVIGATE · ↵ RUN · ESC CLOSE"
+              : "↑↓ PILIH · ↵ JALANKAN · ESC TUTUP"}
+          </span>
+          <span>
+            {filtered.length} {en ? "COMMANDS" : "PERINTAH"}
+          </span>
         </div>
       </div>
     </div>

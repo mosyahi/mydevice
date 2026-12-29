@@ -4,15 +4,20 @@ import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import {
   ArrowDown,
   ArrowUp,
+  ArrowUpToLine,
   BatteryCharging,
+  Clock,
   Cpu,
   Flame,
+  Gauge,
   HardDrive,
   Lock,
   Maximize2,
   MemoryStick,
   Monitor,
+  Pin,
   Thermometer,
+  Wifi,
   X,
   Zap,
 } from "lucide-react";
@@ -20,17 +25,19 @@ import { api } from "../api";
 import type {
   BatteryHealthReport,
   SystemSnapshot,
+  WidgetLayer,
   WidgetRuntimeConfig,
 } from "../types";
 import { formatSpeed, formatTemp } from "../utils/format";
+import { applyCustomAccent } from "../utils/sound";
 
 const DEFAULT_WIDGET_CONFIG: WidgetRuntimeConfig = {
   style: "classic",
   opacity: 94,
-  alwaysOnTop: true,
+  alwaysOnTop: false,
   clickThrough: false,
   tempUnit: "C",
-  theme: "cyan",
+  theme: "orange",
   lightMode: false,
   language: "id",
   metrics: {
@@ -43,29 +50,54 @@ const DEFAULT_WIDGET_CONFIG: WidgetRuntimeConfig = {
     bat: true,
   },
   privacyMask: false,
+  layer: "desktop",
+  lockPosition: false,
+  scale: 100,
+  showHeader: true,
+  customAccentHex: null,
+  surfacePreset: "default",
+  uiRadius: "standard",
 };
+
+const LedDot: React.FC<{ color: string }> = ({ color }) => (
+  <span
+    className="w-1.5 h-1.5 rounded-[1px] shrink-0"
+    style={{ backgroundColor: color }}
+  />
+);
+
+const VALID_STYLES = new Set([
+  "pill",
+  "classic",
+  "gamer",
+  "power",
+  "clock",
+  "gauges",
+  "net",
+  "vertical",
+]);
 
 function loadInitialConfig(): WidgetRuntimeConfig {
   try {
     const raw = localStorage.getItem("mydevice_settings_v25");
     if (raw) {
       const p = JSON.parse(raw);
+      const layer: WidgetLayer =
+        p?.widgetLayer === "desktop" ||
+        p?.widgetLayer === "normal" ||
+        p?.widgetLayer === "top"
+          ? p.widgetLayer
+          : "desktop";
       return {
-        style:
-          p?.widgetStyle === "pill" ||
-          p?.widgetStyle === "classic" ||
-          p?.widgetStyle === "gamer" ||
-          p?.widgetStyle === "power"
-            ? p.widgetStyle
-            : "classic",
+        style: VALID_STYLES.has(p?.widgetStyle) ? p.widgetStyle : "classic",
         opacity:
           typeof p?.widgetOpacity === "number"
-            ? Math.min(100, Math.max(70, p.widgetOpacity))
+            ? Math.min(100, Math.max(40, p.widgetOpacity))
             : 94,
-        alwaysOnTop: p?.widgetAlwaysOnTop ?? true,
+        alwaysOnTop: layer === "top",
         clickThrough: p?.widgetClickThrough ?? false,
         tempUnit: p?.tempUnit === "F" ? "F" : "C",
-        theme: p?.theme || "cyan",
+        theme: p?.theme || "orange",
         lightMode: Boolean(p?.lightMode),
         language: p?.language === "en" ? "en" : "id",
         metrics: {
@@ -73,6 +105,16 @@ function loadInitialConfig(): WidgetRuntimeConfig {
           ...(p?.widgetMetrics || {}),
         },
         privacyMask: Boolean(p?.defaultPrivacyMask),
+        layer,
+        lockPosition: Boolean(p?.widgetLockPosition),
+        scale:
+          typeof p?.widgetScale === "number"
+            ? Math.min(125, Math.max(80, p.widgetScale))
+            : 100,
+        showHeader: p?.widgetShowHeader ?? true,
+        customAccentHex: p?.customAccentHex || null,
+        surfacePreset: p?.surfacePreset || "default",
+        uiRadius: p?.uiRadius || "standard",
       };
     }
   } catch {
@@ -81,17 +123,38 @@ function loadInitialConfig(): WidgetRuntimeConfig {
   return DEFAULT_WIDGET_CONFIG;
 }
 
+function getWidgetSurfaceRgb(isLight: boolean, preset?: string): [number, number, number] {
+  if (isLight) {
+    if (preset === "oled") return [255, 255, 255];
+    if (preset === "warm") return [250, 248, 243];
+    return [246, 247, 244];
+  }
+  if (preset === "oled") return [10, 12, 15];
+  if (preset === "warm") return [29, 27, 24];
+  return [18, 19, 21];
+}
+
+function formatUptimeCompact(secs: number): string {
+  const d = Math.floor(secs / 86400);
+  const h = Math.floor((secs % 86400) / 3600);
+  const m = Math.floor((secs % 3600) / 60);
+  if (d > 0) return `${d}d ${h}h`;
+  return `${h}h ${m}m`;
+}
+
 export const WidgetHud: React.FC = () => {
   const [snap, setSnap] = useState<SystemSnapshot | null>(null);
   const [visible, setVisible] = useState(() => !document.hidden);
   const [cfg, setCfg] = useState<WidgetRuntimeConfig>(loadInitialConfig);
   const [cpuSeries, setCpuSeries] = useState<number[]>([]);
   const [ramSeries, setRamSeries] = useState<number[]>([]);
+  const [netRxSeries, setNetRxSeries] = useState<number[]>([]);
+  const [netTxSeries, setNetTxSeries] = useState<number[]>([]);
+  const [now, setNow] = useState(() => new Date());
   const [trimming, setTrimming] = useState(false);
   const [trimBadge, setTrimBadge] = useState<string | null>(null);
   const [batReport, setBatReport] = useState<BatteryHealthReport | null>(null);
 
-  // Enable true transparent WebView2 surface for Mini HUD window
   useEffect(() => {
     document.documentElement.classList.add("widget-mode");
     return () => {
@@ -100,9 +163,13 @@ export const WidgetHud: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    document.documentElement.setAttribute("data-accent", cfg.theme);
-    document.documentElement.classList.toggle("light-theme", cfg.lightMode);
-  }, [cfg.theme, cfg.lightMode]);
+    const root = document.documentElement;
+    root.setAttribute("data-accent", cfg.theme);
+    root.setAttribute("data-surface", cfg.surfacePreset || "default");
+    root.setAttribute("data-radius", cfg.uiRadius || "standard");
+    root.classList.toggle("light-theme", cfg.lightMode);
+    applyCustomAccent(cfg.customAccentHex ?? null);
+  }, [cfg.theme, cfg.lightMode, cfg.surfacePreset, cfg.uiRadius, cfg.customAccentHex]);
 
   useEffect(() => {
     let disposed = false;
@@ -110,7 +177,6 @@ export const WidgetHud: React.FC = () => {
     let unlistenLang: (() => void) | null = null;
     let unlistenCfg: (() => void) | null = null;
 
-    // Pull authoritative config on mount so cold-created widgets never miss initial emit
     api
       .getWidgetConfig()
       .then((serverCfg) => {
@@ -192,6 +258,8 @@ export const WidgetHud: React.FC = () => {
         setSnap(s);
         setCpuSeries((prev) => [...prev.slice(-29), s.cpuUsage]);
         setRamSeries((prev) => [...prev.slice(-29), s.memoryPercent]);
+        setNetRxSeries((prev) => [...prev.slice(-23), s.netRxBytesPerSec]);
+        setNetTxSeries((prev) => [...prev.slice(-23), s.netTxBytesPerSec]);
       } catch {
         // ignore transient errors
       } finally {
@@ -206,7 +274,13 @@ export const WidgetHud: React.FC = () => {
     };
   }, [visible]);
 
-  // Poll battery wattage only when power style is active & visible (with inFlight guard)
+  useEffect(() => {
+    if (!visible || (cfg.style !== "clock" && cfg.style !== "vertical")) return;
+    setNow(new Date());
+    const id = setInterval(() => setNow(new Date()), 1000);
+    return () => clearInterval(id);
+  }, [visible, cfg.style]);
+
   useEffect(() => {
     if (!visible || cfg.style !== "power") return;
     let active = true;
@@ -246,45 +320,66 @@ export const WidgetHud: React.FC = () => {
     }
   };
 
+  const handleToggleLayer = () => {
+    const nextLayer: WidgetLayer = cfg.layer === "desktop" ? "top" : "desktop";
+    api.setWidgetLayerFromWidget(nextLayer).catch(() => {});
+  };
+
   const en = cfg.language === "en";
   const m = cfg.metrics;
   const isLight = cfg.lightMode;
-  const alpha = (Math.min(100, Math.max(70, cfg.opacity)) / 100).toFixed(2);
+  const alpha = (Math.min(100, Math.max(40, cfg.opacity)) / 100).toFixed(2);
+  const [sr, sg, sb] = getWidgetSurfaceRgb(isLight, cfg.surfacePreset);
+  const scaleFactor = Math.min(1.25, Math.max(0.8, (cfg.scale || 100) / 100));
+  const dragProps = cfg.lockPosition ? {} : { "data-tauri-drag-region": true };
+  const dragCursor = cfg.lockPosition ? "cursor-default" : "cursor-move";
+  const showHdr = cfg.showHeader !== false;
 
-  // Use explicit hex colors so html.light-theme slate inversion never causes white-on-white text
   const bgStyle: React.CSSProperties = {
-    backgroundColor: isLight
-      ? `rgba(248, 250, 252, ${alpha})`
-      : `rgba(14, 18, 26, ${alpha})`,
+    backgroundColor: `rgba(${sr}, ${sg}, ${sb}, ${alpha})`,
   };
-  const rootTextCls = isLight ? "text-[#0f172a]" : "text-[#eef2f7]";
+  const rootWrapStyle: React.CSSProperties = {
+    ...bgStyle,
+    zoom: scaleFactor,
+  };
+  const rootTextCls = isLight ? "text-[#17191c]" : "text-[#eef0f3]";
   const cardCls = isLight
-    ? "bg-white/85 border-[#cbd5e1] text-[#0f172a]"
-    : "bg-[#151b26]/90 border-[#242d3e] text-[#eef2f7]";
-  const textSubCls = isLight ? "text-[#475569]" : "text-[#8a97ad]";
-  const borderCls = isLight ? "border-[#cbd5e1]" : "border-[#2a3345]";
-  const headerTextCls = isLight ? "text-[#1e293b]" : "text-[#dce2ec]";
+    ? "bg-[#dfe3de]/75 border-[#c7cdc5] text-[#17191c]"
+    : "bg-[#0d0e10]/85 border-[#272a2f] text-[#eef0f3]";
+  const textSubCls = isLight ? "text-[#676d76]" : "text-[#767d88]";
+  const textSecCls = isLight ? "text-[#444951]" : "text-[#b4bac4]";
+  const borderCls = isLight ? "border-[#adb5ab]" : "border-[#373c44]";
+  const dividerCls = isLight ? "border-[#c7cdc5]" : "border-[#272a2f]";
+  const headerTextCls = isLight ? "text-[#17191c]" : "text-[#eef0f3]";
   const iconBtnCls = isLight
-    ? "p-1 rounded hover:bg-[#e2e8f0] text-[#475569] hover:text-[#0f172a] cursor-pointer"
-    : "p-1 rounded hover:bg-[#1e2636] text-[#95a2b8] hover:text-white cursor-pointer";
+    ? "p-1 rounded-[4px] hover:bg-[#dfe3de] text-[#444951] hover:text-[#17191c] cursor-pointer transition"
+    : "p-1 rounded-[4px] hover:bg-[#202327] text-[#b4bac4] hover:text-[#eef0f3] cursor-pointer transition";
   const iconCloseCls = isLight
-    ? "p-1 rounded hover:bg-[#fee2e2] text-[#475569] hover:text-[#dc2626] cursor-pointer"
-    : "p-1 rounded hover:bg-[#1e2636] text-[#95a2b8] hover:text-rose-400 cursor-pointer";
+    ? "p-1 rounded-[4px] hover:bg-[#dc2626] text-[#444951] hover:text-white cursor-pointer transition"
+    : "p-1 rounded-[4px] hover:bg-[#ef4444] text-[#b4bac4] hover:text-white cursor-pointer transition";
+
+  const okColor = isLight ? "#15803d" : "#22c55e";
+  const warnColor = isLight ? "#b45309" : "#f59e0b";
+  const badColor = isLight ? "#dc2626" : "#ef4444";
+  const gridColor = isLight ? "#c7cdc5" : "#272a2f";
+  const segOffColor = isLight ? "#cfd4cd" : "#26292e";
 
   const primaryTemp = snap?.temperatures?.[0]?.celsius ?? null;
+  const tempColor = primaryTemp != null && primaryTemp >= 85 ? badColor : warnColor;
   const gpuPct = snap?.gpu?.utilizationPercent ?? null;
   const gpuVramMb = snap?.gpu?.memoryUsedMb ?? null;
   const batPct = snap?.battery?.percent ?? null;
+  const isPinnedDesktop = cfg.layer === "desktop";
 
-  const renderHeaderActions = (pill = false) => {
+  const renderHeaderActions = () => {
     if (cfg.clickThrough) {
       return (
         <span
           title={en ? "Click-Through Locked" : "Terkunci (Tembus Klik)"}
-          className={`flex items-center gap-1 text-[9px] font-semibold px-1.5 py-0.5 rounded ${
+          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[4px] border ind-mono text-[9px] font-bold ${
             isLight
-              ? "bg-[#fef3c7] text-[#b45309] border border-[#fcd34d]"
-              : "bg-amber-500/15 text-amber-300 border border-amber-500/35"
+              ? "bg-[#dfe3de] text-[#b45309] border-[#adb5ab]"
+              : "bg-[#0d0e10] text-[#f59e0b] border-[#373c44]"
           }`}
         >
           <Lock className="w-2.5 h-2.5" />
@@ -293,17 +388,46 @@ export const WidgetHud: React.FC = () => {
     }
     return (
       <div className="flex items-center gap-0.5 shrink-0">
+        {cfg.lockPosition && (
+          <span
+            title={en ? "Position Locked" : "Posisi Terkunci"}
+            className="p-1"
+            style={{ color: warnColor }}
+          >
+            <Lock className="w-2.5 h-2.5" />
+          </span>
+        )}
+        <button
+          onClick={handleToggleLayer}
+          title={
+            isPinnedDesktop
+              ? en
+                ? "Pinned to Desktop — click to float on top"
+                : "Diam di Desktop — klik agar mengambang di atas"
+              : en
+              ? "Floating — click to pin to Desktop"
+              : "Mengambang — klik agar diam di Desktop"
+          }
+          className={iconBtnCls}
+          style={isPinnedDesktop ? { color: okColor } : { color: "var(--accent-hex)" }}
+        >
+          {isPinnedDesktop ? (
+            <Pin className="w-3 h-3" />
+          ) : (
+            <ArrowUpToLine className="w-3 h-3" />
+          )}
+        </button>
         <button
           onClick={() => api.showMainWindow()}
           title={en ? "Open MyDevice" : "Buka MyDevice"}
-          className={`${iconBtnCls} ${pill ? "rounded-full" : ""}`}
+          className={iconBtnCls}
         >
           <Maximize2 className="w-3 h-3" />
         </button>
         <button
           onClick={() => api.setWidgetVisible(false).catch(() => {})}
           title={en ? "Close Widget" : "Tutup Widget"}
-          className={`${iconCloseCls} ${pill ? "rounded-full" : ""}`}
+          className={iconCloseCls}
         >
           <X className="w-3 h-3" />
         </button>
@@ -311,54 +435,202 @@ export const WidgetHud: React.FC = () => {
     );
   };
 
+  const renderCardHeader = (
+    icon: React.ReactNode,
+    title: string,
+    rightExtra?: React.ReactNode
+  ) => {
+    if (!showHdr) {
+      return (
+        <div
+          {...dragProps}
+          className={`flex items-center justify-end gap-1 opacity-0 hover:opacity-100 transition-opacity -mt-1 mb-0.5 h-5 ${dragCursor}`}
+        >
+          {renderHeaderActions()}
+        </div>
+      );
+    }
+    return (
+      <div
+        {...dragProps}
+        className={`flex items-center justify-between ${dragCursor} pb-1.5 border-b ${dividerCls}`}
+      >
+        <div {...dragProps} className="flex items-center gap-1.5 min-w-0">
+          {icon}
+          <span
+            {...dragProps}
+            className={`ind-mono text-[10.5px] font-bold tracking-[0.08em] truncate ${headerTextCls}`}
+          >
+            {title}
+          </span>
+          <LedDot color={okColor} />
+        </div>
+        <div className="flex items-center gap-1 shrink-0">
+          {rightExtra}
+          {renderHeaderActions()}
+        </div>
+      </div>
+    );
+  };
+
   const renderSparkline = () => {
     const w = 316;
     const h = 44;
+    const padY = 5;
+    const usableH = h - padY * 2;
     const toPts = (arr: number[]) => {
       const data = arr.length > 1 ? arr : arr.length === 1 ? [arr[0], arr[0]] : [0, 0];
-      return data
-        .map((v, i) => {
-          const x = (i / Math.max(1, data.length - 1)) * w;
-          const y = h - 4 - (Math.min(100, Math.max(0, v)) / 100) * (h - 8);
-          return `${x.toFixed(1)},${y.toFixed(1)}`;
-        })
-        .join(" ");
+      return data.map((v, i) => ({
+        x: (i / Math.max(1, data.length - 1)) * w,
+        y: h - padY - (Math.min(100, Math.max(0, v)) / 100) * usableH,
+      }));
     };
-    const cpuStroke = isLight ? "#0284c7" : "#22d3ee";
-    const ramStroke = isLight ? "#059669" : "#34d399";
+    const cpuPts = toPts(cpuSeries);
+    const ramPts = toPts(ramSeries);
+    const cpuLine = cpuPts
+      .map((p, i) => `${i === 0 ? "M" : "L"}${p.x.toFixed(1)},${p.y.toFixed(1)}`)
+      .join(" ");
+    const cpuArea = `${cpuLine} L${w},${h} L0,${h} Z`;
+    const ramLine = ramPts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
+    const lastCpu = cpuPts[cpuPts.length - 1];
+
     return (
       <svg
         viewBox={`0 0 ${w} ${h}`}
-        className={`w-full h-11 rounded-md ${isLight ? "bg-[#e2e8f0]/75" : "bg-black/25"}`}
+        className={`w-full h-11 rounded-[4px] border block ${
+          isLight ? "bg-[#dfe3de]/75 border-[#c7cdc5]" : "bg-[#0d0e10]/90 border-[#272a2f]"
+        }`}
       >
-        <polyline fill="none" stroke={cpuStroke} strokeWidth="1.8" points={toPts(cpuSeries)} />
+        {[0.33, 0.66].map((r) => (
+          <line
+            key={`h-${r}`}
+            x1={0}
+            y1={(h * r).toFixed(1)}
+            x2={w}
+            y2={(h * r).toFixed(1)}
+            stroke={gridColor}
+            strokeWidth={1}
+            opacity={0.7}
+          />
+        ))}
+        {Array.from({ length: 5 }).map((_, i) => {
+          const x = ((i + 1) / 6) * w;
+          return (
+            <line
+              key={`v-${i}`}
+              x1={x.toFixed(1)}
+              y1={0}
+              x2={x.toFixed(1)}
+              y2={h}
+              stroke={gridColor}
+              strokeWidth={1}
+              opacity={0.55}
+            />
+          );
+        })}
+        <path d={cpuArea} fill="var(--accent-hex)" fillOpacity={0.14} />
+        <path
+          d={cpuLine}
+          fill="none"
+          stroke="var(--accent-hex)"
+          strokeWidth="1.8"
+          strokeLinejoin="miter"
+        />
         <polyline
           fill="none"
-          stroke={ramStroke}
-          strokeWidth="1.4"
+          stroke={okColor}
+          strokeWidth="1.35"
           strokeDasharray="3 2"
-          points={toPts(ramSeries)}
+          points={ramLine}
         />
+        <rect x={lastCpu.x - 2} y={lastCpu.y - 2} width={4} height={4} fill="var(--accent-hex)" />
       </svg>
     );
   };
 
-  // ==================== 1. PILL BAR ====================
+  const renderArcGauge = (label: string, pct: number, valueText: string, accent: string) => {
+    const clamped = Math.min(100, Math.max(0, pct));
+    const cx = 48;
+    const cy = 50;
+    const r = 34;
+    const startAng = Math.PI;
+    const endAng = Math.PI + (clamped / 100) * Math.PI;
+    const nx = cx + (r - 4) * Math.cos(endAng);
+    const ny = cy + (r - 4) * Math.sin(endAng);
+    const arcLen = Math.PI * r;
+    const dashOffset = arcLen * (1 - clamped / 100);
+
+    return (
+      <div className={`rounded-[5px] border px-2 pt-2 pb-1.5 flex flex-col items-center ${cardCls}`}>
+        <div className={`ind-mono text-[9px] font-bold tracking-[0.08em] ${textSubCls}`}>
+          {label}
+        </div>
+        <svg viewBox="0 0 96 58" className="w-full h-[54px] block">
+          <path
+            d={`M ${cx - r} ${cy} A ${r} ${r} 0 0 1 ${cx + r} ${cy}`}
+            fill="none"
+            stroke={segOffColor}
+            strokeWidth="6"
+          />
+          <path
+            d={`M ${cx - r} ${cy} A ${r} ${r} 0 0 1 ${cx + r} ${cy}`}
+            fill="none"
+            stroke={accent}
+            strokeWidth="6"
+            strokeDasharray={arcLen}
+            strokeDashoffset={dashOffset}
+          />
+          {Array.from({ length: 7 }).map((_, idx) => {
+            const a = startAng + (idx / 6) * Math.PI;
+            const x1 = cx + (r + 3) * Math.cos(a);
+            const y1 = cy + (r + 3) * Math.sin(a);
+            const x2 = cx + (r + 7) * Math.cos(a);
+            const y2 = cy + (r + 7) * Math.sin(a);
+            return (
+              <line
+                key={idx}
+                x1={x1}
+                y1={y1}
+                x2={x2}
+                y2={y2}
+                stroke={isLight ? "#879088" : "#525864"}
+                strokeWidth="1"
+              />
+            );
+          })}
+          <line
+            x1={cx}
+            y1={cy}
+            x2={nx}
+            y2={ny}
+            stroke={isLight ? "#17191c" : "#eef0f3"}
+            strokeWidth="1.8"
+          />
+          <circle cx={cx} cy={cy} r="3" fill={accent} />
+        </svg>
+        <div className="ind-mono text-[13px] font-bold leading-none" style={{ color: accent }}>
+          {valueText}
+        </div>
+      </div>
+    );
+  };
+
+  // ==================== 1. COMPACT PILL BAR (476×48) ====================
   if (cfg.style === "pill") {
     return (
       <div
-        style={bgStyle}
-        data-tauri-drag-region
-        className={`h-screen w-screen border ${borderCls} rounded-full px-3.5 flex items-center justify-between gap-2 select-none overflow-hidden cursor-move ${rootTextCls}`}
+        style={{ ...rootWrapStyle, borderLeftColor: "var(--accent-hex)" }}
+        {...dragProps}
+        className={`h-screen w-screen border border-l-[3px] ${borderCls} rounded-[6px] px-3 flex items-center justify-between gap-2 select-none overflow-hidden ${dragCursor} ${rootTextCls}`}
       >
         <div
-          data-tauri-drag-region
-          className="flex items-center gap-2.5 text-[11px] font-mono min-w-0 overflow-hidden"
+          {...dragProps}
+          className="flex items-center gap-2.5 text-[11px] ind-mono min-w-0 overflow-hidden"
         >
-          <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
+          <LedDot color={okColor} />
           {m.cpu && (
             <span className="whitespace-nowrap">
-              <span className={`font-semibold ${isLight ? "text-[#0284c7]" : "text-cyan-400"}`}>
+              <span className="font-bold" style={{ color: "var(--accent-hex)" }}>
                 CPU
               </span>{" "}
               {snap ? `${snap.cpuUsage.toFixed(0)}%` : "--"}
@@ -366,7 +638,7 @@ export const WidgetHud: React.FC = () => {
           )}
           {m.ram && (
             <span className="whitespace-nowrap">
-              <span className={`font-semibold ${isLight ? "text-[#059669]" : "text-emerald-400"}`}>
+              <span className="font-bold" style={{ color: okColor }}>
                 RAM
               </span>{" "}
               {snap ? `${snap.memoryPercent.toFixed(0)}%` : "--"}
@@ -374,18 +646,12 @@ export const WidgetHud: React.FC = () => {
           )}
           {m.gpu && (
             <span className="whitespace-nowrap">
-              <span className={`font-semibold ${isLight ? "text-[#4f46e5]" : "text-violet-400"}`}>
-                GPU
-              </span>{" "}
+              <span className={`font-bold ${textSecCls}`}>GPU</span>{" "}
               {gpuPct != null ? `${gpuPct.toFixed(0)}%` : "N/A"}
             </span>
           )}
           {m.temp && (
-            <span
-              className={`whitespace-nowrap font-semibold ${
-                isLight ? "text-[#d97706]" : "text-amber-400"
-              }`}
-            >
+            <span className="whitespace-nowrap font-bold" style={{ color: tempColor }}>
               {formatTemp(primaryTemp, cfg.tempUnit)}
             </span>
           )}
@@ -393,71 +659,54 @@ export const WidgetHud: React.FC = () => {
             <span className={`whitespace-nowrap ${textSubCls}`}>{batPct}%</span>
           )}
           {m.net && snap && (
-            <span
-              className={`whitespace-nowrap text-[10px] ${
-                isLight ? "text-[#0284c7]" : "text-sky-400"
-              }`}
-            >
+            <span className={`whitespace-nowrap text-[10px] ${textSecCls}`}>
               ↓{formatSpeed(snap.netRxBytesPerSec)}
             </span>
           )}
         </div>
-        {renderHeaderActions(true)}
+        {renderHeaderActions()}
       </div>
     );
   }
 
-  // ==================== 2. GAMER HUD ====================
+  // ==================== 2. GAMER HUD (352×228) ====================
   if (cfg.style === "gamer") {
     return (
       <div
-        style={bgStyle}
-        className={`h-screen w-screen border ${borderCls} rounded-xl flex flex-col justify-between p-3 select-none overflow-hidden ${rootTextCls}`}
+        style={{ ...rootWrapStyle, borderTopColor: "var(--accent-hex)" }}
+        className={`h-screen w-screen border border-t-[2.5px] ${borderCls} rounded-[8px] flex flex-col justify-between p-3 select-none overflow-hidden ${rootTextCls}`}
       >
-        <div
-          data-tauri-drag-region
-          className={`flex items-center justify-between cursor-move pb-1.5 border-b ${borderCls}`}
-        >
-          <div data-tauri-drag-region className="flex items-center gap-1.5 min-w-0">
-            <Flame className={`w-3.5 h-3.5 shrink-0 ${isLight ? "text-[#0284c7]" : "text-cyan-400"}`} />
-            <span
-              data-tauri-drag-region
-              className={`text-[11px] font-bold tracking-wide truncate ${headerTextCls}`}
-            >
-              GAMER HUD
-            </span>
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
-          </div>
-          {renderHeaderActions(false)}
-        </div>
+        {renderCardHeader(
+          <Flame className="w-3.5 h-3.5 shrink-0" style={{ color: "var(--accent-hex)" }} />,
+          "GAMER HUD"
+        )}
 
         <div className="grid grid-cols-3 gap-1.5 pt-2">
           {m.cpu && (
-            <div className={`rounded-lg border px-2 py-1.5 ${cardCls}`}>
-              <div className={`text-[9px] font-semibold ${textSubCls}`}>CPU</div>
+            <div className={`rounded-[5px] border px-2 py-1.5 ${cardCls}`}>
+              <div className={`ind-mono text-[9px] font-bold tracking-[0.08em] ${textSubCls}`}>
+                CPU
+              </div>
               <div
-                className={`text-sm font-bold tabular-nums ${
-                  isLight ? "text-[#0284c7]" : "text-cyan-400"
-                }`}
+                className="ind-mono text-[14px] font-bold leading-tight mt-0.5"
+                style={{ color: "var(--accent-hex)" }}
               >
                 {snap ? `${snap.cpuUsage.toFixed(0)}%` : "--"}
               </div>
-              <div className={`text-[9px] font-mono ${textSubCls}`}>
+              <div className={`ind-mono text-[9px] ${textSubCls}`}>
                 {snap?.cpuFrequencyMhz ? `${(snap.cpuFrequencyMhz / 1000).toFixed(1)}GHz` : "-"}
               </div>
             </div>
           )}
           {m.gpu && (
-            <div className={`rounded-lg border px-2 py-1.5 ${cardCls}`}>
-              <div className={`text-[9px] font-semibold ${textSubCls}`}>GPU</div>
-              <div
-                className={`text-sm font-bold tabular-nums ${
-                  isLight ? "text-[#4f46e5]" : "text-violet-400"
-                }`}
-              >
+            <div className={`rounded-[5px] border px-2 py-1.5 ${cardCls}`}>
+              <div className={`ind-mono text-[9px] font-bold tracking-[0.08em] ${textSubCls}`}>
+                GPU
+              </div>
+              <div className={`ind-mono text-[14px] font-bold leading-tight mt-0.5 ${headerTextCls}`}>
                 {gpuPct != null ? `${gpuPct.toFixed(0)}%` : "N/A"}
               </div>
-              <div className={`text-[9px] font-mono truncate ${textSubCls}`}>
+              <div className={`ind-mono text-[9px] truncate ${textSubCls}`}>
                 {gpuVramMb != null
                   ? gpuVramMb >= 1024
                     ? `${(gpuVramMb / 1024).toFixed(1)}G`
@@ -467,16 +716,17 @@ export const WidgetHud: React.FC = () => {
             </div>
           )}
           {m.ram && (
-            <div className={`rounded-lg border px-2 py-1.5 ${cardCls}`}>
-              <div className={`text-[9px] font-semibold ${textSubCls}`}>RAM</div>
+            <div className={`rounded-[5px] border px-2 py-1.5 ${cardCls}`}>
+              <div className={`ind-mono text-[9px] font-bold tracking-[0.08em] ${textSubCls}`}>
+                RAM
+              </div>
               <div
-                className={`text-sm font-bold tabular-nums ${
-                  isLight ? "text-[#059669]" : "text-emerald-400"
-                }`}
+                className="ind-mono text-[14px] font-bold leading-tight mt-0.5"
+                style={{ color: okColor }}
               >
                 {snap ? `${snap.memoryPercent.toFixed(0)}%` : "--"}
               </div>
-              <div className={`text-[9px] font-mono ${textSubCls}`}>
+              <div className={`ind-mono text-[9px] ${textSubCls}`}>
                 {snap ? `${(snap.memoryUsed / 1_073_741_824).toFixed(1)}G` : "-"}
               </div>
             </div>
@@ -486,24 +736,22 @@ export const WidgetHud: React.FC = () => {
         <div className="pt-1.5">{renderSparkline()}</div>
 
         <div className="flex items-center justify-between pt-1.5 gap-2">
-          <div className={`flex items-center gap-2 text-[10px] font-mono ${textSubCls}`}>
+          <div className={`flex items-center gap-2 text-[10px] ind-mono ${textSubCls}`}>
             {m.temp && (
-              <span className={`font-semibold ${isLight ? "text-[#d97706]" : "text-amber-400"}`}>
+              <span className="font-bold" style={{ color: tempColor }}>
                 {formatTemp(primaryTemp, cfg.tempUnit)}
               </span>
             )}
             {m.bat && batPct != null && <span>{batPct}%</span>}
             {m.net && snap && (
-              <span className={isLight ? "text-[#0284c7]" : "text-sky-400"}>
-                ↓{formatSpeed(snap.netRxBytesPerSec)}
-              </span>
+              <span className={textSecCls}>↓{formatSpeed(snap.netRxBytesPerSec)}</span>
             )}
           </div>
           {!cfg.clickThrough && (
             <button
               onClick={handleTrimRam}
               disabled={trimming}
-              className="px-2.5 py-1 rounded-md text-[10px] font-bold text-white cursor-pointer disabled:opacity-60 shrink-0"
+              className="px-2.5 py-1 rounded-[4px] ind-mono text-[10px] font-bold text-white hover:brightness-110 transition cursor-pointer disabled:opacity-60 shrink-0"
               style={{ backgroundColor: "var(--accent-hex)" }}
             >
               {trimBadge ? trimBadge : trimming ? "..." : "Trim RAM"}
@@ -514,7 +762,7 @@ export const WidgetHud: React.FC = () => {
     );
   }
 
-  // ==================== 3. POWER & THERMAL ====================
+  // ==================== 3. POWER & THERMAL (326×204) ====================
   if (cfg.style === "power") {
     const wattText =
       batReport?.powerWatts != null ? `${Math.abs(batReport.powerWatts).toFixed(1)} W` : "-";
@@ -533,74 +781,83 @@ export const WidgetHud: React.FC = () => {
         : en
         ? "Battery"
         : "Baterai";
+    const segCount = 8;
+    const filledBat =
+      batPct == null
+        ? segCount
+        : Math.max(1, Math.min(segCount, Math.round((batPct / 100) * segCount)));
 
     return (
       <div
-        style={bgStyle}
-        className={`h-screen w-screen border ${borderCls} rounded-xl flex flex-col justify-between p-3 select-none overflow-hidden ${rootTextCls}`}
+        style={{ ...rootWrapStyle, borderTopColor: okColor }}
+        className={`h-screen w-screen border border-t-[2.5px] ${borderCls} rounded-[8px] flex flex-col justify-between p-3 select-none overflow-hidden ${rootTextCls}`}
       >
-        <div
-          data-tauri-drag-region
-          className={`flex items-center justify-between cursor-move pb-1.5 border-b ${borderCls}`}
-        >
-          <div data-tauri-drag-region className="flex items-center gap-1.5 min-w-0">
-            <Zap className={`w-3.5 h-3.5 shrink-0 ${isLight ? "text-[#059669]" : "text-emerald-400"}`} />
-            <span data-tauri-drag-region className={`text-[11px] font-bold truncate ${headerTextCls}`}>
-              POWER &amp; THERMAL
-            </span>
-          </div>
-          {renderHeaderActions(false)}
-        </div>
+        {renderCardHeader(
+          <Zap className="w-3.5 h-3.5 shrink-0" style={{ color: okColor }} />,
+          "POWER & THERMAL"
+        )}
 
-        <div className="grid grid-cols-2 gap-2 pt-2">
-          <div className={`rounded-lg border px-2.5 py-2 ${cardCls}`}>
-            <div className={`flex items-center gap-1 text-[9px] font-semibold ${textSubCls}`}>
-              <BatteryCharging
-                className={`w-3 h-3 ${isLight ? "text-[#059669]" : "text-emerald-400"}`}
-              />
+        <div className="grid grid-cols-2 gap-1.5 pt-2">
+          <div className={`rounded-[5px] border px-2.5 py-1.5 ${cardCls}`}>
+            <div className={`flex items-center gap-1 ind-mono text-[9px] font-bold uppercase ${textSubCls}`}>
+              <BatteryCharging className="w-3 h-3" style={{ color: okColor }} />
               {statusLabel}
             </div>
-            <div className="text-lg font-bold tabular-nums leading-tight mt-0.5">
+            <div className="ind-mono text-[18px] font-bold leading-tight mt-0.5">
               {batPct != null ? `${batPct}%` : "AC"}
             </div>
+            <div className="grid grid-cols-8 gap-[2px] mt-1">
+              {Array.from({ length: segCount }).map((_, idx) => (
+                <span
+                  key={idx}
+                  className="h-[4px] rounded-[1px]"
+                  style={{
+                    backgroundColor:
+                      idx < filledBat
+                        ? idx === filledBat - 1 && batPct != null && batPct <= 20
+                          ? badColor
+                          : okColor
+                        : segOffColor,
+                  }}
+                />
+              ))}
+            </div>
           </div>
-          <div className={`rounded-lg border px-2.5 py-2 ${cardCls}`}>
-            <div className={`flex items-center gap-1 text-[9px] font-semibold ${textSubCls}`}>
-              <Zap className={`w-3 h-3 ${isLight ? "text-[#d97706]" : "text-amber-400"}`} />
+          <div className={`rounded-[5px] border px-2.5 py-1.5 flex flex-col justify-between ${cardCls}`}>
+            <div className={`flex items-center gap-1 ind-mono text-[9px] font-bold uppercase ${textSubCls}`}>
+              <Zap className="w-3 h-3" style={{ color: "var(--accent-hex)" }} />
               {en ? "Live Power" : "Daya Watt"}
             </div>
             <div
-              className={`text-lg font-bold tabular-nums leading-tight mt-0.5 ${
-                isLight ? "text-[#d97706]" : "text-amber-400"
-              }`}
+              className="ind-mono text-[18px] font-bold leading-tight mt-0.5"
+              style={{ color: "var(--accent-hex)" }}
             >
               {wattText}
             </div>
+            <div className={`ind-mono text-[9px] ${textSubCls}`}>
+              {batReport?.cycleCount != null ? `CYC ${batReport.cycleCount}` : "WATT"}
+            </div>
           </div>
         </div>
 
-        <div className="grid grid-cols-3 gap-1.5 pt-2 text-[10px] font-mono">
-          <div className={`rounded-md border px-2 py-1 ${cardCls}`}>
-            <div className={`text-[9px] ${textSubCls}`}>Volt</div>
-            <div className="font-bold tabular-nums">{voltText}</div>
+        <div className="grid grid-cols-3 gap-1.5 pt-2 text-[10px] ind-mono">
+          <div className={`rounded-[5px] border px-2 py-1 ${cardCls}`}>
+            <div className={`text-[9px] ${textSubCls}`}>VOLT</div>
+            <div className="font-bold">{voltText}</div>
           </div>
-          <div className={`rounded-md border px-2 py-1 ${cardCls}`}>
-            <div className={`text-[9px] ${textSubCls}`}>{en ? "Temp" : "Suhu"}</div>
-            <div
-              className={`font-bold tabular-nums ${isLight ? "text-[#0284c7]" : "text-cyan-400"}`}
-            >
+          <div className={`rounded-[5px] border px-2 py-1 ${cardCls}`}>
+            <div className={`text-[9px] ${textSubCls}`}>{en ? "TEMP" : "SUHU"}</div>
+            <div className="font-bold" style={{ color: tempColor }}>
               {formatTemp(primaryTemp, cfg.tempUnit)}
             </div>
           </div>
-          <div className={`rounded-md border px-2 py-1 ${cardCls}`}>
+          <div className={`rounded-[5px] border px-2 py-1 ${cardCls}`}>
             <div className={`text-[9px] ${textSubCls}`}>CPU</div>
-            <div className="font-bold tabular-nums">
-              {snap ? `${snap.cpuUsage.toFixed(0)}%` : "--"}
-            </div>
+            <div className="font-bold">{snap ? `${snap.cpuUsage.toFixed(0)}%` : "--"}</div>
           </div>
         </div>
 
-        <div className={`flex items-center justify-between text-[10px] font-mono pt-1.5 ${textSubCls}`}>
+        <div className={`flex items-center justify-between text-[10px] ind-mono pt-1.5 ${textSubCls}`}>
           <span className="truncate">{batReport?.powerPlan || "Balanced"}</span>
           {m.ram && <span>RAM {snap ? `${snap.memoryPercent.toFixed(0)}%` : "--"}</span>}
         </div>
@@ -608,78 +865,365 @@ export const WidgetHud: React.FC = () => {
     );
   }
 
-  // ==================== 4. CLASSIC TELEMETRY CARD (Enhanced 2x2) ====================
-  return (
-    <div
-      style={bgStyle}
-      className={`h-screen w-screen border ${borderCls} rounded-xl flex flex-col justify-between p-3 select-none overflow-hidden ${rootTextCls}`}
-    >
-      {/* Draggable Header */}
+  // ==================== 4. DESKTOP CLOCK & TELEMETRY (320×156) ====================
+  if (cfg.style === "clock") {
+    const hh = String(now.getHours()).padStart(2, "0");
+    const mm = String(now.getMinutes()).padStart(2, "0");
+    const ss = String(now.getSeconds()).padStart(2, "0");
+    const dateStr = now.toLocaleDateString(en ? "en-US" : "id-ID", {
+      weekday: "short",
+      day: "numeric",
+      month: "short",
+      year: "numeric",
+    });
+
+    return (
       <div
-        data-tauri-drag-region
-        className={`flex items-center justify-between cursor-move pb-1.5 border-b ${borderCls}`}
+        style={{ ...rootWrapStyle, borderTopColor: "var(--accent-hex)" }}
+        className={`h-screen w-screen border border-t-[2.5px] ${borderCls} rounded-[8px] flex flex-col justify-between p-3 select-none overflow-hidden ${rootTextCls}`}
       >
-        <div data-tauri-drag-region className="flex items-center gap-2 min-w-0">
+        {renderCardHeader(
+          <Clock className="w-3.5 h-3.5 shrink-0" style={{ color: "var(--accent-hex)" }} />,
+          en ? "DESKTOP CLOCK" : "JAM DESKTOP",
+          snap ? (
+            <span className={`ind-mono text-[9.5px] ${textSubCls}`}>
+              UP {formatUptimeCompact(snap.uptimeSecs)}
+            </span>
+          ) : null
+        )}
+
+        <div {...dragProps} className={`flex items-baseline justify-between gap-2 ${dragCursor} py-1`}>
+          <div className="ind-mono text-[32px] font-bold tracking-[0.04em] leading-none">
+            {hh}
+            <span style={{ color: "var(--accent-hex)" }}>:</span>
+            {mm}
+            <span className={`text-[16px] ml-1 ${textSubCls}`}>{ss}</span>
+          </div>
+          <div className={`ind-mono text-[10px] uppercase text-right ${textSubCls}`}>
+            {dateStr}
+          </div>
+        </div>
+
+        <div className={`grid grid-cols-4 gap-1.5 pt-1.5 border-t ${dividerCls} ind-mono text-[10px]`}>
+          <div className={`rounded-[4px] border px-2 py-1 ${cardCls}`}>
+            <div className={`text-[8.5px] ${textSubCls}`}>CPU</div>
+            <div className="font-bold" style={{ color: "var(--accent-hex)" }}>
+              {snap ? `${snap.cpuUsage.toFixed(0)}%` : "--"}
+            </div>
+          </div>
+          <div className={`rounded-[4px] border px-2 py-1 ${cardCls}`}>
+            <div className={`text-[8.5px] ${textSubCls}`}>RAM</div>
+            <div className="font-bold" style={{ color: okColor }}>
+              {snap ? `${snap.memoryPercent.toFixed(0)}%` : "--"}
+            </div>
+          </div>
+          <div className={`rounded-[4px] border px-2 py-1 ${cardCls}`}>
+            <div className={`text-[8.5px] ${textSubCls}`}>{en ? "TMP" : "SUH"}</div>
+            <div className="font-bold" style={{ color: tempColor }}>
+              {formatTemp(primaryTemp, cfg.tempUnit)}
+            </div>
+          </div>
+          <div className={`rounded-[4px] border px-2 py-1 ${cardCls}`}>
+            <div className={`text-[8.5px] ${textSubCls}`}>BAT</div>
+            <div className="font-bold">{batPct != null ? `${batPct}%` : "AC"}</div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // ==================== 5. ANALOG INSTRUMENT CLUSTER (368×178) ====================
+  if (cfg.style === "gauges") {
+    const cpuVal = snap?.cpuUsage ?? 0;
+    const ramVal = snap?.memoryPercent ?? 0;
+    const useGpu = gpuPct != null;
+    const thirdVal = useGpu ? gpuPct! : Math.min(100, Math.max(0, ((primaryTemp ?? 0) / 100) * 100));
+    const thirdLabel = useGpu ? "GPU" : en ? "TEMP" : "SUHU";
+    const thirdText = useGpu ? `${gpuPct!.toFixed(0)}%` : formatTemp(primaryTemp, cfg.tempUnit);
+    const thirdColor = useGpu ? (isLight ? "#17191c" : "#eef0f3") : tempColor;
+
+    return (
+      <div
+        style={{ ...rootWrapStyle, borderTopColor: "var(--accent-hex)" }}
+        className={`h-screen w-screen border border-t-[2.5px] ${borderCls} rounded-[8px] flex flex-col justify-between p-3 select-none overflow-hidden ${rootTextCls}`}
+      >
+        {renderCardHeader(
+          <Gauge className="w-3.5 h-3.5 shrink-0" style={{ color: "var(--accent-hex)" }} />,
+          en ? "INSTRUMENT GAUGES" : "PANEL INSTRUMEN"
+        )}
+
+        <div className="grid grid-cols-3 gap-1.5 pt-2">
+          {renderArcGauge("CPU", cpuVal, snap ? `${cpuVal.toFixed(0)}%` : "--", "var(--accent-hex)")}
+          {renderArcGauge("RAM", ramVal, snap ? `${ramVal.toFixed(0)}%` : "--", okColor)}
+          {renderArcGauge(thirdLabel, thirdVal, thirdText, thirdColor)}
+        </div>
+
+        <div
+          className={`flex items-center justify-between text-[10px] pt-1.5 mt-1.5 border-t ${dividerCls} ind-mono ${textSubCls}`}
+        >
+          <span className={textSecCls}>
+            ↓{snap ? formatSpeed(snap.netRxBytesPerSec) : "0 B/s"} ↑
+            {snap ? formatSpeed(snap.netTxBytesPerSec) : "0 B/s"}
+          </span>
+          <span className={textSecCls}>
+            {en ? "DISK" : "DISK"}{" "}
+            {snap ? formatSpeed(snap.diskReadBytesPerSec + snap.diskWriteBytesPerSec) : "0 B/s"}
+          </span>
+        </div>
+      </div>
+    );
+  }
+
+  // ==================== 6. NETWORK & DISK RADAR (336×198) ====================
+  if (cfg.style === "net") {
+    const w = 310;
+    const h = 50;
+    const maxVal = Math.max(1024 * 64, ...netRxSeries, ...netTxSeries);
+    const toNetPath = (arr: number[]) => {
+      const data = arr.length > 1 ? arr : [0, 0];
+      return data
+        .map((v, i) => {
+          const x = (i / Math.max(1, data.length - 1)) * w;
+          const y = h - 4 - (Math.min(maxVal, Math.max(0, v)) / maxVal) * (h - 10);
+          return `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`;
+        })
+        .join(" ");
+    };
+    const rxPath = toNetPath(netRxSeries);
+    const txPath = toNetPath(netTxSeries);
+    const mainDisk = snap?.disks?.[0];
+    const diskUsedPct = mainDisk ? mainDisk.usedPercent : 0;
+
+    return (
+      <div
+        style={{ ...rootWrapStyle, borderTopColor: "var(--accent-hex)" }}
+        className={`h-screen w-screen border border-t-[2.5px] ${borderCls} rounded-[8px] flex flex-col justify-between p-3 select-none overflow-hidden ${rootTextCls}`}
+      >
+        {renderCardHeader(
+          <Wifi className="w-3.5 h-3.5 shrink-0" style={{ color: "var(--accent-hex)" }} />,
+          en ? "NETWORK & DISK" : "JARINGAN & DISK"
+        )}
+
+        <div className="grid grid-cols-2 gap-1.5 pt-2">
+          <div className={`rounded-[5px] border px-2.5 py-1.5 ${cardCls}`}>
+            <div className={`ind-mono text-[9px] font-bold flex items-center gap-1 ${textSubCls}`}>
+              <ArrowDown className="w-3 h-3" style={{ color: "var(--accent-hex)" }} /> RX
+            </div>
+            <div className="ind-mono text-[13px] font-bold mt-0.5" style={{ color: "var(--accent-hex)" }}>
+              {snap ? formatSpeed(snap.netRxBytesPerSec) : "0 B/s"}
+            </div>
+          </div>
+          <div className={`rounded-[5px] border px-2.5 py-1.5 ${cardCls}`}>
+            <div className={`ind-mono text-[9px] font-bold flex items-center gap-1 ${textSubCls}`}>
+              <ArrowUp className="w-3 h-3" style={{ color: okColor }} /> TX
+            </div>
+            <div className="ind-mono text-[13px] font-bold mt-0.5" style={{ color: okColor }}>
+              {snap ? formatSpeed(snap.netTxBytesPerSec) : "0 B/s"}
+            </div>
+          </div>
+        </div>
+
+        <svg
+          viewBox={`0 0 ${w} ${h}`}
+          className={`w-full h-[50px] rounded-[4px] border block mt-1.5 ${
+            isLight ? "bg-[#dfe3de]/75 border-[#c7cdc5]" : "bg-[#0d0e10]/90 border-[#272a2f]"
+          }`}
+        >
+          <line x1={0} y1={h / 2} x2={w} y2={h / 2} stroke={gridColor} strokeWidth={1} opacity={0.6} />
+          <path d={`${rxPath} L${w},${h} L0,${h} Z`} fill="var(--accent-hex)" fillOpacity={0.14} />
+          <path d={rxPath} fill="none" stroke="var(--accent-hex)" strokeWidth="1.7" />
+          <path d={txPath} fill="none" stroke={okColor} strokeWidth="1.4" strokeDasharray="3 2" />
+        </svg>
+
+        <div className="space-y-1 pt-1.5 ind-mono text-[10px]">
+          <div className={`flex items-center justify-between ${textSubCls}`}>
+            <span className="truncate">
+              {mainDisk ? `${mainDisk.mountPoint} ${diskUsedPct.toFixed(0)}%` : "DISK"}
+            </span>
+            <span className={textSecCls}>
+              I/O {snap ? formatSpeed(snap.diskReadBytesPerSec + snap.diskWriteBytesPerSec) : "0 B/s"}
+            </span>
+          </div>
+          <div className="grid grid-cols-16 gap-[2px]">
+            {Array.from({ length: 16 }).map((_, idx) => {
+              const filled = Math.round((diskUsedPct / 100) * 16);
+              return (
+                <span
+                  key={idx}
+                  className="h-[4px] rounded-[1px]"
+                  style={{
+                    backgroundColor:
+                      idx < filled
+                        ? diskUsedPct >= 88
+                          ? badColor
+                          : "var(--accent-hex)"
+                        : segOffColor,
+                  }}
+                />
+              );
+            })}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // ==================== 7. VERTICAL DESKTOP DOCK (184×324) ====================
+  if (cfg.style === "vertical") {
+    const hh = String(now.getHours()).padStart(2, "0");
+    const mm = String(now.getMinutes()).padStart(2, "0");
+    const cpuVal = snap?.cpuUsage ?? 0;
+    const ramVal = snap?.memoryPercent ?? 0;
+
+    return (
+      <div
+        style={{ ...rootWrapStyle, borderLeftColor: "var(--accent-hex)" }}
+        className={`h-screen w-screen border border-l-[3px] ${borderCls} rounded-[8px] flex flex-col justify-between p-2.5 select-none overflow-hidden ${rootTextCls}`}
+      >
+        {renderCardHeader(
           <img
             src="/logo.png"
             alt="MyDevice"
-            className="w-4 h-4 object-contain pointer-events-none"
-          />
-          <span data-tauri-drag-region className={`text-[11px] font-semibold truncate ${headerTextCls}`}>
-            {cfg.privacyMask ? "MyDevice" : snap?.hostname || "MyDevice"}
-          </span>
-          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
-        </div>
-        <div className="flex items-center gap-1">
-          {m.bat && batPct != null && (
-            <span className={`text-[10px] font-mono mr-1 ${textSubCls}`}>{batPct}%</span>
-          )}
-          {renderHeaderActions(false)}
-        </div>
-      </div>
+            className="w-3.5 h-3.5 object-contain pointer-events-none"
+          />,
+          "DOCK"
+        )}
 
-      {/* Enhanced 2x2 KPI Grid */}
+        <div {...dragProps} className={`text-center py-1.5 border-b ${dividerCls} ${dragCursor}`}>
+          <div className="ind-mono text-[24px] font-bold leading-none tracking-[0.04em]">
+            {hh}
+            <span style={{ color: "var(--accent-hex)" }}>:</span>
+            {mm}
+          </div>
+          <div className={`ind-mono text-[9.5px] mt-1 ${textSubCls}`}>
+            {formatTemp(primaryTemp, cfg.tempUnit)} · {batPct != null ? `${batPct}%` : "AC"}
+          </div>
+        </div>
+
+        <div className="space-y-2 py-2 flex-1 flex flex-col justify-center ind-mono">
+          <div className={`rounded-[5px] border px-2 py-1.5 ${cardCls}`}>
+            <div className="flex justify-between text-[9.5px]">
+              <span className={textSubCls}>CPU</span>
+              <span className="font-bold" style={{ color: "var(--accent-hex)" }}>
+                {snap ? `${cpuVal.toFixed(0)}%` : "--"}
+              </span>
+            </div>
+            <div className="w-full h-1.5 rounded-[1px] mt-1 overflow-hidden" style={{ backgroundColor: segOffColor }}>
+              <div
+                className="h-full"
+                style={{ width: `${Math.min(100, cpuVal)}%`, backgroundColor: "var(--accent-hex)" }}
+              />
+            </div>
+          </div>
+
+          <div className={`rounded-[5px] border px-2 py-1.5 ${cardCls}`}>
+            <div className="flex justify-between text-[9.5px]">
+              <span className={textSubCls}>RAM</span>
+              <span className="font-bold" style={{ color: okColor }}>
+                {snap ? `${ramVal.toFixed(0)}%` : "--"}
+              </span>
+            </div>
+            <div className="w-full h-1.5 rounded-[1px] mt-1 overflow-hidden" style={{ backgroundColor: segOffColor }}>
+              <div
+                className="h-full"
+                style={{ width: `${Math.min(100, ramVal)}%`, backgroundColor: okColor }}
+              />
+            </div>
+          </div>
+
+          <div className={`rounded-[5px] border px-2 py-1.5 flex justify-between text-[10px] ${cardCls}`}>
+            <span className={textSubCls}>GPU</span>
+            <span className="font-bold">{gpuPct != null ? `${gpuPct.toFixed(0)}%` : "N/A"}</span>
+          </div>
+
+          <div className={`rounded-[5px] border px-2 py-1.5 text-[9.5px] space-y-0.5 ${cardCls}`}>
+            <div className="flex justify-between">
+              <span style={{ color: "var(--accent-hex)" }}>↓ RX</span>
+              <span>{snap ? formatSpeed(snap.netRxBytesPerSec) : "0 B/s"}</span>
+            </div>
+            <div className="flex justify-between">
+              <span style={{ color: okColor }}>↑ TX</span>
+              <span>{snap ? formatSpeed(snap.netTxBytesPerSec) : "0 B/s"}</span>
+            </div>
+          </div>
+        </div>
+
+        {!cfg.clickThrough && (
+          <button
+            onClick={handleTrimRam}
+            disabled={trimming}
+            className="w-full py-1.5 rounded-[4px] ind-mono text-[10px] font-bold text-white hover:brightness-110 transition cursor-pointer disabled:opacity-60"
+            style={{ backgroundColor: "var(--accent-hex)" }}
+          >
+            {trimBadge ? trimBadge : trimming ? "..." : "TRIM RAM"}
+          </button>
+        )}
+      </div>
+    );
+  }
+
+  // ==================== 8. CLASSIC TELEMETRY CARD (332×186) ====================
+  return (
+    <div
+      style={{ ...rootWrapStyle, borderTopColor: "var(--accent-hex)" }}
+      className={`h-screen w-screen border border-t-[2.5px] ${borderCls} rounded-[8px] flex flex-col justify-between p-3 select-none overflow-hidden ${rootTextCls}`}
+    >
+      {renderCardHeader(
+        <img
+          src="/logo.png"
+          alt="MyDevice"
+          className="w-4 h-4 object-contain pointer-events-none"
+        />,
+        cfg.privacyMask ? "MYDEVICE" : (snap?.hostname || "MYDEVICE").toUpperCase(),
+        m.bat && batPct != null ? (
+          <span className={`text-[10px] ind-mono mr-0.5 ${textSubCls}`}>{batPct}%</span>
+        ) : null
+      )}
+
+      {/* 2x2 KPI Grid */}
       <div className="grid grid-cols-2 gap-1.5 pt-2">
         {m.cpu && (
-          <div className={`rounded-lg border px-2.5 py-1.5 ${cardCls}`}>
-            <div className={`flex items-center gap-1 text-[10px] font-medium ${textSubCls}`}>
-              <Cpu className={`w-3 h-3 ${isLight ? "text-[#2563eb]" : "text-blue-400"}`} /> CPU
+          <div className={`rounded-[5px] border px-2.5 py-1.5 ${cardCls}`}>
+            <div className={`flex items-center gap-1 ind-mono text-[9.5px] font-bold ${textSubCls}`}>
+              <Cpu className="w-3 h-3" style={{ color: "var(--accent-hex)" }} /> CPU
             </div>
-            <div className="text-sm font-bold tabular-nums mt-0.5">
+            <div
+              className="ind-mono text-[15px] font-bold mt-0.5 leading-tight"
+              style={{ color: "var(--accent-hex)" }}
+            >
               {snap ? `${snap.cpuUsage.toFixed(0)}%` : "--"}
             </div>
           </div>
         )}
         {m.ram && (
-          <div className={`rounded-lg border px-2.5 py-1.5 ${cardCls}`}>
-            <div className={`flex items-center gap-1 text-[10px] font-medium ${textSubCls}`}>
-              <MemoryStick className={`w-3 h-3 ${isLight ? "text-[#059669]" : "text-emerald-400"}`} /> RAM
+          <div className={`rounded-[5px] border px-2.5 py-1.5 ${cardCls}`}>
+            <div className={`flex items-center gap-1 ind-mono text-[9.5px] font-bold ${textSubCls}`}>
+              <MemoryStick className="w-3 h-3" style={{ color: okColor }} /> RAM
             </div>
-            <div className="text-sm font-bold tabular-nums mt-0.5">
+            <div className="ind-mono text-[15px] font-bold mt-0.5 leading-tight">
               {snap ? `${snap.memoryPercent.toFixed(0)}%` : "--"}
             </div>
           </div>
         )}
         {m.gpu && (
-          <div className={`rounded-lg border px-2.5 py-1.5 ${cardCls}`}>
-            <div className={`flex items-center gap-1 text-[10px] font-medium ${textSubCls}`}>
-              <Monitor className={`w-3 h-3 ${isLight ? "text-[#4f46e5]" : "text-violet-400"}`} /> GPU
+          <div className={`rounded-[5px] border px-2.5 py-1.5 ${cardCls}`}>
+            <div className={`flex items-center gap-1 ind-mono text-[9.5px] font-bold ${textSubCls}`}>
+              <Monitor className={`w-3 h-3 ${textSecCls}`} /> GPU
             </div>
-            <div className="text-sm font-bold tabular-nums mt-0.5">
+            <div className="ind-mono text-[15px] font-bold mt-0.5 leading-tight">
               {gpuPct != null ? `${gpuPct.toFixed(0)}%` : "N/A"}
             </div>
           </div>
         )}
         {m.temp && (
-          <div className={`rounded-lg border px-2.5 py-1.5 ${cardCls}`}>
-            <div className={`flex items-center gap-1 text-[10px] font-medium ${textSubCls}`}>
-              <Thermometer className={`w-3 h-3 ${isLight ? "text-[#d97706]" : "text-amber-400"}`} />{" "}
-              {en ? "Temp" : "Suhu"}
+          <div className={`rounded-[5px] border px-2.5 py-1.5 ${cardCls}`}>
+            <div className={`flex items-center gap-1 ind-mono text-[9.5px] font-bold ${textSubCls}`}>
+              <Thermometer className="w-3 h-3" style={{ color: tempColor }} />{" "}
+              {en ? "TEMP" : "SUHU"}
             </div>
             <div
-              className={`text-sm font-bold tabular-nums mt-0.5 ${
-                isLight ? "text-[#d97706]" : "text-amber-400"
-              }`}
+              className="ind-mono text-[15px] font-bold mt-0.5 leading-tight"
+              style={{ color: tempColor }}
             >
               {formatTemp(primaryTemp, cfg.tempUnit)}
             </div>
@@ -689,15 +1233,17 @@ export const WidgetHud: React.FC = () => {
 
       {/* Live Network & Disk I/O Footer */}
       {(m.net || m.disk) && (
-        <div className={`flex items-center justify-between text-[10px] pt-2 font-mono ${textSubCls}`}>
+        <div
+          className={`flex items-center justify-between text-[10px] pt-1.5 mt-1.5 border-t ${dividerCls} ind-mono ${textSubCls}`}
+        >
           {m.net ? (
             <div className="flex items-center gap-2">
-              <span className={`flex items-center gap-0.5 ${isLight ? "text-[#0284c7]" : "text-sky-400"}`}>
-                <ArrowDown className="w-3 h-3" />
+              <span className={`flex items-center gap-0.5 ${textSecCls}`}>
+                <ArrowDown className="w-3 h-3" style={{ color: "var(--accent-hex)" }} />
                 {snap ? formatSpeed(snap.netRxBytesPerSec) : "0 B/s"}
               </span>
-              <span className={`flex items-center gap-0.5 ${isLight ? "text-[#4f46e5]" : "text-indigo-400"}`}>
-                <ArrowUp className="w-3 h-3" />
+              <span className={`flex items-center gap-0.5 ${textSecCls}`}>
+                <ArrowUp className="w-3 h-3" style={{ color: okColor }} />
                 {snap ? formatSpeed(snap.netTxBytesPerSec) : "0 B/s"}
               </span>
             </div>
@@ -705,8 +1251,8 @@ export const WidgetHud: React.FC = () => {
             <span />
           )}
           {m.disk && (
-            <span className="flex items-center gap-1 truncate">
-              <HardDrive className={`w-3 h-3 shrink-0 ${isLight ? "text-[#d97706]" : "text-amber-400"}`} />
+            <span className={`flex items-center gap-1 truncate ${textSecCls}`}>
+              <HardDrive className="w-3 h-3 shrink-0" style={{ color: warnColor }} />
               {snap ? formatSpeed(snap.diskReadBytesPerSec + snap.diskWriteBytesPerSec) : "0 B/s"}
             </span>
           )}

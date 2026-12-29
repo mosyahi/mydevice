@@ -32,6 +32,14 @@ import {
 import { api } from "../api";
 import { ActiveShieldWhitelist } from "../components/ActiveShieldWhitelist";
 import { DefenderScanCard } from "../components/DefenderScanCard";
+import { SegmentedBar } from "../components/industrial/Instruments";
+
+const LedDot: React.FC<{ color: string; pulse?: boolean }> = ({ color, pulse = false }) => (
+  <span
+    className={`w-1.5 h-1.5 rounded-[1px] shrink-0 ${pulse ? "animate-pulse" : ""}`}
+    style={{ backgroundColor: color }}
+  />
+);
 import type {
   ActiveShieldConfig,
   ActiveShieldMeta,
@@ -134,6 +142,7 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
   const [cleaningHosts, setCleaningHosts] = useState(false);
   const [confirmCleanHosts, setConfirmCleanHosts] = useState(false);
   const [hostsFilter, setHostsFilter] = useState<"all" | "suspicious" | "adblock" | "local">("all");
+  const [shieldSeverityFilter, setShieldSeverityFilter] = useState<"all" | "high" | "warning" | "info">("all");
 
   const [audit, setAudit] = useState<SecurityAuditReport | null>(null);
   const [loadingAudit, setLoadingAudit] = useState(false);
@@ -614,18 +623,23 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
   const activePrivacyCount = privacyLogs.filter((p) => p.isActiveNow).length;
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="space-y-4 pb-6">
+      <div className="space-y-3">
         <div>
-          <h2 className="text-xl font-bold text-slate-50 tracking-tight">Security Center Pro</h2>
-          <p className="text-xs text-slate-400 mt-0.5">
+          <div className="ind-mono text-[10px] font-bold tracking-[0.12em] uppercase text-[var(--ind-muted)]">
+            MYDEVICE / SECURITY CENTER
+          </div>
+          <h2 className="text-[20px] font-bold text-[var(--ind-ink)] tracking-tight mt-0.5">
+            Security Center Pro
+          </h2>
+          <p className="text-[12px] text-[var(--ind-muted)] mt-0.5">
             {en
               ? "Windows Audit, Threat Radar, Camera/Mic Privacy, Scheduled Tasks, Wi-Fi & Event Logs"
               : "Audit Windows, Detektor Proses Asing, Privasi Kamera/Mikrofon, Scheduled Tasks, Wi-Fi & Event Log"}
           </p>
         </div>
 
-        <div className="inline-flex flex-wrap rounded-xl bg-slate-900 border border-slate-800 p-1 gap-1">
+        <div className="flex flex-wrap items-center gap-x-1 gap-y-0.5 border-b border-[var(--ind-line)]">
           {(
             [
               { id: "audit", label: "Audit", icon: ShieldCheck },
@@ -670,13 +684,17 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
               <button
                 key={t.id}
                 onClick={() => setSubTab(t.id)}
-                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                className={`inline-flex items-center gap-1.5 px-2.5 py-2 text-[11.5px] whitespace-nowrap border-b-[2.5px] -mb-px transition cursor-pointer ${
                   active
-                    ? "bg-cyan-500/20 text-cyan-300 border border-cyan-500/30"
-                    : "text-slate-400 hover:text-slate-200 border border-transparent"
+                    ? "font-semibold text-[var(--ind-ink)]"
+                    : "font-medium text-[var(--ind-muted)] hover:text-[var(--ind-ink-2)]"
                 }`}
+                style={{ borderBottomColor: active ? "var(--accent-hex)" : "transparent" }}
               >
-                <Icon className="w-3.5 h-3.5" />
+                <Icon
+                  className="w-3.5 h-3.5 shrink-0"
+                  style={active ? { color: "var(--accent-hex)" } : undefined}
+                />
                 {t.label}
               </button>
             );
@@ -685,115 +703,128 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
       </div>
 
       {/* SUBTAB 1: SECURITY AUDIT */}
-      {subTab === "audit" && (
-        <div className="space-y-4">
-          <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-5 flex flex-wrap items-center justify-between gap-4">
-            <div className="flex items-center gap-4">
-              <div
-                className={`w-16 h-16 rounded-2xl flex flex-col items-center justify-center border font-bold ${
-                  (audit?.score ?? 0) >= 85
-                    ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
-                    : (audit?.score ?? 0) >= 60
-                    ? "bg-amber-500/15 border-amber-500/40 text-amber-300"
-                    : "bg-rose-500/15 border-rose-500/40 text-rose-300"
-                }`}
-              >
-                <span className="text-2xl leading-none">{audit ? audit.score : "--"}</span>
-                <span className="text-[10px] opacity-80">/100</span>
-              </div>
-              <div>
-                <h3 className="text-base font-bold text-slate-100">
-                  {en ? "Device Security Score" : "Skor Keamanan Perangkat"}
-                </h3>
-                <p className="text-xs text-slate-400 mt-0.5">
-                  {audit
-                    ? en
-                      ? `Checked at ${audit.checkedAt} • Mode: ${
-                          audit.isAdmin ? "Administrator" : "Standard User"
-                        }`
-                      : `Diperiksa pukul ${audit.checkedAt} • Mode: ${
-                          audit.isAdmin ? "Administrator" : "Standard User"
-                        }`
-                    : en
-                    ? "Running security audit..."
-                    : "Menjalankan pemeriksaan keamanan..."}
-                </p>
-              </div>
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                onClick={() =>
-                  api
-                    .runQuickAction("defender_quick_scan")
-                    .then((r) => onToast(r.ok ? "success" : "error", r.message))
-                    .catch((e) => onToast("error", String(e)))
-                }
-                className="px-3.5 py-2 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/30 text-xs font-semibold text-emerald-300 cursor-pointer"
-              >
-                {en ? "Defender Quick Scan" : "Quick Scan Defender"}
-              </button>
-              <button
-                onClick={loadAudit}
-                disabled={loadingAudit}
-                className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-200 cursor-pointer"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${loadingAudit ? "animate-spin" : ""}`} />
-                {en ? "Re-run Audit" : "Audit Ulang"}
-              </button>
-            </div>
-          </div>
-
-          <DefenderScanCard language={language} onToast={onToast} />
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-            {audit?.checks.map((item) => {
-              const badge =
-                item.status === "ok"
-                  ? {
-                      icon: ShieldCheck,
-                      cls: "text-emerald-400 bg-emerald-500/10 border-emerald-500/30",
-                      label: en ? "SECURE" : "AMAN",
-                    }
-                  : item.status === "warning"
-                  ? {
-                      icon: AlertTriangle,
-                      cls: "text-amber-400 bg-amber-500/10 border-amber-500/30",
-                      label: en ? "WARNING" : "PERHATIAN",
-                    }
-                  : item.status === "critical"
-                  ? {
-                      icon: ShieldAlert,
-                      cls: "text-rose-400 bg-rose-500/10 border-rose-500/30",
-                      label: en ? "CRITICAL" : "KRITIS",
-                    }
-                  : {
-                      icon: HelpCircle,
-                      cls: "text-slate-400 bg-slate-800 border-slate-700",
-                      label: "INFO",
-                    };
-              const Icon = badge.icon;
-              return (
-                <div
-                  key={item.id}
-                  className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-4 space-y-2"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 font-semibold text-sm text-slate-100">
-                      <Icon className={`w-4.5 h-4.5 ${badge.cls.split(" ")[0]}`} />
-                      {item.title}
-                    </div>
-                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${badge.cls}`}>
-                      {badge.label}
-                    </span>
+      {subTab === "audit" && (() => {
+        const score = audit?.score ?? 0;
+        const scoreTone: "ok" | "warn" | "bad" =
+          score >= 85 ? "ok" : score >= 60 ? "warn" : "bad";
+        const scoreColorVar = !audit
+          ? "var(--ind-muted)"
+          : scoreTone === "ok"
+          ? "var(--ind-ok)"
+          : scoreTone === "warn"
+          ? "var(--ind-warn)"
+          : "var(--ind-bad)";
+        return (
+          <div className="space-y-4">
+            <div
+              className="ind-mod p-4 border-l-[3px] flex flex-wrap items-center justify-between gap-4"
+              style={{ borderLeftColor: scoreColorVar }}
+            >
+              <div className="flex items-center gap-3.5 flex-1 min-w-[240px]">
+                <div className="bg-[var(--ind-rail)] border border-[var(--ind-line)] rounded-[6px] px-3 py-2 text-center min-w-[76px] shrink-0">
+                  <div
+                    className="ind-mono text-[22px] font-bold leading-none"
+                    style={{ color: scoreColorVar }}
+                  >
+                    {audit ? audit.score : "--"}
                   </div>
-                  <div className="text-xs font-medium text-slate-200">{item.summary}</div>
-                  <div className="text-[11px] text-slate-400 leading-relaxed">{item.detail}</div>
+                  <div className="ind-mono text-[9.5px] font-semibold text-[var(--ind-muted)] mt-1">
+                    / 100
+                  </div>
                 </div>
-              );
-            })}
+                <div className="flex-1 min-w-0 space-y-1.5">
+                  <h3 className="ind-head text-[var(--ind-ink)]">
+                    {en ? "Device Security Score" : "Skor Keamanan Perangkat"}
+                  </h3>
+                  <div className="max-w-[260px]">
+                    <SegmentedBar
+                      percent={score}
+                      segments={20}
+                      height={8}
+                      tone={scoreTone}
+                      capAccent={false}
+                    />
+                  </div>
+                  <p className="ind-mono text-[11px] text-[var(--ind-muted)]">
+                    {audit
+                      ? en
+                        ? `Checked at ${audit.checkedAt} • Mode: ${
+                            audit.isAdmin ? "Administrator" : "Standard User"
+                          }`
+                        : `Diperiksa pukul ${audit.checkedAt} • Mode: ${
+                            audit.isAdmin ? "Administrator" : "Standard User"
+                          }`
+                      : en
+                      ? "Running security audit..."
+                      : "Menjalankan pemeriksaan keamanan..."}
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() =>
+                    api
+                      .runQuickAction("defender_quick_scan")
+                      .then((r) => onToast(r.ok ? "success" : "error", r.message))
+                      .catch((e) => onToast("error", String(e)))
+                  }
+                  className="ind-act-btn px-3 py-2 rounded-[6px] ind-mono text-[11px] font-semibold cursor-pointer"
+                >
+                  {en ? "Defender Quick Scan" : "Quick Scan Defender"}
+                </button>
+                <button
+                  onClick={loadAudit}
+                  disabled={loadingAudit}
+                  className="ind-act-btn inline-flex items-center gap-1.5 px-3 py-2 rounded-[6px] ind-mono text-[11px] font-semibold disabled:opacity-50 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${loadingAudit ? "animate-spin" : ""}`} />
+                  {en ? "Re-run Audit" : "Audit Ulang"}
+                </button>
+              </div>
+            </div>
+
+            <DefenderScanCard language={language} onToast={onToast} />
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {audit?.checks.map((item) => {
+                const badge =
+                  item.status === "ok"
+                    ? { icon: ShieldCheck, color: "var(--ind-ok)", label: en ? "SECURE" : "AMAN" }
+                    : item.status === "warning"
+                    ? { icon: AlertTriangle, color: "var(--ind-warn)", label: en ? "WARNING" : "PERHATIAN" }
+                    : item.status === "critical"
+                    ? { icon: ShieldAlert, color: "var(--ind-bad)", label: en ? "CRITICAL" : "KRITIS" }
+                    : { icon: HelpCircle, color: "var(--ind-muted)", label: "INFO" };
+                const Icon = badge.icon;
+                return (
+                  <div
+                    key={item.id}
+                    className="ind-mod p-4 border-l-[3px] space-y-1.5"
+                    style={{ borderLeftColor: badge.color }}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 font-semibold text-[13px] text-[var(--ind-ink)] min-w-0">
+                        <Icon className="w-4 h-4 shrink-0" style={{ color: badge.color }} />
+                        <span className="truncate">{item.title}</span>
+                      </div>
+                      <span className="ind-led-badge shrink-0">
+                        <LedDot color={badge.color} />
+                        {badge.label}
+                      </span>
+                    </div>
+                    <div className="text-[12px] font-medium text-[var(--ind-ink-2)]">
+                      {item.summary}
+                    </div>
+                    <div className="text-[11px] text-[var(--ind-muted)] leading-relaxed">
+                      {item.detail}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* SUBTAB ACTIVE SHIELD (REAL-TIME) */}
       {subTab === "watchdog" && (() => {
@@ -805,52 +836,58 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
           shieldConfig.privacyGuard !== false,
         ].filter(Boolean).length;
         const highCount = watchdogEvents.filter((e) => e.severity === "high").length;
+        const warnCount = watchdogEvents.filter((e) => e.severity === "warning").length;
+        const infoCount = watchdogEvents.filter((e) => e.severity === "info").length;
+        const filteredWatchdogEvents =
+          shieldSeverityFilter === "all"
+            ? watchdogEvents
+            : watchdogEvents.filter((e) => e.severity === shieldSeverityFilter);
 
         const sensors = [
           {
             key: "lolbinsGuard" as const,
             enabled: shieldConfig.lolbinsGuard,
-            title: en ? "1. LOLBins & Temp Exec" : "1. LOLBins & Temp Exec",
+            title: "LOLBins & Temp Exec",
             desc: en
-              ? "Watches unknown apps in %TEMP%/Downloads & encoded PowerShell/mshta/certutil."
-              : "Pantau app tak dikenal di %TEMP%/Downloads & PowerShell/mshta/certutil.",
-            meta: en ? "Native Process Check" : "Native Process Check",
+              ? "Watches unknown apps in %TEMP%/Downloads & encoded scripts."
+              : "Pantau app asing di %TEMP%/Downloads & skrip terenkode.",
+            meta: "Process Check",
           },
           {
             key: "outboundC2Guard" as const,
             enabled: shieldConfig.outboundC2Guard,
-            title: en ? "2. Outbound C2 Monitor" : "2. Outbound C2 Monitor",
+            title: "Outbound C2 Monitor",
             desc: en
-              ? "Flags public IP connections on suspicious C2 ports or from Temp/Downloads."
-              : "Deteksi koneksi IP publik ke port C2/mencurigakan atau dari Temp/Downloads.",
+              ? "Flags public IP connections on suspicious C2 ports."
+              : "Deteksi koneksi IP publik ke port mencurigakan.",
             meta: "iphlpapi.dll",
           },
           {
             key: "hostsPersistenceGuard" as const,
             enabled: shieldConfig.hostsPersistenceGuard,
-            title: en ? "3. Hosts & Persistence" : "3. Hosts & Persistence",
+            title: "Hosts & Persistence",
             desc: en
-              ? "Watches Windows hosts SHA-256 hash & new Registry Startup entries."
-              : "Pantau hash file hosts & penambahan entri Registry Startup baru.",
-            meta: shieldMeta?.hostsHash ? `hosts: ${shieldMeta.hostsHash.slice(0, 8)}` : "BLAKE3 Hash",
+              ? "Watches Windows hosts hash & new Registry Startup entries."
+              : "Pantau hash file hosts & Registry Startup baru.",
+            meta: shieldMeta?.hostsHash ? `hosts: ${shieldMeta.hostsHash.slice(0, 6)}` : "BLAKE3",
           },
           {
             key: "arpMitmGuard" as const,
             enabled: shieldConfig.arpMitmGuard,
-            title: en ? "4. ARP / MITM Guard" : "4. ARP / MITM Guard",
+            title: "ARP / MITM Guard",
             desc: en
-              ? "Alerts when your Wi-Fi Gateway MAC address changes unexpectedly."
-              : "Peringatan instan jika MAC address Gateway Wi-Fi berubah mendadak.",
-            meta: shieldMeta?.gatewayIp ? `${shieldMeta.gatewayIp}` : "LAN Watch",
+              ? "Alerts when your Wi-Fi Gateway MAC changes unexpectedly."
+              : "Alert jika MAC address Gateway Wi-Fi berubah.",
+            meta: shieldMeta?.gatewayIp ? shieldMeta.gatewayIp : "LAN Watch",
           },
           {
             key: "privacyGuard" as const,
             enabled: shieldConfig.privacyGuard !== false,
-            title: en ? "5. Cam & Mic Privacy" : "5. Privasi Kam & Mic",
+            title: en ? "Cam & Mic Privacy" : "Privasi Kam & Mic",
             desc: en
-              ? "Logs & notifies whenever an app starts using your camera or microphone."
-              : "Catat & beri tahu setiap aplikasi yang mengakses kamera atau mikrofon.",
-            meta: en ? "Privacy Log" : "Privacy Log",
+              ? "Logs apps that access your camera or microphone."
+              : "Catat aplikasi yang mengakses kamera atau mikrofon.",
+            meta: "Privacy Log",
           },
         ];
 
@@ -861,27 +898,25 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
           }));
         };
 
+        const bannerColor = !shieldEnabled
+          ? "var(--ind-muted)"
+          : highCount > 0
+          ? "var(--ind-bad)"
+          : warnCount > 0
+          ? "var(--ind-warn)"
+          : "var(--ind-ok)";
+
         return (
           <div className="space-y-4">
-            {/* Hero Status Banner */}
+            {/* Compact Tactical Status Strip */}
             <div
-              className={`rounded-2xl border p-4 flex flex-wrap items-center justify-between gap-4 ${
-                !shieldEnabled
-                  ? "bg-slate-900 border-slate-800"
-                  : highCount > 0
-                  ? "bg-gradient-to-br from-rose-500/12 via-slate-900 to-slate-950 border-rose-500/35"
-                  : "bg-gradient-to-br from-emerald-500/12 via-slate-900 to-slate-950 border-emerald-500/35"
-              }`}
+              className="ind-mod px-4 py-3.5 border-l-[3.5px] flex flex-wrap items-center justify-between gap-4"
+              style={{ borderLeftColor: bannerColor }}
             >
-              <div className="flex items-center gap-3 min-w-[240px]">
+              <div className="flex items-center gap-3.5 min-w-[240px] flex-1">
                 <div
-                  className={`w-11 h-11 rounded-xl border flex items-center justify-center shrink-0 ${
-                    !shieldEnabled
-                      ? "bg-slate-800 border-slate-700 text-slate-400"
-                      : highCount > 0
-                      ? "bg-rose-500/15 border-rose-500/40 text-rose-400"
-                      : "bg-emerald-500/15 border-emerald-500/40 text-emerald-400"
-                  }`}
+                  className="w-10 h-10 rounded-[6px] border border-[var(--ind-line-strong)] bg-[var(--ind-rail)] flex items-center justify-center shrink-0"
+                  style={{ color: bannerColor }}
                 >
                   {highCount > 0 ? (
                     <ShieldAlert className="w-5 h-5" />
@@ -889,91 +924,80 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
                     <ShieldCheck className="w-5 h-5" />
                   )}
                 </div>
-                <div>
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <span
-                      className={`text-sm font-bold ${
-                        !shieldEnabled
-                          ? "text-slate-300"
-                          : highCount > 0
-                          ? "text-rose-300"
-                          : "text-emerald-300"
-                      }`}
-                    >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2.5 flex-wrap">
+                    <span className="text-[14.5px] font-bold text-[var(--ind-ink)]">
                       {!shieldEnabled
                         ? en
                           ? "Active Shield: PAUSED"
                           : "Active Shield: DIJEDA"
-                        : highCount > 0
+                        : watchdogEvents.length > 0
                         ? en
-                          ? `Active Shield: ${highCount} High Alert(s)`
-                          : `Active Shield: ${highCount} Peringatan Tinggi`
+                          ? `Active Shield: ${watchdogEvents.length} Alert(s)`
+                          : `Active Shield: ${watchdogEvents.length} Temuan`
                         : en
                         ? "Active Shield: ACTIVE"
                         : "Active Shield: AKTIF"}
                     </span>
-                    {onToggleShieldEnabled && (
-                      <button
-                        type="button"
-                        onClick={onToggleShieldEnabled}
-                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold border cursor-pointer ${
-                          shieldEnabled
-                            ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/35"
-                            : "bg-slate-800 text-slate-400 border-slate-700"
-                        }`}
-                      >
-                        {shieldEnabled ? (en ? "ON" : "AKTIF") : en ? "OFF" : "NONAKTIF"}
-                      </button>
-                    )}
+                    <span className="ind-led-badge">
+                      <LedDot color={shieldEnabled ? "var(--ind-ok)" : "var(--ind-muted)"} />
+                      {en ? "LOCAL · ZERO CLOUD" : "LOKAL · ZERO CLOUD"}
+                    </span>
                   </div>
-                  <p className="text-[11px] text-slate-400 mt-0.5">
-                    {en
-                      ? "Lightweight local threat detection complementing Windows Defender — zero cloud, zero telemetry."
-                      : "Deteksi perilaku mencurigakan lokal & ringan (pendamping Windows Defender, tanpa cloud/telemetri)."}
+                  <p className="ind-mono text-[10.5px] text-[var(--ind-muted)] mt-0.5 truncate">
+                    {shieldMeta?.lastScanTime
+                      ? `${en ? "Last scan" : "Scan terakhir"} ${shieldMeta.lastScanTime} · ${shieldMeta.scanDurationMs} ms · ${shieldMeta.scannedProcesses} ${en ? "procs" : "proses"} · ${shieldMeta.scannedConnections} ${en ? "conns" : "koneksi"}${shieldMeta.gatewayIp ? ` · Gateway ${shieldMeta.gatewayIp}` : ""}`
+                      : en
+                      ? "Lightweight local behavioral shield complementing Windows Defender."
+                      : "Proteksi perilaku lokal & ringan pendamping Windows Defender."}
                   </p>
-                  {shieldMeta?.lastScanTime && (
-                    <p className="text-[10.5px] font-mono text-emerald-400/90 mt-1">
-                      ● {en ? "Last scan" : "Terakhir dipindai"}: {shieldMeta.lastScanTime} · {shieldMeta.scanDurationMs} ms · {shieldMeta.scannedProcesses} {en ? "procs" : "proses"} · {shieldMeta.scannedConnections} {en ? "conns" : "koneksi"}
-                    </p>
-                  )}
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="px-3 py-1.5 rounded-lg bg-slate-950/75 border border-slate-800 text-center min-w-[76px]">
-                  <div className="text-xs font-bold text-emerald-400">
-                    {shieldEnabled ? activeSensors : 0} / 5
-                  </div>
-                  <div className="text-[9.5px] text-slate-400">
-                    {en ? "Sensors" : "Sensor"}
-                  </div>
-                </div>
-                <div className="px-3 py-1.5 rounded-lg bg-slate-950/75 border border-slate-800 text-center min-w-[76px]">
-                  <div className="text-xs font-bold text-cyan-400">
-                    {shieldMeta ? `${shieldMeta.scanDurationMs} ms` : "< 5 ms"}
-                  </div>
-                  <div className="text-[9.5px] text-slate-400">
-                    {en ? "Last Scan" : "Waktu Pindai"}
-                  </div>
-                </div>
-                <div className="px-3 py-1.5 rounded-lg bg-slate-950/75 border border-slate-800 text-center min-w-[76px]">
-                  <div
-                    className={`text-xs font-bold ${
-                      highCount > 0 ? "text-rose-400" : "text-amber-300"
-                    }`}
+              <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                <div className="px-3 py-1.5 rounded-[5px] bg-[var(--ind-rail)] border border-[var(--ind-line)] ind-mono text-[11px]">
+                  <span
+                    className="font-bold"
+                    style={{ color: shieldEnabled ? "var(--ind-ok)" : "var(--ind-muted)" }}
                   >
-                    {watchdogEvents.length}
-                  </div>
-                  <div className="text-[9.5px] text-slate-400">
-                    {en ? "Alerts" : "Temuan"}
-                  </div>
+                    {shieldEnabled ? activeSensors : 0}/5
+                  </span>
+                  <span className="text-[9.5px] text-[var(--ind-muted)] ml-1.5">
+                    {en ? "SENSORS" : "SENSOR"}
+                  </span>
                 </div>
+
+                {onToggleShieldEnabled && (
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={shieldEnabled}
+                    onClick={onToggleShieldEnabled}
+                    title={shieldEnabled ? (en ? "Pause Active Shield" : "Jeda Active Shield") : en ? "Enable Active Shield" : "Aktifkan Active Shield"}
+                    className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-[4px] border transition cursor-pointer ${
+                      shieldEnabled
+                        ? "border-transparent"
+                        : "bg-[var(--ind-rail)] border-[var(--ind-line-strong)]"
+                    }`}
+                    style={shieldEnabled ? { backgroundColor: "var(--ind-ok)" } : undefined}
+                  >
+                    <span
+                      className={`inline-block h-3.5 w-3.5 transform rounded-[2px] transition-transform ${
+                        shieldEnabled
+                          ? "translate-x-[18px] bg-white"
+                          : "translate-x-[2px] bg-[var(--ind-muted)]"
+                      }`}
+                    />
+                  </button>
+                )}
+
                 {onManualShieldScan && (
                   <button
                     type="button"
                     disabled={shieldScanning}
                     onClick={onManualShieldScan}
-                    className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 text-xs font-semibold text-white cursor-pointer transition"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[6px] ind-mono text-[11px] font-bold text-white hover:brightness-110 transition disabled:opacity-40 cursor-pointer"
+                    style={{ backgroundColor: "var(--accent-hex)" }}
                   >
                     {shieldScanning ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -986,236 +1010,343 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
               </div>
             </div>
 
-            {/* 5 Interactive Sensor Cards */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
-              {sensors.map((s) => (
-                <div
-                  key={s.key}
-                  className="rounded-xl bg-slate-900/80 border border-slate-800 p-3 flex flex-col justify-between gap-2.5"
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="text-[11.5px] font-bold text-slate-100 leading-tight">
-                        {s.title}
-                      </div>
-                      <p className="text-[10px] text-slate-400 mt-1 leading-snug">{s.desc}</p>
+            {/* Clean 2-Column Command Console (7 : 5) */}
+            <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+              {/* Left Column: Live Threat & Activity Feed */}
+              <div className="xl:col-span-7 ind-mod p-4 flex flex-col gap-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="ind-head text-[var(--ind-ink)] flex items-center gap-1.5">
+                      <BellRing className="w-3.5 h-3.5" style={{ color: "var(--accent-hex)" }} />
+                      Live Threat &amp; Activity Feed
                     </div>
+                    <p className="text-[11px] text-[var(--ind-muted)] mt-0.5">
+                      {en
+                        ? "1-click containment directly from Active Shield alerts."
+                        : "Tindakan cepat 1-klik langsung dari peringatan Active Shield."}
+                    </p>
+                  </div>
+                  {watchdogEvents.length > 0 && (
                     <button
                       type="button"
-                      role="switch"
-                      aria-checked={s.enabled}
-                      onClick={() => toggleSensor(s.key)}
-                      className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition cursor-pointer ${
-                        s.enabled
-                          ? "bg-emerald-500 border-emerald-500"
-                          : "bg-slate-800 border-slate-700"
-                      }`}
+                      onClick={onClearWatchdog}
+                      className="ind-act-btn px-2.5 py-1.5 rounded-[5px] ind-mono text-[10.5px] font-semibold cursor-pointer"
                     >
-                      <span
-                        className={`inline-block h-3.5 w-3.5 transform rounded-full transition-transform ${
-                          s.enabled ? "translate-x-4 bg-white" : "translate-x-0.5 bg-slate-400"
-                        }`}
-                      />
+                      {en ? "Clear Log" : "Bersihkan Log"}
                     </button>
-                  </div>
-                  <div
-                    className={`text-[9.5px] font-semibold truncate ${
-                      shieldEnabled && s.enabled ? "text-emerald-400" : "text-slate-500"
-                    }`}
-                    title={
-                      s.key === "arpMitmGuard" && shieldMeta?.gatewayMac
-                        ? `${shieldMeta.gatewayIp} (${shieldMeta.gatewayMac})`
-                        : s.meta
-                    }
-                  >
-                    ● {s.enabled ? s.meta : en ? "Paused" : "Dijeda"}
-                  </div>
+                  )}
                 </div>
-              ))}
-            </div>
 
-            {/* Live Threat & Activity Feed */}
-            <div className="rounded-2xl bg-slate-900/80 border border-slate-800 p-4 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <div className="text-xs font-bold text-slate-100 flex items-center gap-1.5">
-                    <BellRing className="w-3.5 h-3.5 text-cyan-400" />
-                    {en ? "Live Threat & Activity Feed" : "Live Threat & Activity Feed"}
-                  </div>
-                  <p className="text-[11px] text-slate-400 mt-0.5">
-                    {en
-                      ? "1-click containment directly from Active Shield alerts."
-                      : "Tindakan cepat 1-klik langsung dari peringatan Active Shield."}
-                  </p>
-                </div>
-                {watchdogEvents.length > 0 && (
-                  <button
-                    onClick={onClearWatchdog}
-                    className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 font-medium cursor-pointer"
-                  >
-                    {en ? "Clear Log" : "Bersihkan Log"}
-                  </button>
-                )}
-              </div>
-
-              {watchdogEvents.length === 0 ? (
-                <div className="rounded-xl bg-slate-950/60 border border-slate-800/80 p-7 text-center space-y-1.5">
-                  <ShieldCheck className="w-8 h-8 text-emerald-400 mx-auto" />
-                  <div className="text-sm font-semibold text-slate-100">
-                    {en ? "No Active Threats Detected" : "Tidak Ada Ancaman Aktif"}
-                  </div>
-                  <p className="text-xs text-slate-400 max-w-md mx-auto">
-                    {shieldMeta?.gatewayIp && shieldMeta?.gatewayMac
-                      ? en
-                        ? `Gateway ${shieldMeta.gatewayIp} (${shieldMeta.gatewayMac}) verified. Monitoring ${shieldMeta.scannedProcesses} processes & ${shieldMeta.scannedConnections} connections.`
-                        : `Gateway ${shieldMeta.gatewayIp} (${shieldMeta.gatewayMac}) terverifikasi. Memantau ${shieldMeta.scannedProcesses} proses & ${shieldMeta.scannedConnections} koneksi.`
-                      : en
-                      ? "All enabled Active Shield sensors are watching in the background."
-                      : "Semua sensor Active Shield yang aktif sedang berjaga di latar belakang."}
-                  </p>
-                </div>
-              ) : (
-                <div className="space-y-2.5">
-                  {watchdogEvents.map((ev) => {
-                    const isHigh = ev.severity === "high";
-                    const isWarn = ev.severity === "warning";
+                {/* Severity Filter Chips */}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(
+                    [
+                      { id: "all" as const, label: en ? `All (${watchdogEvents.length})` : `Semua (${watchdogEvents.length})` },
+                      { id: "high" as const, label: highCount > 0 ? `${en ? "High" : "Tinggi"} (${highCount})` : en ? "High" : "Tinggi" },
+                      { id: "warning" as const, label: warnCount > 0 ? `${en ? "Medium" : "Sedang"} (${warnCount})` : en ? "Medium" : "Sedang" },
+                      { id: "info" as const, label: infoCount > 0 ? `Info (${infoCount})` : "Info" },
+                    ]
+                  ).map((chip) => {
+                    const active = shieldSeverityFilter === chip.id;
                     return (
-                      <div
-                        key={ev.id}
-                        className={`rounded-xl border p-3.5 flex flex-wrap items-start justify-between gap-3 text-xs ${
-                          isHigh
-                            ? "bg-rose-500/8 border-rose-500/40"
-                            : isWarn
-                            ? "bg-amber-500/8 border-amber-500/35"
-                            : "bg-slate-950 border-slate-800"
+                      <button
+                        key={chip.id}
+                        type="button"
+                        onClick={() => setShieldSeverityFilter(chip.id)}
+                        className={`px-2.5 py-1 rounded-[4px] border ind-mono text-[10.5px] font-bold cursor-pointer transition ${
+                          active
+                            ? "text-white border-transparent"
+                            : "bg-[var(--ind-rail)] border-[var(--ind-line)] text-[var(--ind-ink-2)] hover:border-[var(--ind-line-strong)]"
                         }`}
+                        style={active ? { backgroundColor: "var(--accent-hex)" } : undefined}
                       >
-                        <div className="min-w-[200px] flex-1">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <span
-                              className={`px-1.5 py-0.5 rounded text-[9.5px] font-bold uppercase ${
-                                isHigh
-                                  ? "bg-rose-500/20 text-rose-300 border border-rose-500/35"
-                                  : isWarn
-                                  ? "bg-amber-500/20 text-amber-300 border border-amber-500/35"
-                                  : "bg-emerald-500/15 text-emerald-300 border border-emerald-500/30"
-                              }`}
-                            >
-                              {isHigh
-                                ? en
-                                  ? "High"
-                                  : "Tinggi"
-                                : isWarn
-                                ? en
-                                  ? "Medium"
-                                  : "Sedang"
-                                : "Info"}
-                            </span>
-                            <span className="font-semibold text-slate-100">{ev.title}</span>
-                            <span className="font-mono text-[10px] text-slate-500">{ev.time}</span>
-                          </div>
-                          <div className="text-[11px] font-mono text-slate-300 mt-1 break-all">
-                            {ev.detail}
-                          </div>
-                        </div>
-
-                        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                          {ev.exePath && (
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                try {
-                                  const msg = await api.blockAppFirewall(ev.exePath!);
-                                  onToast("success", msg);
-                                } catch (e) {
-                                  onToast("error", String(e));
-                                }
-                              }}
-                              className="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 text-rose-300 text-[11px] font-semibold cursor-pointer"
-                            >
-                              {en ? "Block Firewall" : "Blokir Firewall"}
-                            </button>
-                          )}
-                          {ev.pid && (
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                try {
-                                  const msg = await api.killProcess(ev.pid!);
-                                  onToast("success", msg);
-                                  onDismissWatchdogEvent?.(ev.id);
-                                } catch (e) {
-                                  onToast("error", String(e));
-                                }
-                              }}
-                              className="px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-300 text-[11px] font-semibold cursor-pointer"
-                            >
-                              {en ? "End Process" : "Akhiri Proses"}
-                            </button>
-                          )}
-                          {ev.exePath && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setSubTab("scanner");
-                                handleScanFile(ev.exePath!);
-                              }}
-                              className="px-2.5 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-cyan-300 text-[11px] font-semibold cursor-pointer"
-                            >
-                              {en ? "Check Hash" : "Cek Hash"}
-                            </button>
-                          )}
-                          {ev.sensor === "hosts" && (
-                            <button
-                              type="button"
-                              onClick={() => setSubTab("dns")}
-                              className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[11px] font-medium cursor-pointer"
-                            >
-                              {en ? "Open DNS & Hosts" : "Buka DNS & Hosts"}
-                            </button>
-                          )}
-                          {ev.sensor === "startup" && (
-                            <button
-                              type="button"
-                              onClick={() => setSubTab("startup")}
-                              className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[11px] font-medium cursor-pointer"
-                            >
-                              {en ? "Review Startup" : "Tinjau Startup"}
-                            </button>
-                          )}
-                          {ev.fingerprint && onWhitelistAlert && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const key = ev.processName?.trim() || ev.fingerprint!;
-                                onWhitelistAlert(key, ev.id);
-                                onToast(
-                                  "info",
-                                  en
-                                    ? `Added '${key}' to Active Shield whitelist.`
-                                    : `'${key}' ditambahkan ke whitelist Active Shield.`
-                                );
-                              }}
-                              className="px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 text-[11px] font-semibold cursor-pointer"
-                            >
-                              {en ? "+ Trust (Whitelist)" : "+ Percayai (Whitelist)"}
-                            </button>
-                          )}
-                        </div>
-                      </div>
+                        {chip.label}
+                      </button>
                     );
                   })}
                 </div>
-              )}
 
-              <ActiveShieldWhitelist
-                whitelist={shieldConfig.whitelist}
-                language={language}
-                onChange={(nextList) =>
-                  onUpdateShieldConfig?.((prev) => ({ ...prev, whitelist: nextList }))
-                }
-                onToast={onToast}
-              />
+                {watchdogEvents.length === 0 ? (
+                  <div className="rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] px-6 py-12 text-center flex flex-col items-center justify-center gap-3 min-h-[320px]">
+                    <div className="w-12 h-12 rounded-[8px] bg-[var(--ind-mod)] border border-[var(--ind-line-strong)] flex items-center justify-center">
+                      <ShieldCheck className="w-6 h-6" style={{ color: "var(--ind-ok)" }} />
+                    </div>
+                    <div className="text-[14.5px] font-bold text-[var(--ind-ink)]">
+                      {en
+                        ? "All Clear — No Active Threats"
+                        : "Semua Aman — Tidak Ada Ancaman Aktif"}
+                    </div>
+                    <p className="text-[12px] text-[var(--ind-muted)] max-w-md leading-relaxed">
+                      {shieldMeta?.gatewayIp && shieldMeta?.gatewayMac
+                        ? en
+                          ? `Gateway ${shieldMeta.gatewayIp} (${shieldMeta.gatewayMac}) verified. Monitoring ${shieldMeta.scannedProcesses} processes & ${shieldMeta.scannedConnections} connections locally without cloud.`
+                          : `Gateway ${shieldMeta.gatewayIp} (${shieldMeta.gatewayMac}) terverifikasi. Memantau ${shieldMeta.scannedProcesses} proses & ${shieldMeta.scannedConnections} koneksi secara lokal tanpa cloud.`
+                        : en
+                        ? "All enabled Active Shield sensors are watching quietly in the background."
+                        : "Semua sensor Active Shield yang aktif sedang berjaga di latar belakang."}
+                    </p>
+                    <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                      <span className="ind-led-badge">
+                        <LedDot color={shieldEnabled ? "var(--ind-ok)" : "var(--ind-muted)"} />
+                        {shieldEnabled ? `${activeSensors}/5` : "0/5"}{" "}
+                        {en ? "SENSORS READY" : "SENSOR SIAGA"}
+                      </span>
+                      {shieldMeta && (
+                        <span className="ind-led-badge">
+                          {en ? "LAST SCAN" : "SCAN TERAKHIR"}: {shieldMeta.scanDurationMs} MS
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                ) : filteredWatchdogEvents.length === 0 ? (
+                  <div className="rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] p-8 text-center space-y-2">
+                    <div className="text-[12.5px] text-[var(--ind-muted)]">
+                      {en
+                        ? "No alerts match the selected severity filter."
+                        : "Tidak ada peringatan yang cocok dengan filter ini."}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShieldSeverityFilter("all")}
+                      className="ind-act-btn px-3 py-1 rounded-[4px] ind-mono text-[10.5px] font-semibold cursor-pointer"
+                    >
+                      {en ? "Reset filter" : "Reset filter"}
+                    </button>
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    {filteredWatchdogEvents.map((ev) => {
+                      const isHigh = ev.severity === "high";
+                      const isWarn = ev.severity === "warning";
+                      const sevColor = isHigh
+                        ? "var(--ind-bad)"
+                        : isWarn
+                        ? "var(--ind-warn)"
+                        : "var(--ind-ok)";
+                      return (
+                        <div
+                          key={ev.id}
+                          className="rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] border-l-[3px] p-3.5 space-y-2.5"
+                          style={{ borderLeftColor: sevColor }}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span
+                                className="ind-led-badge shrink-0"
+                                style={{ color: sevColor, borderColor: "var(--ind-line-strong)" }}
+                              >
+                                <LedDot color={sevColor} />
+                                {isHigh
+                                  ? en
+                                    ? "HIGH"
+                                    : "TINGGI"
+                                  : isWarn
+                                  ? en
+                                    ? "MEDIUM"
+                                    : "SEDANG"
+                                  : "INFO"}
+                              </span>
+                              <span className="text-[12.5px] font-bold text-[var(--ind-ink)] truncate">
+                                {ev.title}
+                              </span>
+                            </div>
+                            <span className="ind-mono text-[10.5px] text-[var(--ind-muted)] shrink-0">
+                              {ev.time}
+                            </span>
+                          </div>
+
+                          <div className="rounded-[4px] bg-[var(--ind-mod)] border border-[var(--ind-line)] px-3 py-2 text-[11px] ind-mono text-[var(--ind-ink-2)] break-all">
+                            {ev.detail}
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {ev.exePath && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  try {
+                                    const msg = await api.blockAppFirewall(ev.exePath!);
+                                    onToast("success", msg);
+                                  } catch (e) {
+                                    onToast("error", String(e));
+                                  }
+                                }}
+                                className="ind-act-danger px-2.5 py-1 rounded-[5px] ind-mono text-[10.5px] font-semibold cursor-pointer"
+                              >
+                                {en ? "Block Firewall" : "Blokir Firewall"}
+                              </button>
+                            )}
+                            {ev.pid && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  try {
+                                    const msg = await api.killProcess(ev.pid!);
+                                    onToast("success", msg);
+                                    onDismissWatchdogEvent?.(ev.id);
+                                  } catch (e) {
+                                    onToast("error", String(e));
+                                  }
+                                }}
+                                className="ind-act-danger px-2.5 py-1 rounded-[5px] ind-mono text-[10.5px] font-semibold cursor-pointer"
+                              >
+                                {en ? "End Process" : "Akhiri Proses"}
+                              </button>
+                            )}
+                            {ev.exePath && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSubTab("scanner");
+                                  handleScanFile(ev.exePath!);
+                                }}
+                                className="ind-act-btn px-2.5 py-1 rounded-[5px] ind-mono text-[10.5px] font-semibold cursor-pointer"
+                              >
+                                {en ? "Check Hash" : "Cek Hash"}
+                              </button>
+                            )}
+                            {ev.sensor === "hosts" && (
+                              <button
+                                type="button"
+                                onClick={() => setSubTab("dns")}
+                                className="ind-act-btn px-2.5 py-1 rounded-[5px] ind-mono text-[10.5px] font-semibold cursor-pointer"
+                              >
+                                {en ? "Open DNS & Hosts" : "Buka DNS & Hosts"}
+                              </button>
+                            )}
+                            {ev.sensor === "startup" && (
+                              <button
+                                type="button"
+                                onClick={() => setSubTab("startup")}
+                                className="ind-act-btn px-2.5 py-1 rounded-[5px] ind-mono text-[10.5px] font-semibold cursor-pointer"
+                              >
+                                {en ? "Review Startup" : "Tinjau Startup"}
+                              </button>
+                            )}
+                            {ev.fingerprint && onWhitelistAlert && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const key = ev.processName?.trim() || ev.fingerprint!;
+                                  onWhitelistAlert(key, ev.id);
+                                  onToast(
+                                    "info",
+                                    en
+                                      ? `Added '${key}' to Active Shield whitelist.`
+                                      : `'${key}' ditambahkan ke whitelist Active Shield.`
+                                  );
+                                }}
+                                className="ml-auto px-2.5 py-1 rounded-[5px] border bg-[var(--ind-mod)] hover:bg-[var(--ind-mod-2)] ind-mono text-[10.5px] font-semibold cursor-pointer transition"
+                                style={{
+                                  borderColor: "var(--ind-ok)",
+                                  color: "var(--ind-ok)",
+                                }}
+                              >
+                                {en ? "+ Trust" : "+ Percayai"}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Right Column: 5 Clean Horizontal Sensors + Standalone Whitelist Card */}
+              <div className="xl:col-span-5 space-y-4">
+                <div className="ind-mod p-4 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="ind-head text-[var(--ind-ink)]">
+                      {en ? "5 Protection Sensors" : "5 Sensor Perlindungan"}
+                    </div>
+                    <span
+                      className="ind-mono text-[10px] font-bold"
+                      style={{
+                        color: !shieldEnabled
+                          ? "var(--ind-muted)"
+                          : activeSensors === 5
+                          ? "var(--ind-ok)"
+                          : "var(--ind-warn)",
+                      }}
+                    >
+                      {!shieldEnabled
+                        ? en
+                          ? "PAUSED"
+                          : "DIJEDA"
+                        : activeSensors === 5
+                        ? en
+                          ? "ALL ACTIVE"
+                          : "SEMUA AKTIF"
+                        : `${activeSensors}/5 ${en ? "ACTIVE" : "AKTIF"}`}
+                    </span>
+                  </div>
+
+                  <div className="space-y-2">
+                    {sensors.map((s) => (
+                      <div
+                        key={s.key}
+                        className="rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] px-3 py-2.5 flex items-center justify-between gap-3"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <LedDot
+                              color={
+                                shieldEnabled && s.enabled ? "var(--ind-ok)" : "var(--ind-muted)"
+                              }
+                            />
+                            <span className="text-[12px] font-bold text-[var(--ind-ink)] truncate">
+                              {s.title}
+                            </span>
+                            <span
+                              className="ind-mono text-[9.5px] text-[var(--ind-muted)] truncate hidden sm:inline"
+                              title={
+                                s.key === "arpMitmGuard" && shieldMeta?.gatewayMac
+                                  ? `${shieldMeta.gatewayIp} (${shieldMeta.gatewayMac})`
+                                  : s.meta
+                              }
+                            >
+                              {s.enabled ? s.meta : en ? "paused" : "jeda"}
+                            </span>
+                          </div>
+                          <p className="text-[10.5px] text-[var(--ind-muted)] mt-0.5 truncate">
+                            {s.desc}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={s.enabled}
+                          onClick={() => toggleSensor(s.key)}
+                          className={`relative inline-flex h-[18px] w-[34px] shrink-0 items-center rounded-[4px] border transition cursor-pointer ${
+                            s.enabled
+                              ? "border-transparent"
+                              : "bg-[var(--ind-mod)] border-[var(--ind-line-strong)]"
+                          }`}
+                          style={s.enabled ? { backgroundColor: "var(--ind-ok)" } : undefined}
+                        >
+                          <span
+                            className={`inline-block h-3 w-3 transform rounded-[2px] transition-transform ${
+                              s.enabled
+                                ? "translate-x-[18px] bg-white"
+                                : "translate-x-[2px] bg-[var(--ind-muted)]"
+                            }`}
+                          />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <ActiveShieldWhitelist
+                  whitelist={shieldConfig.whitelist}
+                  language={language}
+                  onChange={(nextList) =>
+                    onUpdateShieldConfig?.((prev) => ({ ...prev, whitelist: nextList }))
+                  }
+                  onToast={onToast}
+                />
+              </div>
             </div>
           </div>
         );
@@ -1224,19 +1355,19 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
       {/* SUBTAB APP FIREWALL BLOCKER */}
       {subTab === "firewall" && (
         <div className="space-y-4">
-          <div className="rounded-xl bg-slate-900 border border-slate-800 p-4 space-y-3">
-            <div className="text-xs text-slate-300">
+          <div className="ind-mod p-4 space-y-3">
+            <div className="text-[12px] text-[var(--ind-ink-2)]">
               {en ? (
                 <>
-                  Block internet access (Outbound &amp; Inbound) for a specific <code>.exe</code>{" "}
-                  application via Windows Defender Firewall. Requires{" "}
-                  <strong>Administrator Mode</strong>.
+                  Block internet access (Outbound &amp; Inbound) for a specific{" "}
+                  <code className="ind-mono">.exe</code> application via Windows Defender Firewall.
+                  Requires <strong className="text-[var(--ind-ink)]">Administrator Mode</strong>.
                 </>
               ) : (
                 <>
-                  Blokir akses internet (Outbound &amp; Inbound) untuk aplikasi <code>.exe</code>{" "}
-                  tertentu melalui Windows Defender Firewall. Memerlukan{" "}
-                  <strong>Mode Administrator</strong>.
+                  Blokir akses internet (Outbound &amp; Inbound) untuk aplikasi{" "}
+                  <code className="ind-mono">.exe</code> tertentu melalui Windows Defender Firewall.
+                  Memerlukan <strong className="text-[var(--ind-ink)]">Mode Administrator</strong>.
                 </>
               )}
             </div>
@@ -1250,7 +1381,7 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
                     ? "Full path to .exe file whose internet access you want to block..."
                     : "Path lengkap file .exe yang ingin diblokir akses internetnya..."
                 }
-                className="flex-1 min-w-[240px] px-3 py-2 rounded-lg bg-slate-950 border border-slate-800 text-xs text-slate-100 font-mono focus:outline-none focus:border-cyan-500/60"
+                className="flex-1 min-w-[240px] px-3 py-2 rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line-strong)] ind-mono text-[12px] text-[var(--ind-ink)] placeholder:text-[var(--ind-muted)] focus:outline-none focus:border-[var(--accent-hex)]"
               />
               <button
                 onClick={async () => {
@@ -1259,20 +1390,21 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
                   );
                   if (picked) setBlockExePath(picked);
                 }}
-                className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 cursor-pointer"
+                className="ind-act-btn px-3 py-2 rounded-[6px] ind-mono text-[11px] font-semibold cursor-pointer"
               >
                 {en ? "Browse .exe..." : "Pilih .exe..."}
               </button>
               <button
                 onClick={() => handleBlockApp()}
-                className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-xs font-semibold text-white cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[6px] ind-mono text-[11px] font-semibold text-white hover:brightness-110 transition cursor-pointer"
+                style={{ backgroundColor: "var(--ind-bad)" }}
               >
                 <Ban className="w-3.5 h-3.5" />
                 {en ? "Block Internet" : "Blokir Internet"}
               </button>
               <button
                 onClick={loadFirewall}
-                className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                className="ind-act-btn p-2 rounded-[6px] cursor-pointer"
                 title={en ? "Refresh Firewall rules" : "Refresh rule Firewall"}
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${loadingFirewall ? "animate-spin" : ""}`} />
@@ -1280,9 +1412,9 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
             </div>
           </div>
 
-          <div className="rounded-xl bg-slate-900 border border-slate-800 overflow-hidden">
-            <table className="w-full text-left border-collapse text-xs">
-              <thead className="bg-slate-950 border-b border-slate-800 text-slate-400 text-[11px] uppercase">
+          <div className="ind-mod overflow-hidden">
+            <table className="w-full text-left border-collapse text-[12px]">
+              <thead className="bg-[var(--ind-rail)] border-b border-[var(--ind-line)] ind-head">
                 <tr>
                   <th className="py-2.5 px-4">Rule Name</th>
                   <th className="py-2.5 px-3">{en ? "Direction" : "Arah"}</th>
@@ -1290,22 +1422,31 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
                   <th className="py-2.5 px-4 text-right">{en ? "Action" : "Aksi"}</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-800/60">
+              <tbody className="divide-y divide-[var(--ind-line)]">
                 {firewallRules.map((r) => (
-                  <tr key={r.displayName} className="hover:bg-slate-800/40">
-                    <td className="py-2.5 px-4 font-semibold text-slate-100">{r.displayName}</td>
+                  <tr
+                    key={r.displayName}
+                    className="group hover:bg-[var(--ind-mod-2)] transition-colors"
+                  >
+                    <td className="py-2.5 px-4 font-semibold text-[var(--ind-ink)]">
+                      {r.displayName}
+                    </td>
                     <td className="py-2.5 px-3">
-                      <span className="px-2 py-0.5 rounded bg-rose-500/15 text-rose-300 text-[10px] font-bold">
-                        {r.direction}
+                      <span className="ind-led-badge">
+                        <LedDot color="var(--ind-bad)" />
+                        {r.direction.toUpperCase()}
                       </span>
                     </td>
-                    <td className="py-2.5 px-3 font-mono text-[11px] text-slate-400 max-w-[320px] truncate" title={r.program}>
+                    <td
+                      className="py-2.5 px-3 ind-mono text-[11px] text-[var(--ind-muted)] max-w-[320px] truncate"
+                      title={r.program}
+                    >
                       {r.program}
                     </td>
                     <td className="py-2.5 px-4 text-right">
                       <button
                         onClick={() => handleUnblockRule(r.displayName)}
-                        className="px-2.5 py-1 rounded-md bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 text-[11px] font-semibold cursor-pointer"
+                        className="ind-act-btn px-2.5 py-1 rounded-[5px] ind-mono text-[10.5px] font-semibold cursor-pointer"
                       >
                         {en ? "Unblock" : "Buka Blokir"}
                       </button>
@@ -1314,7 +1455,7 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
                 ))}
                 {firewallRules.length === 0 && (
                   <tr>
-                    <td colSpan={4} className="py-8 text-center text-slate-500">
+                    <td colSpan={4} className="py-8 text-center text-[var(--ind-muted)]">
                       {en
                         ? "No applications blocked by MyDevice yet."
                         : "Belum ada aplikasi yang diblokir oleh MyDevice."}
@@ -1330,8 +1471,8 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
       {/* SUBTAB LAN / WI-FI DEVICES SCANNER */}
       {subTab === "lan" && (
         <div className="space-y-4">
-          <div className="flex items-center justify-between">
-            <p className="text-xs text-slate-400">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-[12px] text-[var(--ind-muted)]">
               {en
                 ? "Active devices on the same Wi-Fi / LAN network (from Windows ARP table)"
                 : "Daftar perangkat aktif di jaringan Wi-Fi / LAN yang sama (berdasarkan tabel ARP Windows)"}
@@ -1339,15 +1480,15 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
             <button
               onClick={loadLan}
               disabled={loadingLan}
-              className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs text-slate-200 cursor-pointer"
+              className="ind-act-btn inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[6px] ind-mono text-[11px] font-semibold cursor-pointer"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loadingLan ? "animate-spin" : ""}`} />
               {en ? `Rescan (${lanDevices.length})` : `Scan Ulang (${lanDevices.length})`}
             </button>
           </div>
-          <div className="rounded-xl bg-slate-900 border border-slate-800 overflow-hidden">
-            <table className="w-full text-left border-collapse text-xs">
-              <thead className="bg-slate-950 border-b border-slate-800 text-slate-400 text-[11px] uppercase">
+          <div className="ind-mod overflow-hidden">
+            <table className="w-full text-left border-collapse text-[12px]">
+              <thead className="bg-[var(--ind-rail)] border-b border-[var(--ind-line)] ind-head">
                 <tr>
                   <th className="py-2.5 px-4">{en ? "Device IP" : "IP Perangkat"}</th>
                   <th className="py-2.5 px-3">MAC Address</th>
@@ -1355,22 +1496,31 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
                   <th className="py-2.5 px-4">{en ? "Local Interface" : "Interface Lokal"}</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-800/60 font-mono text-[11px]">
+              <tbody className="divide-y divide-[var(--ind-line)] ind-mono text-[11.5px]">
                 {lanDevices.map((d, i) => (
-                  <tr key={`${d.ip}-${d.mac}-${i}`} className="hover:bg-slate-800/40">
-                    <td className="py-2.5 px-4 font-bold text-cyan-300">{d.ip}</td>
-                    <td className="py-2.5 px-3 text-slate-200">{d.mac}</td>
-                    <td className="py-2.5 px-3 font-sans">
-                      <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-300 text-[10px]">
-                        {d.entryType}
-                      </span>
+                  <tr
+                    key={`${d.ip}-${d.mac}-${i}`}
+                    className="hover:bg-[var(--ind-mod-2)] transition-colors"
+                  >
+                    <td
+                      className="py-2.5 px-4 font-bold"
+                      style={{ color: "var(--accent-hex)" }}
+                    >
+                      {d.ip}
                     </td>
-                    <td className="py-2.5 px-4 text-slate-400">{d.interfaceIp}</td>
+                    <td className="py-2.5 px-3 text-[var(--ind-ink)]">{d.mac}</td>
+                    <td className="py-2.5 px-3">
+                      <span className="ind-led-badge">{d.entryType.toUpperCase()}</span>
+                    </td>
+                    <td className="py-2.5 px-4 text-[var(--ind-muted)]">{d.interfaceIp}</td>
                   </tr>
                 ))}
                 {lanDevices.length === 0 && (
                   <tr>
-                    <td colSpan={4} className="py-8 text-center font-sans text-slate-500">
+                    <td
+                      colSpan={4}
+                      className="py-8 text-center font-sans text-[12px] text-[var(--ind-muted)]"
+                    >
                       {en
                         ? "No LAN neighbor devices detected in the ARP table right now."
                         : "Tidak ada perangkat tetangga LAN terdeteksi di tabel ARP saat ini."}
@@ -1386,26 +1536,33 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
       {/* SUBTAB 2: SUSPICIOUS / UNSIGNED PROCESS RADAR */}
       {subTab === "threats" && (
         <div className="space-y-4">
-          <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-4 flex flex-wrap items-center justify-between gap-3">
-            <div className="text-xs text-slate-300">
+          <div className="ind-mod p-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="text-[12px] text-[var(--ind-ink-2)]">
               {en ? (
                 <>
-                  Scans running processes executing from risky folders (<code>%TEMP%</code>,{" "}
-                  <code>Downloads</code>, <code>Users\Public</code>) or{" "}
-                  <strong>unsigned</strong> processes with active internet connections.
+                  Scans running processes executing from risky folders (
+                  <code className="ind-mono">%TEMP%</code>,{" "}
+                  <code className="ind-mono">Downloads</code>,{" "}
+                  <code className="ind-mono">Users\Public</code>) or{" "}
+                  <strong className="text-[var(--ind-ink)]">unsigned</strong> processes with active
+                  internet connections.
                 </>
               ) : (
                 <>
-                  Memindai proses aktif yang berjalan dari folder berisiko (<code>%TEMP%</code>,{" "}
-                  <code>Downloads</code>, <code>Users\Public</code>) atau proses{" "}
-                  <strong>unsigned</strong> dengan koneksi internet aktif.
+                  Memindai proses aktif yang berjalan dari folder berisiko (
+                  <code className="ind-mono">%TEMP%</code>,{" "}
+                  <code className="ind-mono">Downloads</code>,{" "}
+                  <code className="ind-mono">Users\Public</code>) atau proses{" "}
+                  <strong className="text-[var(--ind-ink)]">unsigned</strong> dengan koneksi
+                  internet aktif.
                 </>
               )}
             </div>
             <button
               onClick={loadThreats}
               disabled={loadingThreats}
-              className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 text-xs font-semibold text-white cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[6px] ind-mono text-[11px] font-semibold text-white hover:brightness-110 transition disabled:opacity-40 cursor-pointer"
+              style={{ backgroundColor: "var(--accent-hex)" }}
             >
               {loadingThreats ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1423,12 +1580,15 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
           </div>
 
           {threats.length === 0 && !loadingThreats ? (
-            <div className="rounded-2xl bg-emerald-950/30 border border-emerald-500/30 p-8 text-center space-y-2">
-              <ShieldCheck className="w-10 h-10 text-emerald-400 mx-auto" />
-              <div className="text-sm font-bold text-emerald-200">
+            <div
+              className="ind-mod p-6 border-l-[3px] text-center space-y-1.5"
+              style={{ borderLeftColor: "var(--ind-ok)" }}
+            >
+              <ShieldCheck className="w-8 h-8 mx-auto" style={{ color: "var(--ind-ok)" }} />
+              <div className="text-[13px] font-bold text-[var(--ind-ink)]">
                 {en ? "No Suspicious Processes Found" : "Tidak Ditemukan Proses Mencurigakan"}
               </div>
-              <p className="text-xs text-emerald-300/70">
+              <p className="text-[12px] text-[var(--ind-muted)]">
                 {en
                   ? "All inspected running processes have valid signatures or run from normal directories."
                   : "Semua proses aktif yang diperiksa memiliki tanda tangan valid atau berada di lokasi normal."}
@@ -1436,67 +1596,69 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
             </div>
           ) : (
             <div className="space-y-3">
-              {threats.map((t) => (
-                <div
-                  key={`${t.pid}-${t.exePath}`}
-                  className={`rounded-2xl border p-4 space-y-2 ${
-                    t.riskLevel === "high"
-                      ? "bg-rose-950/30 border-rose-500/40"
-                      : "bg-amber-950/25 border-amber-500/35"
-                  }`}
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <span
-                        className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase ${
-                          t.riskLevel === "high"
-                            ? "bg-rose-500/20 text-rose-300"
-                            : "bg-amber-500/20 text-amber-300"
-                        }`}
-                      >
-                        {t.riskLevel} risk
-                      </span>
-                      <span className="font-bold text-sm text-slate-100">{t.name}</span>
-                      <span className="font-mono text-xs text-slate-400">PID {t.pid}</span>
-                      <span className="text-[11px] text-slate-400">
-                        Sig: <strong>{t.signatureStatus}</strong>
-                      </span>
+              {threats.map((t) => {
+                const isHigh = t.riskLevel === "high";
+                const rColor = isHigh ? "var(--ind-bad)" : "var(--ind-warn)";
+                return (
+                  <div
+                    key={`${t.pid}-${t.exePath}`}
+                    className="group ind-mod p-4 border-l-[3px] space-y-2"
+                    style={{ borderLeftColor: rColor }}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="ind-led-badge">
+                          <LedDot color={rColor} />
+                          {t.riskLevel.toUpperCase()} RISK
+                        </span>
+                        <span className="font-bold text-[13px] text-[var(--ind-ink)]">
+                          {t.name}
+                        </span>
+                        <span className="ind-mono text-[11px] text-[var(--ind-muted)]">
+                          PID {t.pid}
+                        </span>
+                        <span className="ind-mono text-[11px] text-[var(--ind-muted)]">
+                          Sig: <strong className="text-[var(--ind-ink-2)]">{t.signatureStatus}</strong>
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          onClick={() =>
+                            api.openInExplorer(t.exePath).catch((e) => onToast("error", String(e)))
+                          }
+                          className="ind-act-btn p-1.5 rounded-[5px] cursor-pointer"
+                          title={en ? "Open file location" : "Buka lokasi file"}
+                        >
+                          <FolderOpen className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          onClick={() => {
+                            setSubTab("scanner");
+                            handleScanFile(t.exePath);
+                          }}
+                          className="ind-act-btn px-2.5 py-1.5 rounded-[5px] ind-mono text-[10.5px] font-semibold cursor-pointer"
+                        >
+                          {en ? "Check Hash / VT" : "Cek Hash / VT"}
+                        </button>
+                        <button
+                          onClick={() => setConfirmThreat(t)}
+                          className="ind-act-danger inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[5px] ind-mono text-[10.5px] font-semibold cursor-pointer"
+                        >
+                          <XCircle className="w-3.5 h-3.5" /> {en ? "Terminate" : "Hentikan"}
+                        </button>
+                      </div>
                     </div>
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        onClick={() =>
-                          api.openInExplorer(t.exePath).catch((e) => onToast("error", String(e)))
-                        }
-                        className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
-                        title={en ? "Open file location" : "Buka lokasi file"}
-                      >
-                        <FolderOpen className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        onClick={() => {
-                          setSubTab("scanner");
-                          handleScanFile(t.exePath);
-                        }}
-                        className="px-2.5 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 text-xs font-semibold cursor-pointer"
-                      >
-                        {en ? "Check Hash / VT" : "Cek Hash / VT"}
-                      </button>
-                      <button
-                        onClick={() => setConfirmThreat(t)}
-                        className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold cursor-pointer"
-                      >
-                        <XCircle className="w-3.5 h-3.5" /> {en ? "Terminate" : "Hentikan"}
-                      </button>
+                    <div className="ind-mono text-[11px] text-[var(--ind-muted)] break-all">
+                      {t.exePath}
                     </div>
+                    <ul className="text-[12px] text-[var(--ind-ink-2)] space-y-0.5">
+                      {t.reasons.map((r, idx) => (
+                        <li key={idx}>&bull; {r}</li>
+                      ))}
+                    </ul>
                   </div>
-                  <div className="font-mono text-[11px] text-slate-400 break-all">{t.exePath}</div>
-                  <ul className="text-xs text-slate-200 space-y-0.5">
-                    {t.reasons.map((r, idx) => (
-                      <li key={idx}>&bull; {r}</li>
-                    ))}
-                  </ul>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
@@ -1505,15 +1667,15 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
       {/* SUBTAB 3: CAMERA & MICROPHONE PRIVACY LOG */}
       {subTab === "privacy" && (
         <div className="space-y-4">
-          <div className="flex items-center justify-between">
-            <p className="text-xs text-slate-400">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-[12px] text-[var(--ind-muted)]">
               {en
                 ? "Application Camera & Microphone access history from the Windows Privacy Registry"
                 : "Riwayat aplikasi yang mengakses Kamera & Mikrofon dari Registry Privacy Windows"}
             </p>
             <button
               onClick={loadPrivacy}
-              className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs text-slate-200 cursor-pointer"
+              className="ind-act-btn inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[6px] ind-mono text-[11px] font-semibold cursor-pointer"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loadingPrivacy ? "animate-spin" : ""}`} />
               Refresh
@@ -1524,50 +1686,57 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
             {privacyLogs.map((entry, idx) => (
               <div
                 key={`${entry.device}-${entry.appPath}-${idx}`}
-                className={`rounded-2xl border p-4 flex items-start justify-between gap-3 ${
-                  entry.isActiveNow
-                    ? "bg-rose-950/35 border-rose-500/45"
-                    : "bg-slate-900/75 border-slate-800/80"
+                className={`ind-mod p-4 flex items-start justify-between gap-3 ${
+                  entry.isActiveNow ? "border-l-[3px]" : ""
                 }`}
+                style={entry.isActiveNow ? { borderLeftColor: "var(--ind-bad)" } : undefined}
               >
                 <div className="flex items-start gap-3 min-w-0">
                   <div
-                    className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
-                      entry.device === "Camera"
-                        ? "bg-cyan-500/15 text-cyan-300"
-                        : "bg-violet-500/15 text-violet-300"
-                    }`}
+                    className="w-9 h-9 rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line-strong)] flex items-center justify-center shrink-0"
+                    style={{
+                      color:
+                        entry.device === "Camera" ? "var(--accent-hex)" : "var(--ind-warn)",
+                    }}
                   >
                     {entry.device === "Camera" ? (
-                      <Camera className="w-4.5 h-4.5" />
+                      <Camera className="w-4 h-4" />
                     ) : (
-                      <Mic className="w-4.5 h-4.5" />
+                      <Mic className="w-4 h-4" />
                     )}
                   </div>
                   <div className="min-w-0">
                     <div className="flex items-center gap-2 flex-wrap">
-                      <span className="font-semibold text-sm text-slate-100 truncate">
+                      <span className="font-semibold text-[13px] text-[var(--ind-ink)] truncate">
                         {entry.appName}
                       </span>
                       {entry.isActiveNow && (
-                        <span className="px-2 py-0.5 rounded-full bg-rose-500 text-white text-[10px] font-bold animate-pulse">
+                        <span className="ind-led-badge">
+                          <LedDot color="var(--ind-bad)" pulse />
                           {en ? "ACTIVE NOW" : "SEDANG AKTIF"}
                         </span>
                       )}
                     </div>
-                    <div className="text-[10px] font-mono text-slate-500 truncate mt-0.5" title={entry.appPath}>
+                    <div
+                      className="text-[10.5px] ind-mono text-[var(--ind-muted)] truncate mt-0.5"
+                      title={entry.appPath}
+                    >
                       {entry.appPath}
                     </div>
                   </div>
                 </div>
                 <div className="text-right shrink-0">
-                  <div className="text-[11px] font-semibold text-slate-300">{entry.device}</div>
-                  <div className="text-[10px] text-slate-500 font-mono">{entry.lastUsedAt}</div>
+                  <div className="ind-head text-[10px] text-[var(--ind-ink-2)]">
+                    {entry.device}
+                  </div>
+                  <div className="text-[10.5px] text-[var(--ind-muted)] ind-mono mt-0.5">
+                    {entry.lastUsedAt}
+                  </div>
                 </div>
               </div>
             ))}
             {privacyLogs.length === 0 && (
-              <div className="col-span-full text-center py-8 text-xs text-slate-500">
+              <div className="col-span-full text-center py-8 text-[12px] text-[var(--ind-muted)]">
                 {en
                   ? "No camera or microphone access history recorded yet."
                   : "Belum ada riwayat akses kamera atau mikrofon tercatat."}
@@ -1580,25 +1749,25 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
       {/* SUBTAB 4: STARTUP & SCHEDULED TASKS */}
       {subTab === "startup" && (
         <div className="space-y-5">
-          <div className="space-y-3">
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-bold text-slate-100 flex items-center gap-2">
-                <Rocket className="w-4 h-4 text-cyan-400" />
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="ind-head text-[var(--ind-ink)] flex items-center gap-2">
+                <Rocket className="w-3.5 h-3.5" style={{ color: "var(--accent-hex)" }} />
                 Startup Registry &amp; Folder ({startups.length})
               </h3>
               <button
                 onClick={loadStartupsAndTasks}
-                className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs text-slate-200 cursor-pointer"
+                className="ind-act-btn inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[6px] ind-mono text-[11px] font-semibold cursor-pointer"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${loadingStartup ? "animate-spin" : ""}`} />
                 Refresh
               </button>
             </div>
 
-            <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 overflow-hidden">
+            <div className="ind-mod overflow-hidden">
               <div className="overflow-auto max-h-[260px]">
-                <table className="w-full text-left border-collapse text-xs">
-                  <thead className="sticky top-0 bg-slate-950 border-b border-slate-800 text-slate-400 text-[11px] uppercase">
+                <table className="w-full text-left border-collapse text-[12px]">
+                  <thead className="sticky top-0 bg-[var(--ind-rail)] border-b border-[var(--ind-line)] ind-head">
                     <tr>
                       <th className="py-2.5 px-4">{en ? "App Name" : "Nama Aplikasi"}</th>
                       <th className="py-2.5 px-3">Impact</th>
@@ -1607,43 +1776,50 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
                       <th className="py-2.5 px-4 text-right">{en ? "Action" : "Aksi"}</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-800/60">
+                  <tbody className="divide-y divide-[var(--ind-line)]">
                     {startups.map((st) => {
-                      const impactClass =
+                      const impactColor =
                         st.impact === "High"
-                          ? "bg-rose-500/15 text-rose-400 border-rose-500/30"
+                          ? "var(--ind-bad)"
                           : st.impact === "Medium"
-                          ? "bg-amber-500/15 text-amber-400 border-amber-500/30"
-                          : "bg-emerald-500/15 text-emerald-400 border-emerald-500/30";
+                          ? "var(--ind-warn)"
+                          : "var(--ind-ok)";
                       return (
-                      <tr key={st.id} className="hover:bg-slate-800/40">
-                        <td className="py-2.5 px-4 font-semibold text-slate-100">{st.name}</td>
-                        <td className="py-2.5 px-3">
-                          <span
-                            title={st.impactReason}
-                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${impactClass}`}
+                        <tr
+                          key={st.id}
+                          className="group hover:bg-[var(--ind-mod-2)] transition-colors"
+                        >
+                          <td className="py-2.5 px-4 font-semibold text-[var(--ind-ink)]">
+                            {st.name}
+                          </td>
+                          <td className="py-2.5 px-3">
+                            <span className="ind-led-badge" title={st.impactReason}>
+                              <LedDot color={impactColor} />
+                              {st.impact.toUpperCase()}
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-3">
+                            <span className="ind-led-badge">
+                              <LedDot color="var(--accent-hex)" />
+                              {st.scope.toUpperCase()}
+                            </span>
+                          </td>
+                          <td
+                            className="py-2.5 px-3 max-w-[340px] ind-mono text-[11px] text-[var(--ind-muted)] truncate"
+                            title={st.command}
                           >
-                            {st.impact}
-                          </span>
-                        </td>
-                        <td className="py-2.5 px-3">
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-cyan-500/15 text-cyan-300">
-                            {st.scope}
-                          </span>
-                        </td>
-                        <td className="py-2.5 px-3 max-w-[340px] font-mono text-[11px] text-slate-400 truncate" title={st.command}>
-                          {st.command}
-                        </td>
-                        <td className="py-2.5 px-4 text-right">
-                          <button
-                            onClick={() => setConfirmStartup(st)}
-                            disabled={!st.canDelete}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-500/10 hover:bg-rose-500/25 disabled:opacity-35 text-rose-400 border border-rose-500/20 text-[11px] cursor-pointer"
-                          >
-                            <Trash2 className="w-3 h-3" /> {en ? "Remove" : "Hapus"}
-                          </button>
-                        </td>
-                      </tr>
+                            {st.command}
+                          </td>
+                          <td className="py-2.5 px-4 text-right">
+                            <button
+                              onClick={() => setConfirmStartup(st)}
+                              disabled={!st.canDelete}
+                              className="ind-act-danger inline-flex items-center gap-1 px-2.5 py-1 rounded-[5px] ind-mono text-[10.5px] font-semibold disabled:opacity-35 cursor-pointer"
+                            >
+                              <Trash2 className="w-3 h-3" /> {en ? "Remove" : "Hapus"}
+                            </button>
+                          </td>
+                        </tr>
                       );
                     })}
                   </tbody>
@@ -1652,17 +1828,17 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
             </div>
           </div>
 
-          <div className="space-y-3">
-            <h3 className="text-sm font-bold text-slate-100 flex items-center gap-2">
-              <CalendarClock className="w-4 h-4 text-amber-400" />
+          <div className="space-y-2.5">
+            <h3 className="ind-head text-[var(--ind-ink)] flex items-center gap-2">
+              <CalendarClock className="w-3.5 h-3.5" style={{ color: "var(--ind-warn)" }} />
               {en
                 ? `Active Non-Windows Scheduled Tasks (${tasks.length})`
                 : `Scheduled Tasks Aktif Non-Windows (${tasks.length})`}
             </h3>
-            <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 overflow-hidden">
+            <div className="ind-mod overflow-hidden">
               <div className="overflow-auto max-h-[260px]">
-                <table className="w-full text-left border-collapse text-xs">
-                  <thead className="sticky top-0 bg-slate-950 border-b border-slate-800 text-slate-400 text-[11px] uppercase">
+                <table className="w-full text-left border-collapse text-[12px]">
+                  <thead className="sticky top-0 bg-[var(--ind-rail)] border-b border-[var(--ind-line)] ind-head">
                     <tr>
                       <th className="py-2.5 px-4">Task Name</th>
                       <th className="py-2.5 px-3">Status</th>
@@ -1670,22 +1846,33 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
                       <th className="py-2.5 px-4">Author</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-800/60">
+                  <tbody className="divide-y divide-[var(--ind-line)]">
                     {tasks.map((tk, i) => (
-                      <tr key={`${tk.taskPath}-${tk.name}-${i}`} className="hover:bg-slate-800/40">
+                      <tr
+                        key={`${tk.taskPath}-${tk.name}-${i}`}
+                        className="hover:bg-[var(--ind-mod-2)] transition-colors"
+                      >
                         <td className="py-2.5 px-4">
-                          <div className="font-semibold text-slate-100">{tk.name}</div>
-                          <div className="text-[10px] text-slate-500">{tk.taskPath}</div>
+                          <div className="font-semibold text-[var(--ind-ink)]">{tk.name}</div>
+                          <div className="ind-mono text-[10px] text-[var(--ind-muted)]">
+                            {tk.taskPath}
+                          </div>
                         </td>
                         <td className="py-2.5 px-3">
-                          <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 text-[10px] font-bold">
-                            {tk.state}
+                          <span className="ind-led-badge">
+                            <LedDot color="var(--ind-ok)" />
+                            {tk.state.toUpperCase()}
                           </span>
                         </td>
-                        <td className="py-2.5 px-3 max-w-[360px] font-mono text-[11px] text-slate-300 truncate" title={`${tk.execute} ${tk.arguments}`}>
+                        <td
+                          className="py-2.5 px-3 max-w-[360px] ind-mono text-[11px] text-[var(--ind-ink-2)] truncate"
+                          title={`${tk.execute} ${tk.arguments}`}
+                        >
                           {tk.execute} {tk.arguments}
                         </td>
-                        <td className="py-2.5 px-4 text-slate-400">{tk.author || "-"}</td>
+                        <td className="py-2.5 px-4 text-[var(--ind-muted)]">
+                          {tk.author || "-"}
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -1701,50 +1888,59 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
         <div className="space-y-4">
           {netDiag && (
             <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
-              <div className="rounded-xl bg-slate-900/75 border border-slate-800 p-3.5">
-                <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
-                  <Wifi className="w-3.5 h-3.5 text-cyan-400" /> Wi-Fi / SSID
+              <div className="ind-mod p-3.5">
+                <div className="flex items-center gap-1.5 ind-head text-[9.5px]">
+                  <Wifi className="w-3 h-3" style={{ color: "var(--accent-hex)" }} /> Wi-Fi / SSID
                 </div>
-                <div className="text-sm font-bold text-slate-100 mt-1 truncate">
+                <div className="text-[13px] font-bold text-[var(--ind-ink)] mt-1.5 truncate">
                   {netDiag.wifiConnected
                     ? netDiag.ssid
                     : en
                     ? "Ethernet / Wi-Fi Disconnected"
                     : "Ethernet / Tidak Terhubung Wi-Fi"}
                 </div>
-                <div className="text-[11px] text-slate-400 mt-0.5">
+                <div className="ind-mono text-[10.5px] text-[var(--ind-muted)] mt-0.5">
                   {netDiag.signalPercent != null
                     ? `${en ? "Signal" : "Sinyal"} ${netDiag.signalPercent}% • ${netDiag.radioType}`
                     : netDiag.rxMbps || "-"}
                 </div>
               </div>
-              <div className="rounded-xl bg-slate-900/75 border border-slate-800 p-3.5">
-                <div className="text-[11px] text-slate-400">Gateway &amp; DNS</div>
-                <div className="text-sm font-bold font-mono text-cyan-300 mt-1">
+              <div className="ind-mod p-3.5">
+                <div className="ind-head text-[9.5px]">Gateway &amp; DNS</div>
+                <div
+                  className="text-[13px] font-bold ind-mono mt-1.5"
+                  style={{ color: "var(--accent-hex)" }}
+                >
                   {netDiag.gateway}
                 </div>
-                <div className="text-[11px] font-mono text-slate-400 truncate mt-0.5">
+                <div className="text-[10.5px] ind-mono text-[var(--ind-muted)] truncate mt-0.5">
                   DNS: {netDiag.dnsServers.join(", ") || "-"}
                 </div>
               </div>
-              <div className="rounded-xl bg-slate-900/75 border border-slate-800 p-3.5">
-                <div className="text-[11px] text-slate-400">Ping Cloudflare (1.1.1.1)</div>
-                <div className="text-xl font-bold text-emerald-400 mt-1 tabular-nums">
+              <div className="ind-mod p-3.5">
+                <div className="ind-head text-[9.5px]">Ping Cloudflare (1.1.1.1)</div>
+                <div
+                  className="text-[20px] font-bold ind-mono mt-1.5 leading-none"
+                  style={{ color: "var(--ind-ok)" }}
+                >
                   {netDiag.pingCloudflareMs != null ? `${netDiag.pingCloudflareMs} ms` : "Timeout"}
                 </div>
               </div>
-              <div className="rounded-xl bg-slate-900/75 border border-slate-800 p-3.5">
-                <div className="text-[11px] text-slate-400">Ping Google (8.8.8.8)</div>
-                <div className="text-xl font-bold text-sky-400 mt-1 tabular-nums">
+              <div className="ind-mod p-3.5">
+                <div className="ind-head text-[9.5px]">Ping Google (8.8.8.8)</div>
+                <div
+                  className="text-[20px] font-bold ind-mono mt-1.5 leading-none"
+                  style={{ color: "var(--accent-hex)" }}
+                >
                   {netDiag.pingGoogleMs != null ? `${netDiag.pingGoogleMs} ms` : "Timeout"}
                 </div>
               </div>
             </div>
           )}
 
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
             <div className="relative flex-1 min-w-[220px]">
-              <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+              <Search className="w-3.5 h-3.5 text-[var(--ind-muted)] absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
                 value={netFilter}
@@ -1754,31 +1950,31 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
                     ? "Filter process name, port (443, 8080), IP, or PID..."
                     : "Filter nama proses, port (443, 8080), IP, atau PID..."
                 }
-                className="w-full pl-9 pr-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-100 focus:outline-none focus:border-cyan-500/60"
+                className="w-full pl-9 pr-3 py-2 rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line-strong)] ind-mono text-[12px] text-[var(--ind-ink)] placeholder:text-[var(--ind-muted)] focus:outline-none focus:border-[var(--accent-hex)]"
               />
             </div>
-            <label className="flex items-center gap-2 text-xs text-slate-300 bg-slate-900 border border-slate-800 px-3 py-2 rounded-xl cursor-pointer">
+            <label className="flex items-center gap-2 text-[11.5px] font-medium text-[var(--ind-ink-2)] bg-[var(--ind-mod)] border border-[var(--ind-line)] px-3 py-2 rounded-[6px] cursor-pointer">
               <input
                 type="checkbox"
                 checked={onlyActive}
                 onChange={(e) => setOnlyActive(e.target.checked)}
-                className="accent-cyan-500"
+                style={{ accentColor: "var(--accent-hex)" }}
               />
               {en ? "ESTABLISHED & LISTENING only" : "Hanya ESTABLISHED & LISTENING"}
             </label>
             <button
               onClick={loadNetworkAll}
-              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs text-slate-200 cursor-pointer"
+              className="ind-act-btn inline-flex items-center gap-1.5 px-3 py-2 rounded-[6px] ind-mono text-[11px] font-semibold cursor-pointer"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loadingNet ? "animate-spin" : ""}`} />
               Refresh ({filteredConnections.length})
             </button>
           </div>
 
-          <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 overflow-hidden">
+          <div className="ind-mod overflow-hidden">
             <div className="overflow-auto max-h-[420px]">
-              <table className="w-full text-left border-collapse text-xs">
-                <thead className="sticky top-0 bg-slate-950 border-b border-slate-800 text-slate-400 text-[11px] uppercase">
+              <table className="w-full text-left border-collapse text-[12px]">
+                <thead className="sticky top-0 bg-[var(--ind-rail)] border-b border-[var(--ind-line)] ind-head">
                   <tr>
                     <th className="py-2.5 px-4">{en ? "Process (PID)" : "Proses (PID)"}</th>
                     <th className="py-2.5 px-3">Proto</th>
@@ -1787,35 +1983,41 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
                     <th className="py-2.5 px-4">Status</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-800/60 font-mono text-[11px]">
-                  {filteredConnections.slice(0, 220).map((c, idx) => (
-                    <tr key={`${c.pid}-${c.localPort}-${idx}`} className="hover:bg-slate-800/40">
-                      <td className="py-2 px-4 font-sans font-semibold text-slate-100">
-                        {c.processName}{" "}
-                        <span className="font-mono text-[10px] text-slate-500">({c.pid})</span>
-                      </td>
-                      <td className="py-2 px-3 text-slate-400">{c.protocol}</td>
-                      <td className="py-2 px-3 text-cyan-300">
-                        {c.localAddress}:{c.localPort}
-                      </td>
-                      <td className="py-2 px-3 text-slate-300">
-                        {c.remoteAddress}:{c.remotePort}
-                      </td>
-                      <td className="py-2 px-4 font-sans">
-                        <span
-                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                            c.state === "ESTABLISHED"
-                              ? "bg-emerald-500/15 text-emerald-400"
-                              : c.state.includes("LISTEN")
-                              ? "bg-amber-500/15 text-amber-300"
-                              : "bg-slate-800 text-slate-400"
-                          }`}
-                        >
-                          {c.state}
-                        </span>
-                      </td>
-                    </tr>
-                  ))}
+                <tbody className="divide-y divide-[var(--ind-line)] ind-mono text-[11px]">
+                  {filteredConnections.slice(0, 220).map((c, idx) => {
+                    const stColor =
+                      c.state === "ESTABLISHED"
+                        ? "var(--ind-ok)"
+                        : c.state.includes("LISTEN")
+                        ? "var(--ind-warn)"
+                        : "var(--ind-muted)";
+                    return (
+                      <tr
+                        key={`${c.pid}-${c.localPort}-${idx}`}
+                        className="hover:bg-[var(--ind-mod-2)] transition-colors"
+                      >
+                        <td className="py-2 px-4 font-sans font-semibold text-[var(--ind-ink)]">
+                          {c.processName}{" "}
+                          <span className="ind-mono text-[10px] text-[var(--ind-muted)]">
+                            ({c.pid})
+                          </span>
+                        </td>
+                        <td className="py-2 px-3 text-[var(--ind-muted)]">{c.protocol}</td>
+                        <td className="py-2 px-3" style={{ color: "var(--accent-hex)" }}>
+                          {c.localAddress}:{c.localPort}
+                        </td>
+                        <td className="py-2 px-3 text-[var(--ind-ink-2)]">
+                          {c.remoteAddress}:{c.remotePort}
+                        </td>
+                        <td className="py-2 px-4">
+                          <span className="ind-led-badge">
+                            <LedDot color={stColor} />
+                            {c.state}
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -1826,49 +2028,52 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
       {/* SUBTAB 6: CRASH & CRITICAL EVENT LOGS */}
       {subTab === "events" && (
         <div className="space-y-3">
-          <div className="flex items-center justify-between">
-            <p className="text-xs text-slate-400">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-[12px] text-[var(--ind-muted)]">
               {en
                 ? "Latest 25 Critical & Error entries from Windows System & Application Event Logs"
                 : "25 log Critical & Error terbaru dari Windows System & Application Event Log"}
             </p>
             <button
               onClick={loadEvents}
-              className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs text-slate-200 cursor-pointer"
+              className="ind-act-btn inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[6px] ind-mono text-[11px] font-semibold cursor-pointer"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loadingEvents ? "animate-spin" : ""}`} />
               Refresh
             </button>
           </div>
           <div className="space-y-2.5 max-h-[540px] overflow-auto pr-1">
-            {events.map((ev, i) => (
-              <div
-                key={`${ev.time}-${ev.eventId}-${i}`}
-                className="rounded-xl bg-slate-900/75 border border-slate-800 p-3.5 text-xs space-y-1"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <span
-                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                        ev.level === "Critical"
-                          ? "bg-rose-500/20 text-rose-300"
-                          : "bg-amber-500/15 text-amber-300"
-                      }`}
-                    >
-                      {ev.level}
-                    </span>
-                    <span className="font-semibold text-slate-100">{ev.provider}</span>
-                    <span className="font-mono text-[10px] text-slate-500">
-                      ID {ev.eventId} &middot; {ev.logName}
+            {events.map((ev, i) => {
+              const evColor = ev.level === "Critical" ? "var(--ind-bad)" : "var(--ind-warn)";
+              return (
+                <div
+                  key={`${ev.time}-${ev.eventId}-${i}`}
+                  className="ind-mod border-l-[3px] p-3.5 text-[12px] space-y-1.5"
+                  style={{ borderLeftColor: evColor }}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="ind-led-badge">
+                        <LedDot color={evColor} />
+                        {ev.level.toUpperCase()}
+                      </span>
+                      <span className="font-semibold text-[var(--ind-ink)]">{ev.provider}</span>
+                      <span className="ind-mono text-[10.5px] text-[var(--ind-muted)]">
+                        ID {ev.eventId} &middot; {ev.logName}
+                      </span>
+                    </div>
+                    <span className="ind-mono text-[10.5px] text-[var(--ind-muted)]">
+                      {ev.time}
                     </span>
                   </div>
-                  <span className="font-mono text-[11px] text-slate-400">{ev.time}</span>
+                  <p className="text-[11.5px] text-[var(--ind-ink-2)] leading-relaxed">
+                    {ev.message}
+                  </p>
                 </div>
-                <p className="text-[11px] text-slate-300 leading-relaxed">{ev.message}</p>
-              </div>
-            ))}
+              );
+            })}
             {events.length === 0 && !loadingEvents && (
-              <div className="text-center py-8 text-xs text-slate-500">
+              <div className="text-center py-8 text-[12px] text-[var(--ind-muted)]">
                 {en
                   ? "No Critical or Error events found."
                   : "Tidak ada event Critical/Error yang ditemukan."}
@@ -1881,8 +2086,8 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
       {/* SUBTAB 7: FILE HASH & VIRUSTOTAL SCANNER */}
       {subTab === "scanner" && (
         <div className="space-y-4">
-          <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-5 space-y-3">
-            <div className="flex flex-wrap items-center gap-2.5">
+          <div className="ind-mod p-4 space-y-3">
+            <div className="flex flex-wrap items-center gap-2">
               <input
                 type="text"
                 value={filePath}
@@ -1892,7 +2097,7 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
                     ? "Path to file to inspect (exe, dll, zip, pdf, etc.)..."
                     : "Path file yang ingin dicek (exe, dll, zip, pdf, dll)..."
                 }
-                className="flex-1 min-w-[240px] px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100 font-mono focus:outline-none focus:border-cyan-500/60"
+                className="flex-1 min-w-[240px] px-3 py-2 rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line-strong)] ind-mono text-[12px] text-[var(--ind-ink)] placeholder:text-[var(--ind-muted)] focus:outline-none focus:border-[var(--accent-hex)]"
               />
               <button
                 onClick={async () => {
@@ -1901,14 +2106,15 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
                   );
                   if (picked) handleScanFile(picked);
                 }}
-                className="px-3.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 cursor-pointer"
+                className="ind-act-btn px-3.5 py-2 rounded-[6px] ind-mono text-[11px] font-semibold cursor-pointer"
               >
                 {en ? "Choose File..." : "Pilih File..."}
               </button>
               <button
                 onClick={() => handleScanFile()}
                 disabled={scanningFile}
-                className="flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 text-xs font-semibold text-white cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[6px] ind-mono text-[11px] font-semibold text-white hover:brightness-110 transition disabled:opacity-40 cursor-pointer"
+                style={{ backgroundColor: "var(--accent-hex)" }}
               >
                 {scanningFile ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1924,8 +2130,8 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
                   : "Periksa File"}
               </button>
             </div>
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              <span className="text-slate-400">
+            <div className="flex flex-wrap items-center gap-2 text-[12px]">
+              <span className="text-[var(--ind-muted)]">
                 {en ? "VirusTotal API Key (Optional):" : "VirusTotal API Key (Opsional):"}
               </span>
               <input
@@ -1942,13 +2148,13 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
                     ? "Paste free API Key from virustotal.com..."
                     : "Tempel API Key gratis dari virustotal.com..."
                 }
-                className="flex-1 min-w-[240px] px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-xs text-slate-200 font-mono focus:outline-none focus:border-cyan-500/60"
+                className="flex-1 min-w-[240px] px-3 py-1.5 rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line-strong)] ind-mono text-[11.5px] text-[var(--ind-ink)] placeholder:text-[var(--ind-muted)] focus:outline-none focus:border-[var(--accent-hex)]"
               />
               <button
                 type="button"
                 onClick={handleSaveVtKey}
                 disabled={savingVtKey || !vtKeyInput.trim()}
-                className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-xs font-medium text-slate-200 border border-slate-700/80 cursor-pointer"
+                className="ind-act-btn px-3 py-1.5 rounded-[6px] ind-mono text-[11px] font-semibold disabled:opacity-40 cursor-pointer"
               >
                 {en ? "Save Key" : "Simpan Key"}
               </button>
@@ -1957,7 +2163,7 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
                   type="button"
                   onClick={handleClearVtKey}
                   disabled={savingVtKey}
-                  className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 disabled:opacity-50 text-xs font-medium text-rose-300 border border-rose-500/35 cursor-pointer"
+                  className="ind-act-danger inline-flex items-center gap-1 px-3 py-1.5 rounded-[6px] ind-mono text-[11px] font-semibold disabled:opacity-40 cursor-pointer"
                 >
                   <Trash2 className="w-3 h-3" />
                   {en ? "Clear Key" : "Hapus Key"}
@@ -1965,35 +2171,46 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
               )}
             </div>
             {hasSavedVtKey && (
-              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/35 text-[11px] font-medium text-emerald-300">
-                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+              <div className="ind-led-badge">
+                <LedDot color="var(--ind-ok)" />
                 {en
-                  ? "API Key stored securely in Windows Credential Manager"
-                  : "API Key tersimpan aman di Windows Credential Manager"}
+                  ? "API KEY STORED IN WINDOWS CREDENTIAL MANAGER"
+                  : "API KEY TERSIMPAN DI WINDOWS CREDENTIAL MANAGER"}
               </div>
             )}
           </div>
 
           {fileReport && (
-            <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-5 space-y-4">
+            <div className="ind-mod p-4 space-y-4">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
-                  <h3 className="text-base font-bold text-slate-100">{fileReport.fileName}</h3>
-                  <p className="text-[11px] font-mono text-slate-500 mt-0.5">{fileReport.path}</p>
-                  <p className="text-xs text-slate-300 mt-1">
-                    {en ? "Size" : "Ukuran"}: <strong>{formatBytes(fileReport.sizeBytes)}</strong>{" "}
-                    &middot; Signature:{" "}
-                    <span
-                      className={`font-semibold ${
-                        fileReport.signatureStatus === "Valid"
-                          ? "text-emerald-400"
-                          : "text-amber-300"
-                      }`}
-                    >
-                      {fileReport.signatureStatus}
-                    </span>
+                  <h3 className="text-[15px] font-bold text-[var(--ind-ink)]">
+                    {fileReport.fileName}
+                  </h3>
+                  <p className="text-[11px] ind-mono text-[var(--ind-muted)] mt-0.5 break-all">
+                    {fileReport.path}
                   </p>
-                  <p className="text-[11px] text-slate-400 mt-0.5">Signer: {fileReport.signer}</p>
+                  <div className="flex flex-wrap items-center gap-2 mt-2 text-[12px] text-[var(--ind-ink-2)]">
+                    <span>
+                      {en ? "Size" : "Ukuran"}:{" "}
+                      <strong className="ind-mono text-[var(--ind-ink)]">
+                        {formatBytes(fileReport.sizeBytes)}
+                      </strong>
+                    </span>
+                    <span className="ind-led-badge">
+                      <LedDot
+                        color={
+                          fileReport.signatureStatus === "Valid"
+                            ? "var(--ind-ok)"
+                            : "var(--ind-warn)"
+                        }
+                      />
+                      SIG: {fileReport.signatureStatus.toUpperCase()}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-[var(--ind-muted)] mt-1">
+                    Signer: {fileReport.signer}
+                  </p>
                 </div>
                 <button
                   onClick={() =>
@@ -2001,7 +2218,7 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
                       .openExternalUrl(fileReport.virustotalUrl)
                       .catch((e) => onToast("error", String(e)))
                   }
-                  className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-cyan-300 cursor-pointer"
+                  className="ind-act-btn inline-flex items-center gap-1.5 px-3 py-2 rounded-[6px] ind-mono text-[11px] font-semibold cursor-pointer"
                 >
                   <ExternalLink className="w-3.5 h-3.5" />{" "}
                   {en ? "Open on VirusTotal" : "Buka di VirusTotal"}
@@ -2010,21 +2227,42 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
 
               {fileReport.vtResult && (
                 <div
-                  className={`rounded-xl p-4 border text-xs space-y-2 ${
-                    fileReport.vtResult.malicious > 0
-                      ? "bg-rose-950/40 border-rose-500/40 text-rose-200"
-                      : fileReport.vtResult.suspicious > 0 || !fileReport.vtResult.found
-                      ? "bg-amber-950/40 border-amber-500/40 text-amber-200"
-                      : "bg-emerald-950/35 border-emerald-500/35 text-emerald-200"
-                  }`}
+                  className="rounded-[6px] p-3.5 bg-[var(--ind-rail)] border border-[var(--ind-line)] border-l-[3px] text-[12px] space-y-1.5"
+                  style={{
+                    borderLeftColor:
+                      fileReport.vtResult.malicious > 0
+                        ? "var(--ind-bad)"
+                        : fileReport.vtResult.suspicious > 0 || !fileReport.vtResult.found
+                        ? "var(--ind-warn)"
+                        : "var(--ind-ok)",
+                  }}
                 >
-                  <div className="font-bold">{fileReport.vtResult.message}</div>
+                  <div className="font-bold text-[var(--ind-ink)]">
+                    {fileReport.vtResult.message}
+                  </div>
                   {fileReport.vtResult.found && (
-                    <div className="flex flex-wrap gap-3 font-mono text-[11px] opacity-90">
-                      <span>Malicious: <strong>{fileReport.vtResult.malicious}</strong></span>
-                      <span>Suspicious: <strong>{fileReport.vtResult.suspicious}</strong></span>
-                      <span>Harmless: <strong>{fileReport.vtResult.harmless}</strong></span>
-                      <span>Undetected: <strong>{fileReport.vtResult.undetected}</strong></span>
+                    <div className="flex flex-wrap gap-3 ind-mono text-[11px] text-[var(--ind-ink-2)]">
+                      <span>
+                        Malicious:{" "}
+                        <strong style={{ color: "var(--ind-bad)" }}>
+                          {fileReport.vtResult.malicious}
+                        </strong>
+                      </span>
+                      <span>
+                        Suspicious:{" "}
+                        <strong style={{ color: "var(--ind-warn)" }}>
+                          {fileReport.vtResult.suspicious}
+                        </strong>
+                      </span>
+                      <span>
+                        Harmless:{" "}
+                        <strong style={{ color: "var(--ind-ok)" }}>
+                          {fileReport.vtResult.harmless}
+                        </strong>
+                      </span>
+                      <span>
+                        Undetected: <strong>{fileReport.vtResult.undetected}</strong>
+                      </span>
                     </div>
                   )}
                 </div>
@@ -2041,10 +2279,10 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
                 ).map(([label, hash]) => (
                   <div
                     key={label}
-                    className="flex items-center justify-between gap-3 rounded-xl bg-slate-950/70 border border-slate-800/70 px-3.5 py-2.5 text-xs"
+                    className="flex items-center justify-between gap-3 rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] px-3.5 py-2 text-[12px]"
                   >
-                    <span className="font-bold text-slate-400 w-16 shrink-0">{label}</span>
-                    <span className="font-mono text-[11px] text-slate-200 truncate flex-1">
+                    <span className="ind-head text-[10px] w-16 shrink-0">{label}</span>
+                    <span className="ind-mono text-[11px] text-[var(--ind-ink)] truncate flex-1">
                       {hash}
                     </span>
                     <button
@@ -2066,7 +2304,7 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
                             )
                           );
                       }}
-                      className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer shrink-0"
+                      className="ind-act-btn p-1.5 rounded-[5px] cursor-pointer shrink-0"
                     >
                       <Copy className="w-3.5 h-3.5" />
                     </button>
@@ -2082,31 +2320,33 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
       {subTab === "dns" && (
         <div className="space-y-4">
           {/* Card 1: DNS Speed Switcher & Parallel UDP Benchmark */}
-          <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-5 space-y-4">
+          <div className="ind-mod p-4 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h3 className="text-sm font-bold text-slate-100 flex items-center gap-2">
-                  <Globe className="w-4 h-4 text-cyan-400" />
+                <h3 className="ind-head text-[var(--ind-ink)] flex items-center gap-2">
+                  <Globe className="w-4 h-4" style={{ color: "var(--accent-hex)" }} />
                   {en
                     ? "1-Click DNS Speed Switcher & Benchmark"
                     : "Pengubah DNS 1-Klik & Benchmark Kecepatan"}
                 </h3>
-                <p className="text-xs text-slate-400 mt-0.5">
+                <p className="text-[12px] text-[var(--ind-muted)] mt-0.5">
                   {en
                     ? "Test live DNS latency in parallel and switch to faster or ad-blocking DNS with automatic DNS cache flush."
                     : "Uji ping DNS secara paralel dan pindah ke DNS lebih cepat atau pemblokir iklan dengan flush DNS otomatis."}
                 </p>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 {dnsReport && !dnsReport.isAdmin && (
-                  <span className="px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/30 text-[11px] font-semibold text-amber-300">
-                    {en ? "Admin needed to apply" : "Butuh Admin untuk ganti"}
+                  <span className="ind-led-badge">
+                    <LedDot color="var(--ind-warn)" />
+                    {en ? "ADMIN NEEDED TO APPLY" : "BUTUH ADMIN UNTUK GANTI"}
                   </span>
                 )}
                 <button
                   onClick={() => loadDnsAndHosts(true)}
                   disabled={loadingDns}
-                  className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 disabled:opacity-50 text-slate-950 text-xs font-bold cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[6px] ind-mono text-[11px] font-semibold text-white hover:brightness-110 transition disabled:opacity-40 cursor-pointer"
+                  style={{ backgroundColor: "var(--accent-hex)" }}
                 >
                   {loadingDns ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -2123,15 +2363,15 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
             </div>
 
             {dnsReport && dnsReport.adapters.length > 0 && (
-              <div className="rounded-xl bg-slate-950/70 border border-slate-800 p-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+              <div className="rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] p-3 flex flex-wrap items-center justify-between gap-3 text-[12px]">
                 <div className="flex flex-wrap items-center gap-2.5">
-                  <span className="text-slate-400">
+                  <span className="ind-head text-[10px]">
                     {en ? "Active Adapter:" : "Adapter Aktif:"}
                   </span>
                   <select
                     value={selectedAdapter}
                     onChange={(e) => setSelectedAdapter(e.target.value)}
-                    className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-slate-100 text-xs font-semibold focus:outline-none focus:border-cyan-500"
+                    className="px-2.5 py-1.5 rounded-[5px] bg-[var(--ind-mod)] border border-[var(--ind-line-strong)] text-[var(--ind-ink)] text-[12px] font-semibold focus:outline-none focus:border-[var(--accent-hex)]"
                   >
                     {dnsReport.adapters.map((a) => (
                       <option key={a.alias} value={a.alias}>
@@ -2140,9 +2380,9 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
                     ))}
                   </select>
                 </div>
-                <div className="text-[11px] font-mono text-slate-300">
+                <div className="text-[11px] ind-mono text-[var(--ind-muted)]">
                   {en ? "Current DNS:" : "DNS Saat Ini:"}{" "}
-                  <span className="text-cyan-300 font-semibold">
+                  <span className="font-semibold" style={{ color: "var(--accent-hex)" }}>
                     {dnsReport.adapters
                       .find((a) => a.alias === selectedAdapter)
                       ?.currentDns.join(", ") || "Automatic (DHCP)"}
@@ -2158,40 +2398,39 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
                 );
                 const isActive = activeAdapterObj?.activePresetId === preset.id;
                 const isBusy = applyingDnsId === preset.id;
+                const latColor = preset.isFastest
+                  ? "var(--ind-ok)"
+                  : (preset.latencyMs ?? 999) <= 40
+                  ? "var(--accent-hex)"
+                  : "var(--ind-warn)";
                 return (
                   <div
                     key={preset.id}
-                    className={`rounded-xl border p-3.5 flex flex-col justify-between gap-3 transition ${
+                    className={`rounded-[6px] border p-3.5 flex flex-col justify-between gap-3 transition ${
                       isActive
-                        ? "bg-cyan-500/10 border-cyan-500/40"
-                        : "bg-slate-950/65 border-slate-800/80 hover:border-slate-700"
+                        ? "bg-[var(--ind-mod-2)] border-[var(--ind-line-strong)] border-l-[3px]"
+                        : "bg-[var(--ind-rail)] border-[var(--ind-line)] hover:border-[var(--ind-line-strong)]"
                     }`}
+                    style={isActive ? { borderLeftColor: "var(--accent-hex)" } : undefined}
                   >
                     <div className="space-y-1">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-bold text-slate-100">{preset.name}</span>
+                        <span className="text-[12.5px] font-bold text-[var(--ind-ink)]">
+                          {preset.name}
+                        </span>
                         {preset.latencyMs != null ? (
-                          <span
-                            className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-bold ${
-                              preset.isFastest
-                                ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
-                                : preset.latencyMs <= 40
-                                ? "bg-cyan-500/15 text-cyan-300"
-                                : "bg-amber-500/15 text-amber-300"
-                            }`}
-                          >
-                            {preset.latencyMs} ms
-                            {preset.isFastest ? (en ? " ★ Fastest" : " ★ Tercepat") : ""}
+                          <span className="ind-led-badge shrink-0">
+                            <LedDot color={latColor} />
+                            {preset.latencyMs} MS
+                            {preset.isFastest ? (en ? " ★ FASTEST" : " ★ TERCEPAT") : ""}
                           </span>
                         ) : preset.id === "dhcp" ? (
-                          <span className="px-2 py-0.5 rounded-full bg-slate-800 text-slate-400 text-[10px] font-semibold">
-                            Default
-                          </span>
+                          <span className="ind-led-badge shrink-0">DEFAULT</span>
                         ) : null}
                       </div>
-                      <p className="text-[11px] text-slate-400">{preset.tagline}</p>
+                      <p className="text-[11px] text-[var(--ind-muted)]">{preset.tagline}</p>
                       {preset.primary && (
-                        <div className="text-[10px] font-mono text-slate-500">
+                        <div className="text-[10.5px] ind-mono text-[var(--ind-muted)]">
                           {preset.primary} &middot; {preset.secondary}
                         </div>
                       )}
@@ -2200,20 +2439,21 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
                     <button
                       disabled={!!applyingDnsId || !selectedAdapter || isActive}
                       onClick={() => handleApplyDnsPreset(preset.id)}
-                      className={`w-full py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer disabled:cursor-default ${
+                      className={`w-full py-1.5 rounded-[5px] ind-mono text-[11px] font-semibold transition ${
                         isActive
-                          ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/35"
-                          : "bg-slate-800 hover:bg-cyan-500 hover:text-slate-950 disabled:opacity-40 text-slate-200"
+                          ? "bg-[var(--ind-mod)] border border-[var(--ind-line-strong)] text-[var(--ind-ink)] cursor-default inline-flex items-center justify-center gap-1.5"
+                          : "ind-act-btn cursor-pointer disabled:opacity-40"
                       }`}
                     >
+                      {isActive && <LedDot color="var(--ind-ok)" />}
                       {isBusy
                         ? en
                           ? "Applying..."
                           : "Menerapkan..."
                         : isActive
                         ? en
-                          ? "✓ Active on Adapter"
-                          : "✓ Sedang Aktif"
+                          ? "Active on Adapter"
+                          : "Sedang Aktif"
                         : en
                         ? "Apply DNS"
                         : "Terapkan DNS"}
@@ -2225,16 +2465,16 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
           </div>
 
           {/* Card 2: Hosts File Shield */}
-          <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-5 space-y-4">
+          <div className="ind-mod p-4 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h3 className="text-sm font-bold text-slate-100 flex items-center gap-2">
-                  <FileCode2 className="w-4 h-4 text-emerald-400" />
+                <h3 className="ind-head text-[var(--ind-ink)] flex items-center gap-2">
+                  <FileCode2 className="w-4 h-4" style={{ color: "var(--ind-ok)" }} />
                   {en
                     ? "Windows Hosts File Shield (Anti-Hijack)"
                     : "Perisai File Hosts Windows (Anti-Pembajakan)"}
                 </h3>
-                <p className="text-xs text-slate-400 mt-0.5">
+                <p className="text-[12px] text-[var(--ind-muted)] mt-0.5">
                   {en
                     ? "Detects malicious domain redirects or malware blocking antivirus & Windows Update inside System32\\drivers\\etc\\hosts."
                     : "Mendeteksi pengalihan domain mencurigakan atau malware yang memblokir situs antivirus & Windows Update di file hosts."}
@@ -2248,7 +2488,7 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
                         .openInExplorer(hostsReport.hostsPath)
                         .catch((e) => onToast("error", String(e)))
                     }
-                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 cursor-pointer"
+                    className="ind-act-btn inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[6px] ind-mono text-[11px] font-semibold cursor-pointer"
                   >
                     <FolderOpen className="w-3.5 h-3.5" />
                     {en ? "Open Folder" : "Buka Folder"}
@@ -2258,7 +2498,8 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
                   <button
                     disabled={cleaningHosts}
                     onClick={() => setConfirmCleanHosts(true)}
-                    className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-xs font-bold text-white cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[6px] ind-mono text-[11px] font-semibold text-white hover:brightness-110 transition disabled:opacity-50 cursor-pointer"
+                    style={{ backgroundColor: "var(--ind-bad)" }}
                   >
                     <ShieldAlert className="w-3.5 h-3.5" />
                     {en
@@ -2270,31 +2511,33 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
             </div>
 
             {loadingHosts && !hostsReport ? (
-              <div className="text-xs text-slate-400 flex items-center gap-2">
+              <div className="ind-mono text-[11px] text-[var(--ind-muted)] flex items-center gap-2">
                 <Loader2 className="w-4 h-4 animate-spin" />
                 {en ? "Inspecting Windows hosts file..." : "Memeriksa file hosts Windows..."}
               </div>
             ) : hostsReport ? (
               <div className="space-y-3">
                 <div
-                  className={`rounded-xl border p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs ${
-                    hostsReport.suspiciousCount > 0
-                      ? "bg-rose-500/10 border-rose-500/30"
-                      : "bg-emerald-500/10 border-emerald-500/25"
-                  }`}
+                  className="rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] border-l-[3px] p-3.5 flex flex-wrap items-center justify-between gap-3 text-[12px]"
+                  style={{
+                    borderLeftColor:
+                      hostsReport.suspiciousCount > 0 ? "var(--ind-bad)" : "var(--ind-ok)",
+                  }}
                 >
                   <div className="flex items-center gap-2.5">
                     {hostsReport.suspiciousCount > 0 ? (
-                      <AlertTriangle className="w-5 h-5 text-rose-400 shrink-0" />
+                      <AlertTriangle
+                        className="w-4 h-4 shrink-0"
+                        style={{ color: "var(--ind-bad)" }}
+                      />
                     ) : (
-                      <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />
+                      <CheckCircle2
+                        className="w-4 h-4 shrink-0"
+                        style={{ color: "var(--ind-ok)" }}
+                      />
                     )}
                     <div>
-                      <div
-                        className={`font-bold ${
-                          hostsReport.suspiciousCount > 0 ? "text-rose-300" : "text-emerald-300"
-                        }`}
-                      >
+                      <div className="font-bold text-[var(--ind-ink)]">
                         {hostsReport.suspiciousCount > 0
                           ? en
                             ? `Warning: ${hostsReport.suspiciousCount} Suspicious Hosts Entry(s) Detected!`
@@ -2303,7 +2546,7 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
                           ? "Hosts File Clean — No Hijacks Detected"
                           : "File Hosts Aman — Tidak Ada Pembajakan Terdeteksi"}
                       </div>
-                      <div className="text-[11px] text-slate-400 mt-0.5 font-mono">
+                      <div className="text-[11px] text-[var(--ind-muted)] mt-0.5 ind-mono">
                         {hostsReport.hostsPath} &middot; Total: {hostsReport.totalEntries} (Local:{" "}
                         {hostsReport.localCount}, Ad-Block: {hostsReport.adblockCount}, Suspicious:{" "}
                         {hostsReport.suspiciousCount})
@@ -2311,7 +2554,7 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-1">
+                  <div className="flex flex-wrap items-center gap-1">
                     {(
                       [
                         { id: "all", label: en ? "All" : "Semua" },
@@ -2323,11 +2566,16 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
                       <button
                         key={f.id}
                         onClick={() => setHostsFilter(f.id)}
-                        className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer ${
+                        className={`px-2.5 py-1 rounded-[5px] border ind-mono text-[10.5px] font-semibold cursor-pointer transition ${
                           hostsFilter === f.id
-                            ? "bg-cyan-500/20 text-cyan-300 border border-cyan-500/30"
-                            : "bg-slate-900 text-slate-400 hover:text-slate-200"
+                            ? "bg-[var(--ind-mod-2)]"
+                            : "bg-[var(--ind-mod)] border-[var(--ind-line)] text-[var(--ind-muted)] hover:text-[var(--ind-ink)]"
                         }`}
+                        style={
+                          hostsFilter === f.id
+                            ? { borderColor: "var(--accent-hex)", color: "var(--accent-hex)" }
+                            : undefined
+                        }
                       >
                         {f.label}
                       </button>
@@ -2338,43 +2586,56 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
                 <div className="space-y-1.5 max-h-[300px] overflow-auto pr-1">
                   {hostsReport.entries
                     .filter((e) => hostsFilter === "all" || e.classification === hostsFilter)
-                    .map((entry) => (
-                      <div
-                        key={`${entry.lineNumber}-${entry.ip}`}
-                        className={`rounded-xl border px-3.5 py-2.5 text-xs flex flex-wrap items-start justify-between gap-2 ${
-                          entry.classification === "suspicious"
-                            ? "bg-rose-950/35 border-rose-500/35"
-                            : "bg-slate-950/65 border-slate-800/80"
-                        }`}
-                      >
-                        <div className="space-y-0.5 min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center gap-2 font-mono">
-                            <span className="text-[10px] text-slate-500">L{entry.lineNumber}</span>
-                            <span className="text-cyan-300 font-semibold">{entry.ip}</span>
-                            <span className="text-slate-500">&rarr;</span>
-                            <span className="text-slate-100 break-all">
-                              {entry.domains.join(", ")}
-                            </span>
-                          </div>
-                          <div className="text-[11px] text-slate-400">{entry.reason}</div>
-                        </div>
-                        <span
-                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase shrink-0 ${
-                            entry.classification === "suspicious"
-                              ? "bg-rose-500/20 text-rose-300 border border-rose-500/35"
-                              : entry.classification === "adblock"
-                              ? "bg-violet-500/15 text-violet-300"
-                              : "bg-slate-800 text-slate-300"
+                    .map((entry) => {
+                      const clsColor =
+                        entry.classification === "suspicious"
+                          ? "var(--ind-bad)"
+                          : entry.classification === "adblock"
+                          ? "var(--accent-hex)"
+                          : "var(--ind-muted)";
+                      return (
+                        <div
+                          key={`${entry.lineNumber}-${entry.ip}`}
+                          className={`rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] px-3.5 py-2.5 text-[12px] flex flex-wrap items-start justify-between gap-2 ${
+                            entry.classification === "suspicious" ? "border-l-[3px]" : ""
                           }`}
+                          style={
+                            entry.classification === "suspicious"
+                              ? { borderLeftColor: "var(--ind-bad)" }
+                              : undefined
+                          }
                         >
-                          {entry.classification}
-                        </span>
-                      </div>
-                    ))}
+                          <div className="space-y-0.5 min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-2 ind-mono">
+                              <span className="text-[10px] text-[var(--ind-muted)]">
+                                L{entry.lineNumber}
+                              </span>
+                              <span
+                                className="font-semibold"
+                                style={{ color: "var(--accent-hex)" }}
+                              >
+                                {entry.ip}
+                              </span>
+                              <span className="text-[var(--ind-muted)]">&rarr;</span>
+                              <span className="text-[var(--ind-ink)] break-all">
+                                {entry.domains.join(", ")}
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-[var(--ind-muted)]">
+                              {entry.reason}
+                            </div>
+                          </div>
+                          <span className="ind-led-badge shrink-0">
+                            <LedDot color={clsColor} />
+                            {entry.classification.toUpperCase()}
+                          </span>
+                        </div>
+                      );
+                    })}
                   {hostsReport.entries.filter(
                     (e) => hostsFilter === "all" || e.classification === hostsFilter
                   ).length === 0 && (
-                    <div className="text-xs text-slate-500 text-center py-6">
+                    <div className="text-[12px] text-[var(--ind-muted)] text-center py-6">
                       {en
                         ? "No hosts entries in this category."
                         : "Tidak ada entri hosts di kategori ini."}
@@ -2391,16 +2652,17 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
       {confirmCleanHosts && hostsReport && (
         <div
           onClick={() => !cleaningHosts && setConfirmCleanHosts(false)}
-          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-2xl bg-slate-900 border border-slate-700 p-5 shadow-2xl space-y-3"
+            className="w-full max-w-md ind-mod border-[var(--ind-line-strong)] border-l-[3px] p-5 shadow-2xl space-y-3"
+            style={{ borderLeftColor: "var(--ind-bad)" }}
           >
-            <h3 className="text-base font-bold text-slate-50">
+            <h3 className="text-[15px] font-bold text-[var(--ind-ink)]">
               {en ? "Neutralize Suspicious Hosts Entries?" : "Bersihkan Entri Hosts Mencurigakan?"}
             </h3>
-            <p className="text-xs text-slate-300 leading-relaxed">
+            <p className="text-[12px] text-[var(--ind-ink-2)] leading-relaxed">
               {en
                 ? `MyDevice will save a full timestamped backup first, then comment out ${hostsReport.suspiciousCount} suspicious line(s) and flush your Windows DNS cache. Standard local & ad-block lines remain untouched.`
                 : `MyDevice akan menyimpan backup lengkap terlebih dahulu, lalu menonaktifkan ${hostsReport.suspiciousCount} baris mencurigakan dan melakukan flush DNS. Baris local & ad-block tetap aman.`}
@@ -2409,14 +2671,15 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
               <button
                 disabled={cleaningHosts}
                 onClick={() => setConfirmCleanHosts(false)}
-                className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-xs font-medium text-slate-200 cursor-pointer"
+                className="ind-act-btn px-3.5 py-2 rounded-[6px] ind-mono text-[11px] font-semibold disabled:opacity-50 cursor-pointer"
               >
                 {en ? "Cancel" : "Batal"}
               </button>
               <button
                 disabled={cleaningHosts}
                 onClick={handleCleanSuspiciousHosts}
-                className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-xs font-semibold text-white cursor-pointer"
+                className="px-3.5 py-2 rounded-[6px] ind-mono text-[11px] font-semibold text-white hover:brightness-110 transition disabled:opacity-50 cursor-pointer"
+                style={{ backgroundColor: "var(--ind-bad)" }}
               >
                 {cleaningHosts
                   ? en
@@ -2435,47 +2698,53 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
       {confirmStartup && (
         <div
           onClick={() => !deletingStartup && setConfirmStartup(null)}
-          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-2xl bg-slate-900 border border-slate-700 p-5 shadow-2xl space-y-3"
+            className="w-full max-w-md ind-mod border-[var(--ind-line-strong)] border-l-[3px] p-5 shadow-2xl space-y-3"
+            style={{ borderLeftColor: "var(--ind-bad)" }}
           >
-            <h3 className="text-base font-bold text-slate-50">
+            <h3 className="text-[15px] font-bold text-[var(--ind-ink)]">
               {en
                 ? `Remove Startup Entry (${confirmStartup.name})?`
                 : `Hapus Item Startup (${confirmStartup.name})?`}
             </h3>
-            <p className="text-xs text-slate-400 leading-relaxed">
+            <p className="text-[12px] text-[var(--ind-ink-2)] leading-relaxed">
               {en ? (
                 <>
-                  Application <strong className="text-slate-100">{confirmStartup.name}</strong> (
-                  <strong className="text-cyan-300">{confirmStartup.scope}</strong>) will no longer
-                  launch automatically when Windows starts.
+                  Application <strong className="text-[var(--ind-ink)]">{confirmStartup.name}</strong> (
+                  <strong className="ind-mono" style={{ color: "var(--accent-hex)" }}>
+                    {confirmStartup.scope}
+                  </strong>
+                  ) will no longer launch automatically when Windows starts.
                 </>
               ) : (
                 <>
-                  Aplikasi <strong className="text-slate-100">{confirmStartup.name}</strong> (
-                  <strong className="text-cyan-300">{confirmStartup.scope}</strong>) tidak akan
-                  berjalan otomatis lagi saat Windows dinyalakan.
+                  Aplikasi <strong className="text-[var(--ind-ink)]">{confirmStartup.name}</strong> (
+                  <strong className="ind-mono" style={{ color: "var(--accent-hex)" }}>
+                    {confirmStartup.scope}
+                  </strong>
+                  ) tidak akan berjalan otomatis lagi saat Windows dinyalakan.
                 </>
               )}
             </p>
-            <div className="font-mono text-[11px] text-slate-400 bg-slate-950 border border-slate-800 rounded-lg p-2.5 break-all">
+            <div className="ind-mono text-[11px] text-[var(--ind-muted)] bg-[var(--ind-rail)] border border-[var(--ind-line)] rounded-[6px] p-2.5 break-all">
               {confirmStartup.command}
             </div>
             <div className="pt-2 flex justify-end gap-2">
               <button
                 disabled={deletingStartup}
                 onClick={() => setConfirmStartup(null)}
-                className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-xs font-medium text-slate-200 cursor-pointer"
+                className="ind-act-btn px-3.5 py-2 rounded-[6px] ind-mono text-[11px] font-semibold disabled:opacity-50 cursor-pointer"
               >
                 {en ? "Cancel" : "Batal"}
               </button>
               <button
                 disabled={deletingStartup}
                 onClick={() => handleDeleteStartup(confirmStartup)}
-                className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-xs font-semibold text-white cursor-pointer"
+                className="px-3.5 py-2 rounded-[6px] ind-mono text-[11px] font-semibold text-white hover:brightness-110 transition disabled:opacity-50 cursor-pointer"
+                style={{ backgroundColor: "var(--ind-bad)" }}
               >
                 {deletingStartup
                   ? en
@@ -2494,51 +2763,57 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
       {confirmThreat && (
         <div
           onClick={() => !killingThreat && setConfirmThreat(null)}
-          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-2xl bg-slate-900 border border-slate-700 p-5 shadow-2xl space-y-3"
+            className="w-full max-w-md ind-mod border-[var(--ind-line-strong)] border-l-[3px] p-5 shadow-2xl space-y-3"
+            style={{ borderLeftColor: "var(--ind-bad)" }}
           >
-            <h3 className="text-base font-bold text-slate-50">
+            <h3 className="text-[15px] font-bold text-[var(--ind-ink)]">
               {en
                 ? `Terminate Suspicious Process (${confirmThreat.name})?`
                 : `Hentikan Proses Mencurigakan (${confirmThreat.name})?`}
             </h3>
-            <p className="text-xs text-slate-400 leading-relaxed">
+            <p className="text-[12px] text-[var(--ind-ink-2)] leading-relaxed">
               {en ? (
                 <>
                   Only this specific process{" "}
-                  <strong className="text-slate-100">{confirmThreat.name}</strong> (PID{" "}
-                  <strong className="text-rose-300">{confirmThreat.pid}</strong>) and its child
-                  processes will be terminated — other instances with the same name will not be
-                  affected.
+                  <strong className="text-[var(--ind-ink)]">{confirmThreat.name}</strong> (PID{" "}
+                  <strong className="ind-mono" style={{ color: "var(--ind-bad)" }}>
+                    {confirmThreat.pid}
+                  </strong>
+                  ) and its child processes will be terminated — other instances with the same name
+                  will not be affected.
                 </>
               ) : (
                 <>
                   Hanya proses spesifik{" "}
-                  <strong className="text-slate-100">{confirmThreat.name}</strong> (PID{" "}
-                  <strong className="text-rose-300">{confirmThreat.pid}</strong>) beserta
-                  sub-prosesnya yang akan dihentikan — instance aplikasi lain dengan nama sama tidak
-                  ikut terpengaruh.
+                  <strong className="text-[var(--ind-ink)]">{confirmThreat.name}</strong> (PID{" "}
+                  <strong className="ind-mono" style={{ color: "var(--ind-bad)" }}>
+                    {confirmThreat.pid}
+                  </strong>
+                  ) beserta sub-prosesnya yang akan dihentikan — instance aplikasi lain dengan nama
+                  sama tidak ikut terpengaruh.
                 </>
               )}
             </p>
-            <div className="font-mono text-[11px] text-slate-400 bg-slate-950 border border-slate-800 rounded-lg p-2.5 break-all">
+            <div className="ind-mono text-[11px] text-[var(--ind-muted)] bg-[var(--ind-rail)] border border-[var(--ind-line)] rounded-[6px] p-2.5 break-all">
               {confirmThreat.exePath}
             </div>
             <div className="pt-2 flex justify-end gap-2">
               <button
                 disabled={killingThreat}
                 onClick={() => setConfirmThreat(null)}
-                className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-xs font-medium text-slate-200 cursor-pointer"
+                className="ind-act-btn px-3.5 py-2 rounded-[6px] ind-mono text-[11px] font-semibold disabled:opacity-50 cursor-pointer"
               >
                 {en ? "Cancel" : "Batal"}
               </button>
               <button
                 disabled={killingThreat}
                 onClick={() => handleConfirmKillThreat(confirmThreat)}
-                className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-xs font-semibold text-white cursor-pointer"
+                className="px-3.5 py-2 rounded-[6px] ind-mono text-[11px] font-semibold text-white hover:brightness-110 transition disabled:opacity-50 cursor-pointer"
+                style={{ backgroundColor: "var(--ind-bad)" }}
               >
                 {killingThreat
                   ? en

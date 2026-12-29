@@ -1,19 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
-import {
-  X,
-  Stethoscope,
-  RefreshCw,
-  CheckCircle2,
-  AlertTriangle,
-  ShieldAlert,
-  Cpu,
-  MemoryStick,
-  Thermometer,
-  HardDrive,
-  ArrowRight,
-  Loader2,
-} from "lucide-react";
+import { Loader2, RefreshCw, X } from "lucide-react";
 import { api } from "../api";
+import { SegmentedBar } from "./industrial/Instruments";
 import type { AppLanguage, DiagnosticFinding, DiagnosticReport, NavTab } from "../types";
 import { formatBytes } from "../utils/format";
 
@@ -123,7 +111,11 @@ export const DiagnoseModal: React.FC<DiagnoseModalProps> = ({
         const plans = await api.getPowerPlans().catch(() => []);
         const saver =
           plans.find((p) => p.guid.toLowerCase() === "a1841308-3541-4fab-bc81-f71556f20b4a") ||
-          plans.find((p) => p.name.toLowerCase().includes("saver") || p.name.toLowerCase().includes("hemat")) ||
+          plans.find(
+            (p) =>
+              p.name.toLowerCase().includes("saver") ||
+              p.name.toLowerCase().includes("hemat")
+          ) ||
           plans.find((p) => p.guid.toLowerCase() === "381b4222-f694-41f0-9685-ff5bb260df2e");
         if (saver) {
           const msg = await api.setPowerPlan(saver.guid);
@@ -151,47 +143,64 @@ export const DiagnoseModal: React.FC<DiagnoseModalProps> = ({
     }
   };
 
+  const scoreTone: "ok" | "warn" | "bad" = !report
+    ? "ok"
+    : report.healthScore >= 85
+    ? "ok"
+    : report.healthScore >= 60
+    ? "warn"
+    : "bad";
+
+  const scoreColor =
+    scoreTone === "ok"
+      ? "var(--ind-ok)"
+      : scoreTone === "warn"
+      ? "var(--ind-warn)"
+      : "var(--ind-bad)";
+
   return (
     <div
       onClick={() => !runningActionId && onClose()}
-      className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-2xl rounded-2xl bg-slate-900 border border-slate-700/90 shadow-2xl overflow-hidden flex flex-col max-h-[88vh]"
+        className="w-full max-w-2xl rounded-[10px] bg-[var(--ind-bg)] border border-[var(--ind-line-strong)] shadow-2xl overflow-hidden flex flex-col max-h-[88vh]"
       >
         {/* Header */}
-        <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-cyan-500/15 border border-cyan-500/30 flex items-center justify-center">
-              <Stethoscope className="w-4.5 h-4.5 text-cyan-400" />
-            </div>
-            <div>
-              <h3 className="text-sm font-bold text-slate-50">
-                {en
-                  ? 'Instant Diagnostic: "Why Is My PC Slow / Hot?"'
-                  : 'Diagnosa Instan: "Kenapa Laptop Lemot / Panas?"'}
+        <div className="px-5 py-3.5 bg-[var(--ind-rail)] border-b border-[var(--ind-line)] flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h3 className="text-[15px] font-bold ind-mono tracking-[0.04em] text-[var(--ind-ink)] whitespace-nowrap">
+                MYDEVICE<span style={{ color: "var(--accent-hex)" }} className="mx-1.5">/</span>
+                {en ? "INSTANT DIAGNOSTIC" : "DIAGNOSA INSTAN"}
               </h3>
-              <p className="text-[11px] text-slate-400">
-                {en
-                  ? "Correlates CPU, Thermal, RAM, Disk I/O, C: Space & Startup in < 50 ms (100% local)"
-                  : "Korelasi cepat CPU, Suhu, RAM, Disk I/O, Ruang C: & Startup (< 50 ms, 100% lokal)"}
-              </p>
+              <span className="px-2 py-[2px] rounded-[3px] border border-[var(--ind-line)] bg-[var(--ind-mod)] ind-mono text-[9.5px] font-semibold tracking-[0.06em] text-[var(--ind-muted)]">
+                &lt; 50 MS · 100% {en ? "LOCAL" : "LOKAL"}
+              </span>
             </div>
+            <p className="text-[11.5px] text-[var(--ind-muted)] mt-0.5 truncate">
+              {en
+                ? '"Why Is My PC Slow / Hot?" — correlates CPU, Thermal, RAM, Disk I/O, C: & Startup'
+                : '"Kenapa Laptop Lemot / Panas?" — korelasi CPU, Suhu, RAM, Disk I/O, Ruang C: & Startup'}
+            </p>
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5 shrink-0">
             <button
+              type="button"
               onClick={runDiagnose}
               disabled={loading || !!runningActionId}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-xs font-medium text-slate-200 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[5px] border border-[var(--ind-line-strong)] bg-[var(--ind-mod)] hover:bg-[var(--ind-mod-2)] disabled:opacity-50 ind-mono text-[10.5px] font-bold tracking-[0.06em] text-[var(--ind-ink)] transition cursor-pointer"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
-              {en ? "Re-check" : "Cek Ulang"}
+              <RefreshCw className={`w-3 h-3 ${loading ? "animate-spin" : ""}`} />
+              {en ? "RE-CHECK" : "CEK ULANG"}
             </button>
             <button
+              type="button"
               onClick={onClose}
               disabled={!!runningActionId}
-              className="p-1.5 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-slate-100 cursor-pointer"
+              aria-label={en ? "Close diagnostic" : "Tutup diagnosa"}
+              className="w-8 h-8 flex items-center justify-center rounded-[5px] border border-transparent hover:border-[var(--ind-line)] hover:bg-[var(--ind-mod)] text-[var(--ind-muted)] hover:text-[var(--ind-ink)] transition cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>
@@ -199,126 +208,252 @@ export const DiagnoseModal: React.FC<DiagnoseModalProps> = ({
         </div>
 
         {/* Body */}
-        <div className="p-5 overflow-y-auto space-y-4">
+        <div className="p-5 overflow-y-auto space-y-3.5">
           {loading && !report ? (
-            <div className="py-12 flex flex-col items-center justify-center gap-2 text-xs text-slate-400">
-              <Loader2 className="w-6 h-6 text-cyan-400 animate-spin" />
-              {en ? "Analyzing live hardware sensors..." : "Menganalisis sensor hardware..."}
+            <div className="py-12 flex flex-col items-center justify-center gap-2.5 ind-mono text-[11px] font-semibold tracking-[0.06em] text-[var(--ind-muted)] uppercase">
+              <Loader2
+                className="w-5 h-5 animate-spin"
+                style={{ color: "var(--accent-hex)" }}
+              />
+              {en ? "ANALYZING LIVE HARDWARE SENSORS..." : "MENGANALISIS SENSOR HARDWARE..."}
             </div>
           ) : report ? (
             <>
-              {/* Score & Verdict */}
-              <div className="rounded-xl bg-slate-950 border border-slate-800 p-4 flex flex-wrap items-center gap-4">
-                <div
-                  className={`w-16 h-16 rounded-2xl flex flex-col items-center justify-center border font-bold shrink-0 ${
-                    report.healthScore >= 85
-                      ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
-                      : report.healthScore >= 60
-                      ? "bg-amber-500/15 border-amber-500/40 text-amber-300"
-                      : "bg-rose-500/15 border-rose-500/40 text-rose-300"
-                  }`}
-                >
-                  <span className="text-2xl leading-none tabular-nums">{report.healthScore}</span>
-                  <span className="text-[10px] opacity-80">/100</span>
+              {/* Score & Verdict Module */}
+              <div className="ind-mod p-4 space-y-3">
+                <div className="flex items-start justify-between gap-4">
+                  <div className="flex items-baseline gap-2.5 min-w-0">
+                    <div className="flex items-baseline shrink-0">
+                      <span
+                        className="ind-mono text-[38px] font-bold leading-none tracking-[-0.03em]"
+                        style={{ color: scoreColor }}
+                      >
+                        {report.healthScore}
+                      </span>
+                      <span className="ind-mono text-[12px] font-semibold text-[var(--ind-muted)] ml-1">
+                        /100
+                      </span>
+                    </div>
+                    <div className="min-w-0 pl-3 border-l border-[var(--ind-line)]">
+                      <div className="text-[14px] font-bold text-[var(--ind-ink)]">
+                        {report.verdict}
+                      </div>
+                      <p className="text-[11.5px] text-[var(--ind-ink-2)] mt-0.5 leading-relaxed">
+                        {report.summary}
+                      </p>
+                    </div>
+                  </div>
+                  <span className="ind-mono text-[10px] font-semibold text-[var(--ind-muted)] shrink-0">
+                    {report.generatedAt}
+                  </span>
                 </div>
-                <div className="flex-1 min-w-[200px]">
-                  <div className="text-base font-bold text-slate-50">{report.verdict}</div>
-                  <p className="text-xs text-slate-400 mt-0.5 leading-relaxed">{report.summary}</p>
-                </div>
-                <span className="text-[10px] font-mono text-slate-500 self-start">
-                  {report.generatedAt}
-                </span>
+                <SegmentedBar
+                  percent={report.healthScore}
+                  segments={20}
+                  height={10}
+                  capAccent={false}
+                  tone={scoreTone}
+                />
               </div>
 
-              {/* 4 Sensor Snapshot Pills */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
-                <div className="rounded-xl bg-slate-950 border border-slate-800 p-3">
-                  <div className="flex items-center gap-1.5 text-[10px] text-slate-400 uppercase">
-                    <Cpu className="w-3.5 h-3.5 text-cyan-400" /> CPU
+              {/* 4 Sensor Snapshot Modules */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                <div className="ind-mod p-3 space-y-2">
+                  <div className="flex items-center justify-between ind-head">
+                    <span>CPU</span>
+                    <span
+                      className="w-[6px] h-[6px] rounded-[1.5px]"
+                      style={{
+                        backgroundColor:
+                          report.cpuUsage >= 85
+                            ? "var(--ind-bad)"
+                            : report.cpuUsage >= 60
+                            ? "var(--ind-warn)"
+                            : "var(--ind-ok)",
+                      }}
+                    />
                   </div>
-                  <div className="text-sm font-bold text-slate-100 mt-1 tabular-nums">
+                  <div className="ind-mono text-[18px] font-bold text-[var(--ind-ink)] leading-none">
                     {report.cpuUsage.toFixed(1)}%
                   </div>
+                  <SegmentedBar
+                    percent={report.cpuUsage}
+                    segments={10}
+                    height={6}
+                    capAccent={report.cpuUsage >= 60}
+                  />
                 </div>
-                <div className="rounded-xl bg-slate-950 border border-slate-800 p-3">
-                  <div className="flex items-center gap-1.5 text-[10px] text-slate-400 uppercase">
-                    <MemoryStick className="w-3.5 h-3.5 text-emerald-400" /> RAM
+
+                <div className="ind-mod p-3 space-y-2">
+                  <div className="flex items-center justify-between ind-head">
+                    <span>RAM</span>
+                    <span
+                      className="w-[6px] h-[6px] rounded-[1.5px]"
+                      style={{
+                        backgroundColor:
+                          report.ramPercent >= 90
+                            ? "var(--ind-bad)"
+                            : report.ramPercent >= 78
+                            ? "var(--ind-warn)"
+                            : "var(--ind-ok)",
+                      }}
+                    />
                   </div>
-                  <div className="text-sm font-bold text-slate-100 mt-1 tabular-nums">
+                  <div className="ind-mono text-[18px] font-bold text-[var(--ind-ink)] leading-none">
                     {report.ramPercent.toFixed(1)}%
                   </div>
+                  <SegmentedBar
+                    percent={report.ramPercent}
+                    segments={10}
+                    height={6}
+                    capAccent={report.ramPercent >= 78}
+                  />
                 </div>
-                <div className="rounded-xl bg-slate-950 border border-slate-800 p-3">
-                  <div className="flex items-center gap-1.5 text-[10px] text-slate-400 uppercase">
-                    <Thermometer className="w-3.5 h-3.5 text-amber-400" />{" "}
-                    {en ? "Max Temp" : "Suhu Maks"}
+
+                <div className="ind-mod p-3 space-y-2">
+                  <div className="flex items-center justify-between ind-head">
+                    <span>{en ? "MAX TEMP" : "SUHU MAKS"}</span>
+                    <span
+                      className="w-[6px] h-[6px] rounded-[1.5px]"
+                      style={{
+                        backgroundColor:
+                          report.maxTempC == null
+                            ? "var(--ind-muted)"
+                            : report.maxTempC >= 85
+                            ? "var(--ind-bad)"
+                            : report.maxTempC >= 72
+                            ? "var(--ind-warn)"
+                            : "var(--ind-ok)",
+                      }}
+                    />
                   </div>
-                  <div className="text-sm font-bold text-slate-100 mt-1 tabular-nums">
+                  <div className="ind-mono text-[18px] font-bold text-[var(--ind-ink)] leading-none">
                     {report.maxTempC != null ? `${report.maxTempC.toFixed(0)}°C` : "N/A"}
                   </div>
+                  <SegmentedBar
+                    percent={report.maxTempC ?? 0}
+                    segments={10}
+                    height={6}
+                    capAccent={report.maxTempC != null && report.maxTempC >= 72}
+                    tone={
+                      report.maxTempC != null && report.maxTempC >= 85
+                        ? "bad"
+                        : report.maxTempC != null && report.maxTempC >= 72
+                        ? "warn"
+                        : "neutral"
+                    }
+                  />
                 </div>
-                <div className="rounded-xl bg-slate-950 border border-slate-800 p-3">
-                  <div className="flex items-center gap-1.5 text-[10px] text-slate-400 uppercase">
-                    <HardDrive className="w-3.5 h-3.5 text-indigo-400" /> Disk I/O
+
+                <div className="ind-mod p-3 space-y-2">
+                  <div className="flex items-center justify-between ind-head">
+                    <span>DISK I/O</span>
+                    <span
+                      className="w-[6px] h-[6px] rounded-[1.5px]"
+                      style={{
+                        backgroundColor:
+                          report.diskIoMbps >= 150
+                            ? "var(--ind-warn)"
+                            : "var(--ind-ok)",
+                      }}
+                    />
                   </div>
-                  <div className="text-sm font-bold text-slate-100 mt-1 tabular-nums">
-                    {report.diskIoMbps.toFixed(1)} MB/s
+                  <div className="ind-mono text-[18px] font-bold text-[var(--ind-ink)] leading-none truncate">
+                    {report.diskIoMbps.toFixed(1)}
+                    <span className="text-[10px] font-medium text-[var(--ind-muted)] ml-1">
+                      MB/s
+                    </span>
                   </div>
+                  <SegmentedBar
+                    percent={Math.min(100, (report.diskIoMbps / 200) * 100)}
+                    segments={10}
+                    height={6}
+                    capAccent={report.diskIoMbps >= 100}
+                  />
                 </div>
               </div>
 
-              {/* Actionable Findings */}
+              {/* Actionable Findings List */}
               <div className="space-y-2.5">
                 {report.findings.map((f) => {
-                  const tone =
-                    f.severity === "critical"
-                      ? {
-                          card: "bg-rose-950/30 border-rose-500/40",
-                          icon: ShieldAlert,
-                          iconColor: "text-rose-400",
-                          btn: "bg-rose-600 hover:bg-rose-500 text-white",
-                        }
-                      : f.severity === "warning"
-                      ? {
-                          card: "bg-amber-950/25 border-amber-500/35",
-                          icon: AlertTriangle,
-                          iconColor: "text-amber-400",
-                          btn: "bg-amber-600 hover:bg-amber-500 text-white",
-                        }
-                      : {
-                          card: "bg-emerald-950/25 border-emerald-500/35",
-                          icon: CheckCircle2,
-                          iconColor: "text-emerald-400",
-                          btn: "bg-slate-800 hover:bg-slate-700 text-slate-100",
-                        };
-                  const Icon = tone.icon;
+                  const isCrit = f.severity === "critical";
+                  const isWarn = f.severity === "warning";
+                  const accent = isCrit
+                    ? "var(--ind-bad)"
+                    : isWarn
+                    ? "var(--ind-warn)"
+                    : "var(--ind-ok)";
+                  const tagLabel = isCrit
+                    ? en
+                      ? "CRITICAL"
+                      : "KRITIS"
+                    : isWarn
+                    ? en
+                      ? "WARNING"
+                      : "PERHATIAN"
+                    : en
+                    ? "NOMINAL"
+                    : "AMAN";
                   const busy = runningActionId === f.id;
                   return (
                     <div
                       key={f.id}
-                      className={`rounded-xl border p-4 flex flex-wrap items-start justify-between gap-3 ${tone.card}`}
+                      className="ind-mod p-4 flex flex-wrap items-start justify-between gap-3"
+                      style={{ borderLeft: `3px solid ${accent}` }}
                     >
-                      <div className="flex items-start gap-2.5 flex-1 min-w-[220px]">
-                        <Icon className={`w-4.5 h-4.5 shrink-0 mt-0.5 ${tone.iconColor}`} />
-                        <div>
-                          <div className="text-xs font-bold text-slate-100">{f.title}</div>
-                          <p className="text-[11px] text-slate-300 mt-1 leading-relaxed">
-                            {f.explanation}
-                          </p>
+                      <div className="flex-1 min-w-[220px] space-y-1">
+                        <div className="flex items-center gap-2">
+                          <span
+                            className="inline-flex items-center gap-1.5 px-1.5 py-[2px] rounded-[3px] border ind-mono text-[9.5px] font-bold tracking-[0.07em]"
+                            style={{
+                              borderColor: accent,
+                              color: accent,
+                              backgroundColor: "var(--ind-rail)",
+                            }}
+                          >
+                            <span
+                              className="w-[6px] h-[6px] rounded-[1px]"
+                              style={{ backgroundColor: accent }}
+                            />
+                            {tagLabel}
+                          </span>
+                          <span className="text-[12.5px] font-bold text-[var(--ind-ink)]">
+                            {f.title}
+                          </span>
                         </div>
+                        <p className="text-[11.5px] text-[var(--ind-ink-2)] leading-relaxed">
+                          {f.explanation}
+                        </p>
                       </div>
                       {f.actionId && f.actionLabel && (
                         <button
+                          type="button"
                           disabled={!!runningActionId}
                           onClick={() => handleFindingAction(f)}
-                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-semibold shrink-0 disabled:opacity-50 transition cursor-pointer ${tone.btn}`}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[5px] border ind-mono text-[10px] font-bold tracking-[0.06em] shrink-0 disabled:opacity-50 transition cursor-pointer hover:opacity-90"
+                          style={
+                            isCrit
+                              ? {
+                                  backgroundColor: "var(--ind-bad)",
+                                  borderColor: "var(--ind-bad)",
+                                  color: "#ffffff",
+                                }
+                              : isWarn
+                              ? {
+                                  backgroundColor: "var(--accent-hex)",
+                                  borderColor: "var(--accent-hex)",
+                                  color: "#ffffff",
+                                }
+                              : {
+                                  backgroundColor: "var(--ind-rail)",
+                                  borderColor: "var(--ind-line-strong)",
+                                  color: "var(--ind-ink)",
+                                }
+                          }
                         >
-                          {busy ? (
-                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          ) : (
-                            <ArrowRight className="w-3.5 h-3.5" />
-                          )}
-                          {f.actionLabel}
+                          {busy && <Loader2 className="w-3 h-3 animate-spin" />}
+                          {f.actionLabel.toUpperCase()}
+                          {!busy && <span>→</span>}
                         </button>
                       )}
                     </div>
@@ -328,44 +463,58 @@ export const DiagnoseModal: React.FC<DiagnoseModalProps> = ({
             </>
           ) : null}
         </div>
-        {/* Safe Confirmation Banner before Force-Closing an App */}
+
+        {/* Confirm Kill App Strip */}
         {confirmKillFinding && (
-          <div className="px-5 py-3.5 bg-rose-950/60 border-t border-rose-500/40 flex flex-wrap items-center justify-between gap-3 text-xs">
-            <div className="text-slate-200 leading-relaxed flex-1 min-w-[220px]">
+          <div
+            className="px-5 py-3.5 bg-[var(--ind-rail)] border-t flex flex-wrap items-center justify-between gap-3 text-xs"
+            style={{ borderTopColor: "var(--ind-bad)" }}
+          >
+            <div className="text-[var(--ind-ink-2)] leading-relaxed flex-1 min-w-[220px]">
               {en ? (
                 <>
                   Force-close all windows of{" "}
-                  <strong className="text-slate-50">{confirmKillFinding.actionTarget}</strong>? Any
-                  unsaved work in this app may be lost.
+                  <strong className="text-[var(--ind-ink)] ind-mono">
+                    {confirmKillFinding.actionTarget}
+                  </strong>
+                  ? Any unsaved work in this app may be lost.
                 </>
               ) : (
                 <>
                   Tutup paksa semua jendela{" "}
-                  <strong className="text-slate-50">{confirmKillFinding.actionTarget}</strong>?
-                  Pekerjaan yang belum disimpan di aplikasi ini bisa hilang.
+                  <strong className="text-[var(--ind-ink)] ind-mono">
+                    {confirmKillFinding.actionTarget}
+                  </strong>
+                  ? Pekerjaan yang belum disimpan di aplikasi ini bisa hilang.
                 </>
               )}
             </div>
             <div className="flex items-center gap-2 shrink-0">
               <button
+                type="button"
                 disabled={runningActionId !== null}
                 onClick={() => setConfirmKillFinding(null)}
-                className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-200 font-medium cursor-pointer"
+                className="px-3 py-1.5 rounded-[5px] border border-[var(--ind-line-strong)] bg-[var(--ind-mod)] hover:bg-[var(--ind-mod-2)] disabled:opacity-50 ind-mono text-[10.5px] font-bold tracking-[0.06em] text-[var(--ind-ink-2)] cursor-pointer"
               >
-                {en ? "Cancel" : "Batal"}
+                {en ? "CANCEL" : "BATAL"}
               </button>
               <button
+                type="button"
                 disabled={runningActionId !== null}
                 onClick={() => executeKillApp(confirmKillFinding)}
-                className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white font-semibold cursor-pointer"
+                className="px-3 py-1.5 rounded-[5px] border disabled:opacity-50 ind-mono text-[10.5px] font-bold tracking-[0.06em] text-white cursor-pointer hover:opacity-90"
+                style={{
+                  backgroundColor: "var(--ind-bad)",
+                  borderColor: "var(--ind-bad)",
+                }}
               >
                 {runningActionId
                   ? en
-                    ? "Closing..."
-                    : "Menutup..."
+                    ? "CLOSING..."
+                    : "MENUTUP..."
                   : en
-                  ? "Confirm Close App"
-                  : "Ya, Tutup App"}
+                  ? "CONFIRM CLOSE APP"
+                  : "YA, TUTUP APP"}
               </button>
             </div>
           </div>

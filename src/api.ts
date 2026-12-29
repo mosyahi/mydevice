@@ -48,7 +48,9 @@ import type {
   TrayIconMode,
   UpdateCheckResult,
   WakeLockReport,
+  WidgetLayer,
   WidgetRuntimeConfig,
+  WidgetSnapCorner,
   WingetUpgradeList,
 } from "./types";
 
@@ -59,6 +61,10 @@ export const api = {
   getTrayTempMode: () => invoke<boolean>("get_tray_temp_mode"),
   setCloseToTray: (enabled: boolean) => invoke<boolean>("set_close_to_tray", { enabled }),
   configureWidget: (config: WidgetRuntimeConfig) => invoke<boolean>("configure_widget", { config }),
+  snapWidgetPosition: (corner: WidgetSnapCorner) =>
+    invoke<boolean>("snap_widget_position", { corner }),
+  setWidgetLayerFromWidget: (layer: WidgetLayer) =>
+    invoke<string>("set_widget_layer_from_widget", { layer }),
   getWidgetConfig: () => invoke<WidgetRuntimeConfig>("get_widget_config"),
   getProcesses: () => invoke<ProcessEntry[]>("get_processes"),
   killProcess: (pid: number, killTree = false) =>

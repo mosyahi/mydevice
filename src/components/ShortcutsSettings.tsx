@@ -333,11 +333,11 @@ export const ShortcutsSettings: React.FC<ShortcutsSettingsProps> = ({
     return (
       <div
         key={`${target.scope}-${target.key}`}
-        className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-slate-950/70 border border-slate-800 px-3.5 py-2.5"
+        className="group flex flex-wrap items-center justify-between gap-3 rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] px-3.5 py-2.5"
       >
         <div className="min-w-[180px] flex-1">
-          <div className="text-xs font-semibold text-slate-100">{title}</div>
-          <div className="text-[11px] text-slate-400">{desc}</div>
+          <div className="text-[12px] font-semibold text-[var(--ind-ink)]">{title}</div>
+          <div className="text-[11px] text-[var(--ind-muted)]">{desc}</div>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
           <button
@@ -346,13 +346,18 @@ export const ShortcutsSettings: React.FC<ShortcutsSettingsProps> = ({
               setErrorMsg(null);
               setRecording(isRec ? null : target);
             }}
-            className={`min-w-[126px] px-3 py-1.5 rounded-lg border font-mono text-[11px] font-semibold cursor-pointer transition text-center ${
+            className={`min-w-[132px] px-3 py-1.5 rounded-[5px] border ind-mono text-[11px] font-semibold cursor-pointer transition text-center ${
               isRec
-                ? "bg-cyan-500/20 border-cyan-500 text-cyan-300"
+                ? "bg-[var(--ind-mod-2)]"
                 : value
-                ? "bg-slate-900 border-slate-700 text-slate-200 hover:border-cyan-500/60"
-                : "bg-slate-900/50 border-slate-800 text-slate-500 hover:text-slate-300"
+                ? "bg-[var(--ind-mod)] border-[var(--ind-line-strong)] text-[var(--ind-ink)] hover:border-[var(--accent-hex)]"
+                : "bg-[var(--ind-mod)] border-[var(--ind-line)] text-[var(--ind-muted)] hover:text-[var(--ind-ink)]"
             }`}
+            style={
+              isRec
+                ? { borderColor: "var(--accent-hex)", color: "var(--accent-hex)" }
+                : undefined
+            }
           >
             {isRec
               ? en
@@ -365,7 +370,7 @@ export const ShortcutsSettings: React.FC<ShortcutsSettingsProps> = ({
               type="button"
               onClick={() => clearBinding(target)}
               title={en ? "Disable shortcut" : "Nonaktifkan pintasan"}
-              className="p-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-400 hover:text-rose-400 cursor-pointer transition"
+              className="ind-act-danger p-1.5 rounded-[5px] cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -377,14 +382,14 @@ export const ShortcutsSettings: React.FC<ShortcutsSettingsProps> = ({
 
   return (
     <div className="space-y-4">
-      <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-5 space-y-4">
+      <div className="ind-mod p-4 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="text-sm font-bold text-slate-100 flex items-center gap-2">
-              <Keyboard className="w-4 h-4 text-cyan-400" />
+            <h2 className="ind-head text-[var(--ind-ink)] flex items-center gap-2">
+              <Keyboard className="w-4 h-4" style={{ color: "var(--accent-hex)" }} />
               {en ? "Customizable Keyboard Shortcuts" : "Pintasan Keyboard Kustom"}
             </h2>
-            <p className="text-xs text-slate-400 mt-0.5">
+            <p className="text-[12px] text-[var(--ind-muted)] mt-0.5">
               {en
                 ? "Click any badge and press a new Ctrl/Alt/Shift combo (Esc to cancel). Reserved Windows shortcuts and duplicates are blocked automatically."
                 : "Klik tombol kombinasi lalu tekan tombol Ctrl/Alt/Shift baru (Esc untuk batal). Pintasan wajib Windows & duplikat otomatis ditolak."}
@@ -393,7 +398,7 @@ export const ShortcutsSettings: React.FC<ShortcutsSettingsProps> = ({
           <button
             type="button"
             onClick={resetDefaults}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-200 cursor-pointer transition"
+            className="ind-act-btn inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[6px] ind-mono text-[11px] font-semibold cursor-pointer"
           >
             <RotateCcw className="w-3.5 h-3.5" />
             {en ? "Reset Defaults" : "Reset Bawaan"}
@@ -401,14 +406,17 @@ export const ShortcutsSettings: React.FC<ShortcutsSettingsProps> = ({
         </div>
 
         {errorMsg && (
-          <div className="rounded-xl bg-rose-500/10 border border-rose-500/35 px-3.5 py-2.5 flex items-center gap-2 text-xs text-rose-300">
-            <AlertTriangle className="w-4 h-4 shrink-0" />
+          <div
+            className="rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] border-l-[3px] px-3.5 py-2.5 flex items-center gap-2 text-[12px] text-[var(--ind-ink)]"
+            style={{ borderLeftColor: "var(--ind-bad)" }}
+          >
+            <AlertTriangle className="w-4 h-4 shrink-0" style={{ color: "var(--ind-bad)" }} />
             <span>{errorMsg}</span>
           </div>
         )}
 
         <div className="space-y-2">
-          <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+          <div className="ind-head">
             {en ? "Global Shortcuts (works even in Tray)" : "Pintasan Global (aktif saat di Tray)"}
           </div>
           {globalRows.map((row) =>
@@ -421,8 +429,8 @@ export const ShortcutsSettings: React.FC<ShortcutsSettingsProps> = ({
           )}
         </div>
 
-        <div className="space-y-2 pt-2">
-          <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+        <div className="space-y-2 pt-2 border-t border-[var(--ind-line)]">
+          <div className="ind-head">
             {en ? "In-App Shortcuts (when window is focused)" : "Pintasan Dalam Aplikasi (saat fokus)"}
           </div>
           {inAppRows.map((row) =>

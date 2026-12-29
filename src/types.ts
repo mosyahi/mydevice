@@ -627,7 +627,15 @@ export type StartupPageTab =
   | "security"
   | "tools";
 
-export type AccentTheme = "cyan" | "emerald" | "amber" | "violet";
+export type AccentTheme =
+  | "orange"
+  | "cyan"
+  | "emerald"
+  | "amber"
+  | "violet"
+  | "rose"
+  | "teal"
+  | "lime";
 
 export type AppLanguage = "id" | "en";
 
@@ -635,7 +643,30 @@ export type TempUnit = "C" | "F";
 
 export type TrayIconMode = "temp" | "cpu" | "logo";
 
-export type WidgetStyle = "pill" | "classic" | "gamer" | "power";
+export type WidgetStyle =
+  | "pill"
+  | "classic"
+  | "gamer"
+  | "power"
+  | "clock"
+  | "gauges"
+  | "net"
+  | "vertical";
+
+export type WidgetLayer = "desktop" | "normal" | "top";
+
+export type WidgetSnapCorner =
+  | "top-left"
+  | "top-right"
+  | "bottom-left"
+  | "bottom-right"
+  | "center";
+
+export type SurfacePreset = "default" | "oled" | "warm";
+
+export type UiRadius = "sharp" | "standard" | "soft";
+
+export type UiFontStyle = "default" | "mono" | "clean";
 
 export interface WidgetMetricsConfig {
   cpu: boolean;
@@ -658,6 +689,13 @@ export interface WidgetRuntimeConfig {
   language: AppLanguage;
   metrics: WidgetMetricsConfig;
   privacyMask?: boolean;
+  layer: WidgetLayer;
+  lockPosition: boolean;
+  scale: number;
+  showHeader: boolean;
+  customAccentHex?: string | null;
+  surfacePreset?: SurfacePreset;
+  uiRadius?: UiRadius;
 }
 
 export interface GlobalShortcutsConfig {
@@ -717,6 +755,20 @@ export interface AppSettings {
   widgetClickThrough: boolean;
   widgetAutoShow: boolean;
   widgetMetrics: WidgetMetricsConfig;
+  widgetLayer: WidgetLayer;
+  widgetLockPosition: boolean;
+  widgetScale: number;
+  widgetShowHeader: boolean;
+  surfacePreset: SurfacePreset;
+  customAccentHex: string | null;
+  uiRadius: UiRadius;
+  uiFont: UiFontStyle;
+  uiScale: 90 | 100 | 110;
+  sidebarCompact: boolean;
+  showStatusBar: boolean;
+  showInstrumentTicks: boolean;
+  reducedMotion: boolean;
+  alertSoundEnabled: boolean;
   shortcuts: ShortcutsConfig;
 }
 

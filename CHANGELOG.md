@@ -2,6 +2,24 @@
 
 All notable changes to **MyDevice** are documented here.
 
+## [3.4.0] - 2026-12-29
+
+### Added
+- **Design D · Industrial Hardware Instrument Redesign:** Complete visual overhaul across all 8 pages, sub-tabs, floating widgets, StatusBar, Titlebar, Sidebar, and modals (*Command Palette*, *Diagnose*, *WhatsNew*, *Saweria*, *Toast*) using matte Dark (*Matte Obsidian*) and Light (*Pale Aluminum*) hardware instrument surfaces with zero backdrop-blur or pastel washes.
+- **Desktop-Pinned Widget Engine (`always_on_bottom`):** Added native 3-mode widget window layering (`Desktop` / `Normal` / `Always on Top`, defaulting to **Desktop** so widgets sit neatly behind apps without stealing focus), persistent drag position (`WindowEvent::Moved`), 1-click screen corner snap (`snap_widget_position`), quick Pin/Float header button (`set_widget_layer_from_widget`), separate **Lock Position** vs **Click-Through**, header visibility toggle, wider opacity (`40–100%`), and size scaling (`85%` / `100%` / `115%`).
+- **4 New Industrial Mini HUD Widgets (8 Total Styles):** Added **Desktop Clock & Telemetry** (`clock`), **Analog Instrument Cluster** (`gauges`), **Network & Disk Radar** (`net`), and **Vertical Desktop Dock** (`vertical`) alongside *Pill*, *Classic*, *Gamer*, and *Power*, all with live previews in Widget Studio.
+- **Appearance & Aesthetics Studio:** Added 3 surface material presets (*Obsidian/Aluminum*, *Carbon OLED/Pure White*, *Warm Graphite/Paper*), 8 accent themes (*Signal Orange*, *Ocean Blue*, *Emerald*, *Amber*, *Violet*, *Crimson Rose*, *Industrial Teal*, *Acid Lime*) plus a live **Custom Hex Color Picker**, corner radius presets (*Sharp* / *Standard* / *Soft*), UI scale (`90%` / `100%` / `110%`), typography presets (*Default* / *Mono* / *Clean*), **Compact Icon-Only Sidebar**, instrument ruler ticks toggle, bottom Status Bar toggle, reduced motion toggle, and Web Audio instrument alert chime with *Test Sound*.
+- **Redesigned 4-Tab System Tools:** Split the dense single-tab layout into 4 focused tabs — **Power & Performance** (universal Windows Power Mode + adaptive OEM Thermal + Daily Quick Controls), **Auto-Booster** (guided 2-column layout + clean 3-source *Add App* modal), **Quick Utilities** (category filters + clear safety/impact badges + dismissible log bar), and **Privacy** (live score, status/category filter chips, and instant search).
+- **Redesigned Tactical Active Shield Console:** Replaced the cramped 5-column sensor row with a compact status strip and balanced 7:5 two-column console featuring severity filter chips (`All` / `High` / `Medium` / `Info`), inset monospace alert details, 5 clean horizontal sensor rows, and a standalone **Trusted Whitelist** card.
+
+### Changed & Improved
+- **Titlebar Quick Controls:** Added a **Light / Dark** toggle button between `FOCUS` and `ID`/`EN`, switched **Alert** and **Light/Dark** buttons to crisp `26px` icon-only pills, standardized right-cluster pill heights, and refined the **Restart to Update** button with matte solid styling and green LED indicator.
+- **Smaller Production Stylesheet:** Removed legacy slate/gradient/blur utility classes across all `.tsx` components (`0` remaining), shrinking the compiled CSS bundle significantly.
+
+### Fixed
+- **Dev Mode Single-Instance Guard:** Guarded `tauri_plugin_single_instance::init` with `!cfg!(debug_assertions)` in `src-tauri/src/lib.rs` so `tauri dev` can run safely alongside an installed MyDevice release binary without waking it.
+- **Light/Dark Scrollbar Sync:** Updated scrollbar colors in `src/index.css` to follow `--ind-line-strong` and `--ind-muted` tokens cleanly across all surface presets.
+
 ## [3.3.2] - 2026-12-28
 
 ### Fixed
