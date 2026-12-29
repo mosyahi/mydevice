@@ -37,7 +37,7 @@ const DEFAULT_WIDGET_CONFIG: WidgetRuntimeConfig = {
   alwaysOnTop: false,
   clickThrough: false,
   tempUnit: "C",
-  theme: "orange",
+  theme: "cyan",
   lightMode: false,
   language: "id",
   metrics: {
@@ -97,7 +97,7 @@ function loadInitialConfig(): WidgetRuntimeConfig {
         alwaysOnTop: layer === "top",
         clickThrough: p?.widgetClickThrough ?? false,
         tempUnit: p?.tempUnit === "F" ? "F" : "C",
-        theme: p?.theme || "orange",
+        theme: p?.theme || "cyan",
         lightMode: Boolean(p?.lightMode),
         language: p?.language === "en" ? "en" : "id",
         metrics: {
@@ -127,11 +127,11 @@ function getWidgetSurfaceRgb(isLight: boolean, preset?: string): [number, number
   if (isLight) {
     if (preset === "oled") return [255, 255, 255];
     if (preset === "warm") return [250, 248, 243];
-    return [246, 247, 244];
+    return [255, 255, 255];
   }
   if (preset === "oled") return [10, 12, 15];
   if (preset === "warm") return [29, 27, 24];
-  return [18, 19, 21];
+  return [17, 19, 24];
 }
 
 function formatUptimeCompact(secs: number): string {

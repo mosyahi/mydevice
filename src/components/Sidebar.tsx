@@ -37,7 +37,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
     username,
     isAdmin,
     watchdogCount,
-    appVersion = "3.4.0",
+    appVersion = "3.4.1",
     onRestartAdmin,
     onHideToTray,
     onToggleWidget,

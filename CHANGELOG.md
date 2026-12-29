@@ -2,6 +2,16 @@
 
 All notable changes to **MyDevice** are documented here.
 
+## [3.4.1] - 2026-12-29
+
+### Changed & Improved
+- **MyDevice Native Windows Identity (Default Theme & Typography):** Updated default palette to **Cool Titanium** (Dark, `#111318`) and **Cool Aluminum** (Light, `#EDF1F5`) with **Cobalt Blue** (`#3B82F6` / `#2563EB`, matching the MyDevice logo) and **Windows Native** (`Segoe UI Variable Text`) typography. Added a one-time local preference migration (`mydevice_native_identity_v341`) that updates defaults cleanly while preserving Light/Dark mode and custom hex accents. *Signal Orange*, *Warm Graphite/Paper*, and *Mono* remain selectable in Settings.
+- **Beginner-Safety Confirmations & Clearer Warnings:** Added confirmation modals and plain-language risk notes across high-impact actions: Storage Cleaner (permanent Recycle Bin warning & dev cache notice), bulk trash for Duplicates & Dev Projects (Recycle Bin recoverable note), Active Shield *Block Firewall* / *End Process*, Bandwidth *BLOCK FW* (with popular browser warning), and Tools *Restart Explorer* / *Memory Diagnostic* (safe actions stay 1-click).
+- **Widget & DNS Guidance:** Added unlock guidance toast when enabling widget *Click-Through* mode, plus a 1-line captive-portal hint below DNS presets in Security.
+
+### Fixed
+- **Expanded Protected System Processes:** Added `msmpeng.exe`, `securityhealthservice.exe`, `sihost.exe`, `fontdrvhost.exe`, `audiodg.exe`, and `wlanext.exe` to `PROTECTED_SYSTEM_PROCS` with regression unit tests so essential Windows Defender, audio, shell, and Wi-Fi processes cannot be accidentally terminated.
+
 ## [3.4.0] - 2026-12-29
 
 ### Added

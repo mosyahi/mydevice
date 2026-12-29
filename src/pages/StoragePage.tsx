@@ -100,6 +100,18 @@ export const StoragePage: React.FC<StoragePageProps> = ({
     path: string;
     sizeBytes: number;
   } | null>(null);
+  const [confirmClean, setConfirmClean] = useState<{
+    ids: string[];
+    labels: string[];
+    totalBytes: number;
+    hasRecycleBin: boolean;
+    hasDevCache: boolean;
+  } | null>(null);
+  const [confirmBulkTrash, setConfirmBulkTrash] = useState<{
+    kind: "duplicates" | "dev";
+    paths: string[];
+    totalBytes: number;
+  } | null>(null);
   const [uninstallingApp, setUninstallingApp] = useState<string | null>(null);
   const analyzeReqIdRef = useRef(0);
 
@@ -156,16 +168,20 @@ export const StoragePage: React.FC<StoragePageProps> = ({
   }, [subTab]);
 
   useEffect(() => {
-    if (!confirmTrashFile && !confirmKillLocker) return;
+    if (!confirmTrashFile && !confirmKillLocker && !confirmClean && !confirmBulkTrash) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        if (!trashing) setConfirmTrashFile(null);
+        if (!trashing) {
+          setConfirmTrashFile(null);
+          setConfirmBulkTrash(null);
+        }
         if (!killingLocker) setConfirmKillLocker(null);
+        if (!cleaning) setConfirmClean(null);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [confirmTrashFile, trashing, confirmKillLocker, killingLocker]);
+  }, [confirmTrashFile, trashing, confirmKillLocker, killingLocker, confirmClean, cleaning, confirmBulkTrash]);
 
   const prevLangRef = useRef<AppLanguage>(language);
   useEffect(() => {
@@ -365,10 +381,33 @@ export const StoragePage: React.FC<StoragePageProps> = ({
     }
   };
 
-  const handleRunClean = async () => {
+  const requestRunClean = () => {
     const ids = Object.entries(selectedCats)
       .filter(([, checked]) => checked)
       .map(([id]) => id);
+    if (ids.length === 0) {
+      onToast(
+        "info",
+        en ? "Select at least one category to clean." : "Pilih minimal satu kategori untuk dibersihkan."
+      );
+      return;
+    }
+    const chosen = categories.filter((c) => ids.includes(c.id));
+    setConfirmClean({
+      ids,
+      labels: chosen.map((c) => c.name),
+      totalBytes: chosen.reduce((acc, c) => acc + c.sizeBytes, 0),
+      hasRecycleBin: ids.includes("recycle_bin"),
+      hasDevCache: chosen.some((c) => c.group === "developer"),
+    });
+  };
+
+  const handleRunClean = async (overrideIds?: string[]) => {
+    const ids =
+      overrideIds ??
+      Object.entries(selectedCats)
+        .filter(([, checked]) => checked)
+        .map(([id]) => id);
     if (ids.length === 0) {
       onToast(
         "info",
@@ -380,6 +419,7 @@ export const StoragePage: React.FC<StoragePageProps> = ({
     try {
       const res = await api.runCleaner(ids);
       setLastCleanResult(res);
+      setConfirmClean(null);
       if (res.deletedFiles > 0) {
         onToast(
           "success",
@@ -506,7 +546,7 @@ export const StoragePage: React.FC<StoragePageProps> = ({
     setSelectedDupFiles(next);
   };
 
-  const handleTrashSelectedDuplicates = async () => {
+  const requestTrashSelectedDuplicates = () => {
     if (trashing) return;
     const paths = Object.entries(selectedDupFiles)
       .filter(([, checked]) => checked)
@@ -534,9 +574,52 @@ export const StoragePage: React.FC<StoragePageProps> = ({
         return;
       }
     }
+    let totalBytes = 0;
+    if (dupResult) {
+      const pathSet = new Set(paths);
+      for (const g of dupResult.groups) {
+        for (const f of g.files) {
+          if (pathSet.has(f)) totalBytes += g.fileSize;
+        }
+      }
+    }
+    setConfirmBulkTrash({ kind: "duplicates", paths, totalBytes });
+  };
+
+  const handleTrashSelectedDuplicates = async (overridePaths?: string[]) => {
+    if (trashing) return;
+    const paths =
+      overridePaths ??
+      Object.entries(selectedDupFiles)
+        .filter(([, checked]) => checked)
+        .map(([p]) => p);
+    if (paths.length === 0) {
+      onToast(
+        "info",
+        en
+          ? "Select duplicate files to move to Recycle Bin."
+          : "Pilih file duplikat yang ingin dipindahkan ke Recycle Bin."
+      );
+      return;
+    }
+    if (dupResult) {
+      const fullySelectedGroups = dupResult.groups.filter((g) =>
+        g.files.every((f) => selectedDupFiles[f])
+      );
+      if (fullySelectedGroups.length > 0) {
+        onToast(
+          "error",
+          en
+            ? `Warning: ${fullySelectedGroups.length} group(s) have ALL copies (including Original) checked. Leave at least 1 copy unchecked, or click 'Auto-Select Extra Copies'.`
+            : `Peringatan: ${fullySelectedGroups.length} grup memiliki SEMUA salinan (termasuk file Utama) tercentang. Sisakan minimal 1 salinan agar file asli tidak ikut terhapus, atau klik 'Pilih Otomatis Salinan Ekstra'.`
+        );
+        return;
+      }
+    }
     setTrashing(true);
     try {
       const res = await api.moveToTrash(paths);
+      setConfirmBulkTrash(null);
       if (res.deletedFiles > 0) {
         const skipNote =
           res.skippedFiles > 0
@@ -598,7 +681,7 @@ export const StoragePage: React.FC<StoragePageProps> = ({
     }
   };
 
-  const handleTrashSelectedDev = async () => {
+  const requestTrashSelectedDev = () => {
     if (trashing) return;
     const paths = Object.entries(selectedDevPaths)
       .filter(([, checked]) => checked)
@@ -612,9 +695,33 @@ export const StoragePage: React.FC<StoragePageProps> = ({
       );
       return;
     }
+    const pathSet = new Set(paths);
+    const totalBytes = (devResult?.items || [])
+      .filter((it) => pathSet.has(it.path))
+      .reduce((acc, it) => acc + it.sizeBytes, 0);
+    setConfirmBulkTrash({ kind: "dev", paths, totalBytes });
+  };
+
+  const handleTrashSelectedDev = async (overridePaths?: string[]) => {
+    if (trashing) return;
+    const paths =
+      overridePaths ??
+      Object.entries(selectedDevPaths)
+        .filter(([, checked]) => checked)
+        .map(([p]) => p);
+    if (paths.length === 0) {
+      onToast(
+        "info",
+        en
+          ? "Select build/dependency folders to move to Recycle Bin."
+          : "Pilih folder build/dependency yang ingin dipindahkan ke Recycle Bin."
+      );
+      return;
+    }
     setTrashing(true);
     try {
       const res = await api.moveToTrash(paths);
+      setConfirmBulkTrash(null);
       if (res.deletedFiles > 0) {
         const skipNote =
           res.skippedFiles > 0
@@ -765,7 +872,7 @@ export const StoragePage: React.FC<StoragePageProps> = ({
                   : "Scan Ulang"}
               </button>
               <button
-                onClick={handleRunClean}
+                onClick={requestRunClean}
                 disabled={
                   cleaning ||
                   scanningCleaner ||
@@ -1202,7 +1309,7 @@ export const StoragePage: React.FC<StoragePageProps> = ({
                     </button>
                     <button
                       disabled={trashing}
-                      onClick={handleTrashSelectedDuplicates}
+                      onClick={requestTrashSelectedDuplicates}
                       className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[6px] ind-mono text-[11px] font-semibold text-white hover:brightness-110 transition cursor-pointer disabled:opacity-50"
                       style={{ backgroundColor: "var(--ind-bad)" }}
                     >
@@ -1352,7 +1459,7 @@ export const StoragePage: React.FC<StoragePageProps> = ({
                 {devResult.items.length > 0 && (
                   <button
                     disabled={trashing}
-                    onClick={handleTrashSelectedDev}
+                    onClick={requestTrashSelectedDev}
                     className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[6px] ind-mono text-[11px] font-semibold text-white hover:brightness-110 transition cursor-pointer disabled:opacity-50"
                     style={{ backgroundColor: "var(--ind-bad)" }}
                   >
@@ -2116,6 +2223,186 @@ export const StoragePage: React.FC<StoragePageProps> = ({
                 disabled={trashing}
                 onClick={() => handleTrashSingleFile(confirmTrashFile.path)}
                 className="px-3.5 py-2 rounded-[6px] ind-mono text-[11px] font-semibold text-white hover:brightness-110 transition disabled:opacity-50 cursor-pointer"
+                style={{ backgroundColor: "var(--ind-bad)" }}
+              >
+                {trashing
+                  ? en
+                    ? "Moving..."
+                    : "Memindahkan..."
+                  : en
+                  ? "Move to Recycle Bin"
+                  : "Pindah ke Recycle Bin"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Confirm Safe Cleaner Run Modal */}
+      {confirmClean && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4"
+          onClick={() => !cleaning && setConfirmClean(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-[8px] bg-[var(--ind-bg)] border border-[var(--ind-line-strong)] border-l-[3px] p-5 space-y-3.5 shadow-2xl"
+            style={{
+              borderLeftColor: confirmClean.hasRecycleBin ? "var(--ind-bad)" : "var(--accent-hex)",
+            }}
+          >
+            <h3 className="text-[15px] font-bold text-[var(--ind-ink)]">
+              {en ? "Confirm Storage Cleanup" : "Konfirmasi Pembersihan Storage"}
+            </h3>
+            <p className="text-[12px] text-[var(--ind-ink-2)] leading-relaxed">
+              {en ? (
+                <>
+                  Clean <strong className="text-[var(--ind-ink)]">{confirmClean.ids.length}</strong>{" "}
+                  selected categories (est.{" "}
+                  <strong className="ind-mono" style={{ color: "var(--accent-hex)" }}>
+                    {formatBytes(confirmClean.totalBytes)}
+                  </strong>
+                  )?
+                </>
+              ) : (
+                <>
+                  Bersihkan <strong className="text-[var(--ind-ink)]">{confirmClean.ids.length}</strong>{" "}
+                  kategori terpilih (est.{" "}
+                  <strong className="ind-mono" style={{ color: "var(--accent-hex)" }}>
+                    {formatBytes(confirmClean.totalBytes)}
+                  </strong>
+                  )?
+                </>
+              )}
+            </p>
+            <div className="rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] p-2.5 flex flex-wrap gap-1.5">
+              {confirmClean.labels.map((lbl) => (
+                <span key={lbl} className="ind-led-badge">
+                  {lbl}
+                </span>
+              ))}
+            </div>
+            {confirmClean.hasRecycleBin && (
+              <div
+                className="rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] border-l-[3px] p-3 text-[11.5px] font-medium text-[var(--ind-ink)]"
+                style={{ borderLeftColor: "var(--ind-bad)" }}
+              >
+                {en
+                  ? "Warning: Windows Recycle Bin contents will be PERMANENTLY deleted and cannot be undone!"
+                  : "Peringatan: Isi Windows Recycle Bin akan dihapus PERMANEN dan tidak bisa dikembalikan!"}
+              </div>
+            )}
+            {confirmClean.hasDevCache && (
+              <div
+                className="rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] border-l-[3px] p-3 text-[11.5px] text-[var(--ind-ink-2)]"
+                style={{ borderLeftColor: "var(--ind-warn)" }}
+              >
+                {en
+                  ? "Note: Developer package caches will be re-downloaded automatically when you build projects again."
+                  : "Catatan: Cache paket developer akan diunduh ulang otomatis saat kamu melakukan build proyek nanti."}
+              </div>
+            )}
+            <div className="pt-1 flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={cleaning}
+                onClick={() => setConfirmClean(null)}
+                className="ind-act-btn px-3.5 py-2 rounded-[6px] ind-mono text-[11px] font-semibold disabled:opacity-50 cursor-pointer"
+              >
+                {en ? "Cancel" : "Batal"}
+              </button>
+              <button
+                type="button"
+                disabled={cleaning}
+                onClick={() => handleRunClean(confirmClean.ids)}
+                className="px-3.5 py-2 rounded-[6px] ind-mono text-[11px] font-bold text-white hover:brightness-110 transition disabled:opacity-50 cursor-pointer"
+                style={{
+                  backgroundColor: confirmClean.hasRecycleBin
+                    ? "var(--ind-bad)"
+                    : "var(--accent-hex)",
+                }}
+              >
+                {cleaning
+                  ? en
+                    ? "Cleaning..."
+                    : "Membersihkan..."
+                  : en
+                  ? "Clean Now"
+                  : "Bersihkan Sekarang"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Confirm Bulk Move to Recycle Bin (Duplicates / Dev Projects) */}
+      {confirmBulkTrash && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4"
+          onClick={() => !trashing && setConfirmBulkTrash(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-[8px] bg-[var(--ind-bg)] border border-[var(--ind-line-strong)] border-l-[3px] p-5 space-y-3.5 shadow-2xl"
+            style={{ borderLeftColor: "var(--ind-warn)" }}
+          >
+            <h3 className="text-[15px] font-bold text-[var(--ind-ink)]">
+              {confirmBulkTrash.kind === "duplicates"
+                ? en
+                  ? "Move Duplicate Files to Recycle Bin?"
+                  : "Pindahkan File Duplikat ke Recycle Bin?"
+                : en
+                ? "Move Project Folders to Recycle Bin?"
+                : "Pindahkan Folder Proyek ke Recycle Bin?"}
+            </h3>
+            <p className="text-[12px] text-[var(--ind-ink-2)] leading-relaxed">
+              {en ? (
+                <>
+                  Move <strong className="text-[var(--ind-ink)]">{confirmBulkTrash.paths.length}</strong>{" "}
+                  selected item(s) (~
+                  <strong className="ind-mono" style={{ color: "var(--accent-hex)" }}>
+                    {formatBytes(confirmBulkTrash.totalBytes)}
+                  </strong>
+                  ) to the Windows Recycle Bin?
+                </>
+              ) : (
+                <>
+                  Pindahkan{" "}
+                  <strong className="text-[var(--ind-ink)]">{confirmBulkTrash.paths.length}</strong>{" "}
+                  item terpilih (~
+                  <strong className="ind-mono" style={{ color: "var(--accent-hex)" }}>
+                    {formatBytes(confirmBulkTrash.totalBytes)}
+                  </strong>
+                  ) ke Windows Recycle Bin?
+                </>
+              )}
+            </p>
+            <div
+              className="rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] border-l-[3px] p-3 text-[11.5px] text-[var(--ind-ink-2)]"
+              style={{ borderLeftColor: "var(--ind-ok)" }}
+            >
+              {en
+                ? "Safe: items are moved to the Recycle Bin and can be restored anytime."
+                : "Aman: item dipindahkan ke Recycle Bin (bisa dipulihkan kapan saja)."}
+            </div>
+            <div className="pt-1 flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={trashing}
+                onClick={() => setConfirmBulkTrash(null)}
+                className="ind-act-btn px-3.5 py-2 rounded-[6px] ind-mono text-[11px] font-semibold disabled:opacity-50 cursor-pointer"
+              >
+                {en ? "Cancel" : "Batal"}
+              </button>
+              <button
+                type="button"
+                disabled={trashing}
+                onClick={() =>
+                  confirmBulkTrash.kind === "duplicates"
+                    ? handleTrashSelectedDuplicates(confirmBulkTrash.paths)
+                    : handleTrashSelectedDev(confirmBulkTrash.paths)
+                }
+                className="px-3.5 py-2 rounded-[6px] ind-mono text-[11px] font-bold text-white hover:brightness-110 transition disabled:opacity-50 cursor-pointer"
                 style={{ backgroundColor: "var(--ind-bad)" }}
               >
                 {trashing

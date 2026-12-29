@@ -467,7 +467,7 @@ impl Default for WidgetRuntimeConfig {
             always_on_top: false,
             click_through: false,
             temp_unit: "C".to_string(),
-            theme: "orange".to_string(),
+            theme: "cyan".to_string(),
             light_mode: false,
             language: "id".to_string(),
             metrics: WidgetMetricsConfig::default(),

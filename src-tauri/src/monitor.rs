@@ -727,6 +727,12 @@ const PROTECTED_SYSTEM_PROCS: &[&str] = &[
     "dwm.exe",
     "svchost.exe",
     "explorer.exe",
+    "msmpeng.exe",
+    "securityhealthservice.exe",
+    "sihost.exe",
+    "fontdrvhost.exe",
+    "audiodg.exe",
+    "wlanext.exe",
     "mydevice.exe",
 ];
 
@@ -1299,5 +1305,16 @@ mod tests {
         assert!(err_wv2.contains("msedgewebview2.exe"));
         assert!(kill_all_processes_by_name(&state, "MyDevice.exe").is_err());
         assert!(kill_process_by_pid(&state, std::process::id(), false).is_err());
+    }
+
+    #[test]
+    fn protects_essential_windows_security_audio_and_wifi_procs() {
+        assert!(is_protected_system_proc("MsMpEng.exe"));
+        assert!(is_protected_system_proc("SecurityHealthService.exe"));
+        assert!(is_protected_system_proc("sihost.exe"));
+        assert!(is_protected_system_proc("fontdrvhost.exe"));
+        assert!(is_protected_system_proc("audiodg.exe"));
+        assert!(is_protected_system_proc("wlanext.exe"));
+        assert!(!is_protected_system_proc("notepad.exe"));
     }
 }

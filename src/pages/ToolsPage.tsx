@@ -125,6 +125,12 @@ export const ToolsPage: React.FC<ToolsPageProps> = ({
   const [exporting, setExporting] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [actionOutput, setActionOutput] = useState<string | null>(null);
+  const [confirmUtility, setConfirmUtility] = useState<{
+    id: string;
+    title: string;
+    risk: string;
+    warning: string;
+  } | null>(null);
 
   const [utilCategory, setUtilCategory] = useState<UtilCategory>("all");
   const [privacyFilter, setPrivacyFilter] = useState<PrivacyFilter>("all");
@@ -149,13 +155,16 @@ export const ToolsPage: React.FC<ToolsPageProps> = ({
   }, []);
 
   useEffect(() => {
-    if (!addModalOpen) return;
+    if (!addModalOpen && !confirmUtility) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setAddModalOpen(false);
+      if (e.key === "Escape") {
+        setAddModalOpen(false);
+        setConfirmUtility(null);
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [addModalOpen]);
+  }, [addModalOpen, confirmUtility]);
 
   const loadInfo = async (tabOverride?: ToolsTab) => {
     const tab = tabOverride ?? activeTab;
@@ -1492,7 +1501,31 @@ export const ToolsPage: React.FC<ToolsPageProps> = ({
                 key={act.id}
                 type="button"
                 disabled={busyAction !== null}
-                onClick={() => triggerAction(act.id, act.title)}
+                onClick={() => {
+                  if (act.id === "restart_explorer") {
+                    setConfirmUtility({
+                      id: act.id,
+                      title: act.title,
+                      risk: act.risk,
+                      warning: en
+                        ? "Your taskbar will flash briefly and all open File Explorer windows will close. Make sure no large file copy/move is in progress."
+                        : "Taskbar akan berkedip sesaat dan semua jendela File Explorer yang terbuka akan ditutup. Pastikan tidak ada proses copy/move file besar yang sedang berjalan.",
+                    });
+                    return;
+                  }
+                  if (act.id === "open_memory_diagnostic") {
+                    setConfirmUtility({
+                      id: act.id,
+                      title: act.title,
+                      risk: act.risk,
+                      warning: en
+                        ? "Windows will open Memory Diagnostic, which offers to restart your PC immediately. Save all important work before choosing restart."
+                        : "Windows akan membuka jendela Tes Memori yang menawarkan Restart PC sekarang. Simpan semua pekerjaan penting sebelum memilih restart.",
+                    });
+                    return;
+                  }
+                  triggerAction(act.id, act.title);
+                }}
                 className="ind-mod hover:border-[var(--accent-hex)] hover:bg-[var(--ind-mod-2)] p-4 text-left transition disabled:opacity-50 cursor-pointer flex flex-col justify-between gap-2.5"
               >
                 <div className="flex items-start justify-between gap-3">
@@ -1549,6 +1582,55 @@ export const ToolsPage: React.FC<ToolsPageProps> = ({
             >
               {en ? "Close" : "Tutup"}
             </button>
+          </div>
+        )}
+
+        {confirmUtility && (
+          <div
+            className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4"
+            onClick={() => setConfirmUtility(null)}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-md rounded-[8px] bg-[var(--ind-bg)] border border-[var(--ind-line-strong)] border-l-[3px] p-5 space-y-3.5 shadow-2xl"
+              style={{ borderLeftColor: "var(--ind-warn)" }}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-[15px] font-bold text-[var(--ind-ink)]">
+                  {confirmUtility.title}
+                </h3>
+                <span
+                  className="ind-mono text-[9.5px] font-bold px-2 py-0.5 rounded-[4px] bg-[var(--ind-rail)] border border-[var(--ind-line-strong)] shrink-0"
+                  style={{ color: "var(--ind-warn)" }}
+                >
+                  {confirmUtility.risk}
+                </span>
+              </div>
+              <p className="text-[12px] text-[var(--ind-ink-2)] leading-relaxed">
+                {confirmUtility.warning}
+              </p>
+              <div className="pt-1 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmUtility(null)}
+                  className="ind-act-btn px-3.5 py-2 rounded-[6px] ind-mono text-[11px] font-semibold cursor-pointer"
+                >
+                  {en ? "Cancel" : "Batal"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const u = confirmUtility;
+                    setConfirmUtility(null);
+                    triggerAction(u.id, u.title);
+                  }}
+                  className="px-3.5 py-2 rounded-[6px] ind-mono text-[11px] font-bold text-white hover:brightness-110 transition cursor-pointer"
+                  style={{ backgroundColor: "var(--accent-hex)" }}
+                >
+                  {en ? "Continue" : "Lanjutkan"}
+                </button>
+              </div>
+            </div>
           </div>
         )}
       </div>

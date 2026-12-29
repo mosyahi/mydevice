@@ -21,49 +21,49 @@
   }
 }
 
-/* Industrial Hardware Instrument — Matte Obsidian Dark (Default: Signal Orange) */
+/* MyDevice Native Windows Identity — Cool Titanium Dark (Default: Cobalt Blue) */
 :root {
   color-scheme: dark;
-  --color-slate-950: #121315;
-  --color-slate-900: #191b1e;
-  --color-slate-800: #272a2f;
-  --color-slate-700: #373c44;
-  --color-slate-600: #525864;
-  --color-slate-500: #767d88;
-  --color-slate-400: #9ba2ae;
-  --color-slate-300: #b4bac4;
-  --color-slate-200: #dce0e6;
-  --color-slate-100: #eef0f3;
-  --color-slate-50: #f6f7f9;
+  --color-slate-950: #111318;
+  --color-slate-900: #171a21;
+  --color-slate-800: #262b36;
+  --color-slate-700: #353c4b;
+  --color-slate-600: #515a6d;
+  --color-slate-500: #768094;
+  --color-slate-400: #9aa4b6;
+  --color-slate-300: #b4bccb;
+  --color-slate-200: #dce3ee;
+  --color-slate-100: #eef1f6;
+  --color-slate-50: #f8fafc;
 
-  --ind-bg: #121315;
-  --ind-rail: #0d0e10;
-  --ind-mod: #191b1e;
-  --ind-mod-2: #202327;
-  --ind-line: #272a2f;
-  --ind-line-strong: #373c44;
-  --ind-ink: #eef0f3;
-  --ind-ink-2: #b4bac4;
-  --ind-muted: #767d88;
-  --ind-seg-off: #26292e;
-  --ind-seg-on: #dce0e6;
+  --ind-bg: #111318;
+  --ind-rail: #0b0d11;
+  --ind-mod: #171a21;
+  --ind-mod-2: #1e222b;
+  --ind-line: #262b36;
+  --ind-line-strong: #353c4b;
+  --ind-ink: #eef1f6;
+  --ind-ink-2: #b4bccb;
+  --ind-muted: #768094;
+  --ind-seg-off: #232833;
+  --ind-seg-on: #dce3ee;
   --ind-ok: #22c55e;
   --ind-warn: #f59e0b;
   --ind-bad: #ef4444;
   --ind-radius-sm: 4px;
   --ind-radius-md: 8px;
 
-  --accent-hex: #ea580c;
-  --accent-soft: rgba(234, 88, 12, 0.14);
-  --accent-border: rgba(234, 88, 12, 0.45);
+  --accent-hex: #3b82f6;
+  --accent-soft: rgba(59, 130, 246, 0.14);
+  --accent-border: rgba(59, 130, 246, 0.42);
 
-  --color-cyan-300: #fb923c;
-  --color-cyan-400: #ea580c;
-  --color-cyan-500: #ea580c;
-  --color-cyan-600: #c2410c;
-  --color-blue-400: #fb923c;
-  --color-blue-500: #ea580c;
-  --color-blue-600: #c2410c;
+  --color-cyan-300: #60a5fa;
+  --color-cyan-400: #3b82f6;
+  --color-cyan-500: #3b82f6;
+  --color-cyan-600: #2563eb;
+  --color-blue-400: #60a5fa;
+  --color-blue-500: #3b82f6;
+  --color-blue-600: #2563eb;
 }
 
 /* Full-App Dynamic Accent Themes */
@@ -83,7 +83,7 @@
 [data-accent="cyan"] {
   --accent-hex: #3b82f6;
   --accent-soft: rgba(59, 130, 246, 0.14);
-  --accent-border: rgba(59, 130, 246, 0.38);
+  --accent-border: rgba(59, 130, 246, 0.42);
   --color-cyan-300: #60a5fa;
   --color-cyan-400: #3b82f6;
   --color-cyan-500: #3b82f6;
@@ -238,35 +238,35 @@ html[data-font="mono"] body {
 }
 
 html[data-font="clean"] body {
-  font-family: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+  font-family: "Inter", "Segoe UI Variable", system-ui, sans-serif;
 }
 
-/* Industrial Hardware Instrument — Pale Aluminum Light Theme */
+/* MyDevice Native Windows Identity — Cool Aluminum Light Theme */
 html.light-theme {
   color-scheme: light;
-  --color-slate-950: #e9ece8;
-  --color-slate-900: #f6f7f4;
-  --color-slate-800: #c7cdc5;
-  --color-slate-700: #adb5ab;
-  --color-slate-600: #879088;
-  --color-slate-500: #676d76;
-  --color-slate-400: #555b64;
-  --color-slate-300: #444951;
-  --color-slate-200: #23262b;
-  --color-slate-100: #17191c;
-  --color-slate-50: #0d0e10;
+  --color-slate-950: #edf1f5;
+  --color-slate-900: #ffffff;
+  --color-slate-800: #cbd5e1;
+  --color-slate-700: #94a3b8;
+  --color-slate-600: #64748b;
+  --color-slate-500: #64748b;
+  --color-slate-400: #475569;
+  --color-slate-300: #334155;
+  --color-slate-200: #1e293b;
+  --color-slate-100: #0f172a;
+  --color-slate-50: #020617;
 
-  --ind-bg: #e9ece8;
-  --ind-rail: #dfe3de;
-  --ind-mod: #f6f7f4;
-  --ind-mod-2: #eceee9;
-  --ind-line: #c7cdc5;
-  --ind-line-strong: #adb5ab;
-  --ind-ink: #17191c;
-  --ind-ink-2: #444951;
-  --ind-muted: #676d76;
-  --ind-seg-off: #d7dcd5;
-  --ind-seg-on: #23262b;
+  --ind-bg: #edf1f5;
+  --ind-rail: #e2e8f0;
+  --ind-mod: #ffffff;
+  --ind-mod-2: #f4f7fa;
+  --ind-line: #cbd5e1;
+  --ind-line-strong: #94a3b8;
+  --ind-ink: #0f172a;
+  --ind-ink-2: #334155;
+  --ind-muted: #64748b;
+  --ind-seg-off: #d6dee8;
+  --ind-seg-on: #1e293b;
   --ind-ok: #15803d;
   --ind-warn: #b45309;
   --ind-bad: #dc2626;
@@ -284,9 +284,9 @@ html.light-theme {
   --color-violet-200: #3730a3;
   --color-violet-300: #4338ca;
   --color-violet-400: #4f46e5;
-  --color-blue-200: #9a3412;
-  --color-blue-300: #c2410c;
-  --color-blue-400: #ea580c;
+  --color-blue-200: #1e40af;
+  --color-blue-300: #1d4ed8;
+  --color-blue-400: #2563eb;
   --color-sky-400: #0284c7;
   --color-indigo-400: #4f46e5;
   --color-teal-400: #0d9488;
@@ -300,20 +300,20 @@ html.light-theme {
   --color-rose-900: #fecdd3;
   --color-violet-950: #ede9fe;
   --color-violet-900: #ddd6fe;
-  --color-blue-950: #ffedd5;
-  --color-blue-900: #fed7aa;
-  --color-cyan-950: #ffedd5;
-  --color-cyan-900: #fed7aa;
+  --color-blue-950: #dbeafe;
+  --color-blue-900: #bfdbfe;
+  --color-cyan-950: #dbeafe;
+  --color-cyan-900: #bfdbfe;
 }
 
 html.light-theme * {
-  scrollbar-color: #adb5ab transparent;
+  scrollbar-color: #94a3b8 transparent;
 }
 html.light-theme *::-webkit-scrollbar-thumb {
-  background-color: #adb5ab;
+  background-color: #94a3b8;
 }
 html.light-theme *::-webkit-scrollbar-thumb:hover {
-  background-color: #879088;
+  background-color: #64748b;
 }
 
 html.light-theme[data-accent="orange"] {
@@ -325,6 +325,9 @@ html.light-theme[data-accent="orange"] {
   --color-cyan-950: #ffedd5;
 }
 html.light-theme[data-accent="cyan"] {
+  --accent-hex: #2563eb;
+  --accent-soft: rgba(37, 99, 235, 0.11);
+  --accent-border: rgba(37, 99, 235, 0.42);
   --color-cyan-200: #1e40af;
   --color-cyan-300: #1d4ed8;
   --color-cyan-400: #2563eb;
@@ -354,7 +357,7 @@ html.light-theme[data-accent="violet"] {
 }
 
 body {
-  font-family: "Segoe UI Variable", "Segoe UI", "Inter", system-ui, -apple-system, sans-serif;
+  font-family: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
   background-color: var(--ind-bg);
   color: var(--ind-ink);
   -webkit-font-smoothing: antialiased;

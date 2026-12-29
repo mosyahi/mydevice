@@ -93,7 +93,11 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
 
   const [confirmPid, setConfirmPid] = useState<ProcessEntry | null>(null);
   const [confirmAppGroup, setConfirmAppGroup] = useState<ProcessGroup | null>(null);
+  const [confirmBlockApp, setConfirmBlockApp] = useState<AppBandwidthEntry | null>(null);
   const [killing, setKilling] = useState(false);
+
+  const isPopularBrowser = (name: string) =>
+    /^(chrome|msedge|brave|firefox|opera|vivaldi)\.exe$/i.test(name.trim());
 
   const mountedRef = useRef(true);
   const procInFlightRef = useRef(false);
@@ -111,17 +115,18 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
   }, []);
 
   useEffect(() => {
-    if (!confirmPort && !confirmAppGroup && !confirmPid) return;
+    if (!confirmPort && !confirmAppGroup && !confirmPid && !confirmBlockApp) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !killing) {
+      if (e.key === "Escape" && !killing && !blockingApp) {
         setConfirmPort(null);
         setConfirmAppGroup(null);
         setConfirmPid(null);
+        setConfirmBlockApp(null);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [confirmPort, confirmAppGroup, confirmPid, killing]);
+  }, [confirmPort, confirmAppGroup, confirmPid, confirmBlockApp, killing, blockingApp]);
 
   const scheduleDelayed = (fn: () => void, ms: number) => {
     const id = window.setTimeout(() => {
@@ -960,7 +965,18 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
                             <button
                               type="button"
                               disabled={blockingApp === entry.name}
-                              onClick={() => handleBlockFirewall(entry)}
+                              onClick={() => {
+                                if (!entry.exePath) {
+                                  onToast(
+                                    "error",
+                                    en
+                                      ? "Executable path unavailable for this process (may require Admin)."
+                                      : "Path file aplikasi tidak terbaca (mungkin perlu hak Administrator)."
+                                  );
+                                  return;
+                                }
+                                setConfirmBlockApp(entry);
+                              }}
                               title={
                                 en
                                   ? "Block outbound internet via Windows Firewall (requires Admin)"
@@ -1755,6 +1771,71 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
                   {en ? "END ALL" : "TUTUP SEMUA"}
                 </button>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Confirm Firewall Block App Modal */}
+      {confirmBlockApp && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4"
+          onClick={() => !blockingApp && setConfirmBlockApp(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-[8px] bg-[var(--ind-bg)] border border-[var(--ind-line-strong)] border-l-[3px] p-5 space-y-3.5 shadow-2xl"
+            style={{ borderLeftColor: "var(--ind-bad)" }}
+          >
+            <h3 className="text-[15px] font-bold text-[var(--ind-ink)]">
+              {en
+                ? `Block Internet for ${confirmBlockApp.name}?`
+                : `Blokir Internet untuk ${confirmBlockApp.name}?`}
+            </h3>
+            <p className="text-[12px] text-[var(--ind-ink-2)] leading-relaxed">
+              {en
+                ? "This adds Windows Firewall rules blocking outbound & inbound internet access for this app. You can unblock it anytime in Security → Firewall."
+                : "Ini akan menambahkan aturan Windows Firewall untuk memutus akses internet aplikasi ini. Kamu bisa membuka blokir kapan saja di Security → Firewall."}
+            </p>
+            {isPopularBrowser(confirmBlockApp.name) && (
+              <div
+                className="rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] border-l-[3px] p-3 text-[11.5px] font-medium text-[var(--ind-ink)]"
+                style={{ borderLeftColor: "var(--ind-warn)" }}
+              >
+                {en
+                  ? "Warning: This is a primary web browser! Blocking it will cut off internet browsing in this browser until unblocked."
+                  : "Peringatan: Ini adalah browser utama! Memblokirnya akan memutus akses internet browser ini sampai dibuka lagi di Security → Firewall."}
+              </div>
+            )}
+            <div className="ind-mono text-[11px] text-[var(--ind-muted)] bg-[var(--ind-rail)] border border-[var(--ind-line)] rounded-[6px] p-2.5 break-all">
+              {confirmBlockApp.exePath}
+            </div>
+            <div className="pt-1 flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={!!blockingApp}
+                onClick={() => setConfirmBlockApp(null)}
+                className="ind-act-btn px-3.5 py-2 rounded-[6px] ind-mono text-[11px] font-semibold disabled:opacity-50 cursor-pointer"
+              >
+                {en ? "Cancel" : "Batal"}
+              </button>
+              <button
+                type="button"
+                disabled={!!blockingApp}
+                onClick={async () => {
+                  const target = confirmBlockApp;
+                  await handleBlockFirewall(target);
+                  setConfirmBlockApp(null);
+                }}
+                className="px-3.5 py-2 rounded-[6px] ind-mono text-[11px] font-bold text-white hover:brightness-110 transition disabled:opacity-50 cursor-pointer"
+                style={{ backgroundColor: "var(--ind-bad)" }}
+              >
+                {blockingApp
+                  ? "..."
+                  : en
+                  ? "Block Internet"
+                  : "Blokir Internet"}
+              </button>
             </div>
           </div>
         </div>

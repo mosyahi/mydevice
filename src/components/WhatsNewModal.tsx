@@ -42,6 +42,14 @@ export const WhatsNewModal: React.FC<WhatsNewModalProps> = ({
   const defaultHighlights = en
     ? [
         {
+          title: "MyDevice Native Windows Identity (v3.4.1)",
+          desc: "Refreshed default theme to Cool Titanium (Dark) / Cool Aluminum (Light) with Cobalt Blue accent matching the MyDevice logo and Windows Native Segoe UI Variable typography. Signal Orange, Warm Graphite/Paper, and Mono remain selectable in Settings.",
+        },
+        {
+          title: "Beginner-Safety Guards & Clearer Confirmations",
+          desc: "Added explicit confirmation dialogs before cleaning Recycle Bin / dev caches, bulk-trashing Duplicates or Dev Projects, blocking apps in Firewall, ending flagged processes, restarting Explorer, or launching Memory Diagnostic. Protected essential Windows security, audio, and Wi-Fi processes from accidental termination, plus added unlock guidance for Click-Through widgets and captive-portal hints on DNS presets.",
+        },
+        {
           title: "Design D · Industrial Hardware Instrument (v3.4.0)",
           desc: "Complete matte Dark (Obsidian) & Light (Pale Aluminum) redesign across all 8 pages, modals, and Titlebar with zero blur/glassmorphism, plus an icon-only Light/Dark switch and Alert button.",
         },
@@ -87,6 +95,14 @@ export const WhatsNewModal: React.FC<WhatsNewModalProps> = ({
         },
       ]
     : [
+        {
+          title: "Identitas Visual Native Windows MyDevice (v3.4.1)",
+          desc: "Tema bawaan diperbarui ke Cool Titanium (Gelap) / Cool Aluminum (Terang) dengan aksen Cobalt Blue senada logo MyDevice serta tipografi Windows Native Segoe UI Variable. Pilihan Signal Orange, Warm Graphite/Paper, dan Mono tetap tersedia di Pengaturan.",
+        },
+        {
+          title: "Pengaman Fitur untuk Pengguna Awam",
+          desc: "Menambahkan dialog konfirmasi yang jelas sebelum mengosongkan Recycle Bin / cache dev, membuang massal file Duplikat atau Dev Projects, memblokir app di Firewall, menghentikan proses bertanda, me-restart Explorer, atau membuka Memory Diagnostic. Proses penting Windows (keamanan, audio, Wi-Fi) kini dilindungi dari terminasi tak sengaja, plus panduan buka kunci widget Tembus Klik dan catatan captive portal pada preset DNS.",
+        },
         {
           title: "Design D · Industrial Hardware Instrument (v3.4.0)",
           desc: "Perombakan penuh ke tema matte Gelap (Obsidian) & Terang (Pale Aluminum) di seluruh 8 halaman, modal, dan Titlebar tanpa blur/gradasi, lengkap dengan tombol ikon Light/Dark & Alert.",
