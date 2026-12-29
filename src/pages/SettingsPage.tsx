@@ -66,8 +66,8 @@ interface SettingsPageProps {
 }
 
 const ACCENT_OPTIONS: { id: AccentTheme; label: string; hex: string }[] = [
+  { id: "cyan", label: "Cobalt Blue", hex: "#2563eb" },
   { id: "orange", label: "Signal Orange", hex: "#ea580c" },
-  { id: "cyan", label: "Ocean Blue", hex: "#3b82f6" },
   { id: "emerald", label: "Emerald", hex: "#10b981" },
   { id: "amber", label: "Amber", hex: "#f59e0b" },
   { id: "violet", label: "Violet", hex: "#6366f1" },
@@ -881,7 +881,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 <div className="grid grid-cols-3 gap-1.5">
                   {(
                     [
-                      { id: "default", label: settings.lightMode ? "Aluminum" : "Obsidian" },
+                      { id: "default", label: settings.lightMode ? "Cool Aluminum" : "Cool Titanium" },
                       { id: "oled", label: settings.lightMode ? "Pure White" : "Carbon OLED" },
                       { id: "warm", label: settings.lightMode ? "Warm Paper" : "Warm Graphite" },
                     ] as { id: SurfacePreset; label: string }[]
@@ -1209,9 +1209,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 <div className="grid grid-cols-3 gap-1">
                   {(
                     [
-                      { id: "default", label: en ? "Default" : "Standar" },
+                      { id: "default", label: en ? "Windows Native" : "Native Windows" },
                       { id: "mono", label: "Mono" },
-                      { id: "clean", label: en ? "Clean" : "Bersih" },
+                      { id: "clean", label: en ? "Clean Sans" : "Sans Bersih" },
                     ] as { id: UiFontStyle; label: string }[]
                   ).map((opt) => {
                     const active = (settings.uiFont || "default") === opt.id;
@@ -1822,9 +1822,18 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   </div>
                   <ToggleSwitch
                     checked={settings.widgetClickThrough}
-                    onToggle={() =>
-                      onChange((prev) => ({ ...prev, widgetClickThrough: !prev.widgetClickThrough }))
-                    }
+                    onToggle={() => {
+                      const next = !settings.widgetClickThrough;
+                      onChange((prev) => ({ ...prev, widgetClickThrough: next }));
+                      if (next) {
+                        onToast(
+                          "info",
+                          en
+                            ? "Click-Through enabled — unlock anytime here or via System Tray right-click → Unlock Widget."
+                            : "Mode Tembus Klik aktif — buka kunci kapan saja di sini atau klik kanan ikon Tray → Buka Kunci Widget."
+                        );
+                      }
+                    }}
                   />
                 </div>
                 <div className="flex items-center justify-between text-[12px]">

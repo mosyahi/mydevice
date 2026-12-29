@@ -141,6 +141,11 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
   const [loadingHosts, setLoadingHosts] = useState(false);
   const [cleaningHosts, setCleaningHosts] = useState(false);
   const [confirmCleanHosts, setConfirmCleanHosts] = useState(false);
+  const [confirmShieldAction, setConfirmShieldAction] = useState<{
+    type: "block" | "kill";
+    ev: WatchdogEvent;
+  } | null>(null);
+  const [runningShieldAction, setRunningShieldAction] = useState(false);
   const [hostsFilter, setHostsFilter] = useState<"all" | "suspicious" | "adblock" | "local">("all");
   const [shieldSeverityFilter, setShieldSeverityFilter] = useState<"all" | "high" | "warning" | "info">("all");
 
@@ -469,17 +474,18 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
   }, [subTab]);
 
   useEffect(() => {
-    if (!confirmThreat && !confirmStartup && !confirmCleanHosts) return;
+    if (!confirmThreat && !confirmStartup && !confirmCleanHosts && !confirmShieldAction) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         if (!killingThreat) setConfirmThreat(null);
         if (!deletingStartup) setConfirmStartup(null);
         if (!cleaningHosts) setConfirmCleanHosts(false);
+        if (!runningShieldAction) setConfirmShieldAction(null);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [confirmThreat, killingThreat, confirmStartup, deletingStartup, confirmCleanHosts, cleaningHosts]);
+  }, [confirmThreat, killingThreat, confirmStartup, deletingStartup, confirmCleanHosts, cleaningHosts, confirmShieldAction, runningShieldAction]);
 
   const handleConfirmKillThreat = async (threat: SuspiciousProcess) => {
     if (killingThreat) return;
@@ -1163,14 +1169,7 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
                             {ev.exePath && (
                               <button
                                 type="button"
-                                onClick={async () => {
-                                  try {
-                                    const msg = await api.blockAppFirewall(ev.exePath!);
-                                    onToast("success", msg);
-                                  } catch (e) {
-                                    onToast("error", String(e));
-                                  }
-                                }}
+                                onClick={() => setConfirmShieldAction({ type: "block", ev })}
                                 className="ind-act-danger px-2.5 py-1 rounded-[5px] ind-mono text-[10.5px] font-semibold cursor-pointer"
                               >
                                 {en ? "Block Firewall" : "Blokir Firewall"}
@@ -1179,15 +1178,7 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
                             {ev.pid && (
                               <button
                                 type="button"
-                                onClick={async () => {
-                                  try {
-                                    const msg = await api.killProcess(ev.pid!);
-                                    onToast("success", msg);
-                                    onDismissWatchdogEvent?.(ev.id);
-                                  } catch (e) {
-                                    onToast("error", String(e));
-                                  }
-                                }}
+                                onClick={() => setConfirmShieldAction({ type: "kill", ev })}
                                 className="ind-act-danger px-2.5 py-1 rounded-[5px] ind-mono text-[10.5px] font-semibold cursor-pointer"
                               >
                                 {en ? "End Process" : "Akhiri Proses"}
@@ -2462,6 +2453,11 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
                 );
               })}
             </div>
+            <p className="text-[11px] text-[var(--ind-muted)] pt-1">
+              {en
+                ? "Note: If hotel/cafe/campus Wi-Fi login portals fail to open, switch DNS back to Automatic (DHCP)."
+                : "Catatan: Jika Wi-Fi hotel/kafe/kampus gagal menampilkan halaman login, kembalikan DNS ke Otomatis (DHCP)."}
+            </p>
           </div>
 
           {/* Card 2: Hosts File Shield */}
@@ -2822,6 +2818,89 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
                   : en
                   ? `Kill PID ${confirmThreat.pid}`
                   : `Hentikan PID ${confirmThreat.pid}`}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Confirm Active Shield Action Modal (Block Firewall / End Process) */}
+      {confirmShieldAction && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4"
+          onClick={() => !runningShieldAction && setConfirmShieldAction(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-[8px] bg-[var(--ind-bg)] border border-[var(--ind-line-strong)] border-l-[3px] p-5 space-y-3.5 shadow-2xl"
+            style={{ borderLeftColor: "var(--ind-bad)" }}
+          >
+            <h3 className="text-[15px] font-bold text-[var(--ind-ink)]">
+              {confirmShieldAction.type === "block"
+                ? en
+                  ? "Block App in Windows Firewall?"
+                  : "Blokir Aplikasi di Windows Firewall?"
+                : en
+                ? "Terminate Process?"
+                : "Akhiri Proses?"}
+            </h3>
+            <p className="text-[12px] text-[var(--ind-ink-2)] leading-relaxed">
+              {confirmShieldAction.type === "block"
+                ? en
+                  ? "Internet access for this executable will be blocked immediately. You can unblock it anytime in the Firewall tab."
+                  : "Akses internet aplikasi ini akan diblokir langsung. Kamu bisa membuka blokir kapan saja di tab Firewall."
+                : en
+                ? `Stop "${confirmShieldAction.ev.processName || confirmShieldAction.ev.title}" (PID ${confirmShieldAction.ev.pid})? Any unsaved work in this app may be lost.`
+                : `Hentikan "${confirmShieldAction.ev.processName || confirmShieldAction.ev.title}" (PID ${confirmShieldAction.ev.pid})? Pekerjaan yang belum disimpan di aplikasi ini dapat hilang.`}
+            </p>
+            <div className="ind-mono text-[11px] text-[var(--ind-muted)] bg-[var(--ind-rail)] border border-[var(--ind-line)] rounded-[6px] p-2.5 break-all">
+              {confirmShieldAction.type === "block"
+                ? confirmShieldAction.ev.exePath
+                : confirmShieldAction.ev.detail}
+            </div>
+            <div className="pt-1 flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={runningShieldAction}
+                onClick={() => setConfirmShieldAction(null)}
+                className="ind-act-btn px-3.5 py-2 rounded-[6px] ind-mono text-[11px] font-semibold disabled:opacity-50 cursor-pointer"
+              >
+                {en ? "Cancel" : "Batal"}
+              </button>
+              <button
+                type="button"
+                disabled={runningShieldAction}
+                onClick={async () => {
+                  if (runningShieldAction) return;
+                  setRunningShieldAction(true);
+                  try {
+                    if (confirmShieldAction.type === "block" && confirmShieldAction.ev.exePath) {
+                      const msg = await api.blockAppFirewall(confirmShieldAction.ev.exePath);
+                      onToast("success", msg);
+                    } else if (confirmShieldAction.type === "kill" && confirmShieldAction.ev.pid) {
+                      const msg = await api.killProcess(confirmShieldAction.ev.pid);
+                      onToast("success", msg);
+                      onDismissWatchdogEvent?.(confirmShieldAction.ev.id);
+                    }
+                    setConfirmShieldAction(null);
+                  } catch (e) {
+                    onToast("error", String(e));
+                  } finally {
+                    setRunningShieldAction(false);
+                  }
+                }}
+                className="px-3.5 py-2 rounded-[6px] ind-mono text-[11px] font-bold text-white hover:brightness-110 transition disabled:opacity-50 cursor-pointer"
+                style={{ backgroundColor: "var(--ind-bad)" }}
+              >
+                {runningShieldAction
+                  ? "..."
+                  : confirmShieldAction.type === "block"
+                  ? en
+                    ? "Block Firewall"
+                    : "Blokir Firewall"
+                  : en
+                  ? "End Process"
+                  : "Akhiri Proses"}
               </button>
             </div>
           </div>

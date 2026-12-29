@@ -109,7 +109,7 @@ function loadBoosterConfig(): AutoBoosterConfig {
 }
 
 const DEFAULT_SETTINGS: AppSettings = {
-  theme: "orange",
+  theme: "cyan",
   lightMode: false,
   language: "id",
   pollIntervalMs: 1500,
@@ -171,12 +171,14 @@ function loadSettings(): AppSettings {
     if (raw) {
       const parsed = JSON.parse(raw);
       let resolvedTheme = parsed?.theme || DEFAULT_SETTINGS.theme;
-      if (!localStorage.getItem("mydevice_design_d_accent_v1")) {
-        if (resolvedTheme === "cyan") {
-          resolvedTheme = "orange";
-        }
+      let resolvedSurface = parsed?.surfacePreset || DEFAULT_SETTINGS.surfacePreset;
+      let resolvedFont = parsed?.uiFont || DEFAULT_SETTINGS.uiFont;
+      if (!localStorage.getItem("mydevice_native_identity_v341")) {
+        resolvedTheme = "cyan";
+        resolvedSurface = "default";
+        resolvedFont = "default";
         try {
-          localStorage.setItem("mydevice_design_d_accent_v1", "1");
+          localStorage.setItem("mydevice_native_identity_v341", "1");
         } catch {
           // ignore
         }
@@ -199,6 +201,8 @@ function loadSettings(): AppSettings {
         ...DEFAULT_SETTINGS,
         ...parsed,
         theme: resolvedTheme,
+        surfacePreset: resolvedSurface,
+        uiFont: resolvedFont,
         liteMode: Boolean(parsed?.liteMode),
         trayIconMode,
         widgetLayer: resolvedLayer,
