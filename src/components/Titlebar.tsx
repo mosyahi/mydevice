@@ -35,6 +35,7 @@ interface TitlebarProps {
   updateAvailableVersion?: string | null;
   updateStage?: "idle" | "available" | "downloading" | "installing";
   updateProgressPct?: number;
+  commandPaletteShortcut?: string;
   onTriggerUpdate?: () => void;
   onOpenCommandPalette: () => void;
 }
@@ -59,6 +60,7 @@ export const Titlebar: React.FC<TitlebarProps> = React.memo(
     updateAvailableVersion,
     updateStage = "idle",
     updateProgressPct = 0,
+    commandPaletteShortcut = "Ctrl+K",
     onTriggerUpdate,
     onOpenCommandPalette,
   }) => {
@@ -180,9 +182,11 @@ export const Titlebar: React.FC<TitlebarProps> = React.memo(
             <Search className="w-3.5 h-3.5 shrink-0" />
             <span className="truncate">{t(language, "searchPlaceholder")}</span>
           </span>
-          <kbd className="px-1.5 py-[1px] rounded-[3px] bg-[var(--ind-bg)] border border-[var(--ind-line-strong)] ind-mono text-[10px] text-[var(--ind-ink-2)] shrink-0">
-            Ctrl+K
-          </kbd>
+          {commandPaletteShortcut && (
+            <kbd className="px-1.5 py-[1px] rounded-[3px] bg-[var(--ind-bg)] border border-[var(--ind-line-strong)] ind-mono text-[10px] text-[var(--ind-ink-2)] shrink-0">
+              {commandPaletteShortcut}
+            </kbd>
+          )}
         </button>
 
         {/* Right: Instrument Pills & Window Controls */}

@@ -2,6 +2,16 @@
 
 All notable changes to **MyDevice** are documented here.
 
+## [3.4.2] - 2026-12-29
+
+### Fixed
+- **Independent Global Shortcut Registration & Conflict Status:** `update_global_shortcuts` now registers each global hotkey individually instead of rolling back all shortcuts when one collides with another app, and returns per-action status so Settings shows live `ACTIVE` / `CONFLICT` badges and accurate OS registration toasts.
+- **Physical Key Code (`e.code`) Recording & Matching:** Rewrote `formatShortcutFromEvent` to inspect `e.code` first (with `e.key` fallback), fixing `Ctrl+Shift+1..0` and shifted symbol combos (`!`, `@`, `#`, `_`, etc.), and expanded Rust key parsing to support brackets, semicolon, quote, backslash, navigation keys (`Insert`/`Home`/`End`/`PageUp`/`PageDown`), arrows, and `Numpad0..9`.
+- **Pause Global Hotkeys While Recording & Capture-Phase In-App Listener:** Added `set_global_shortcuts_paused` (guarded by `ensure_main_window`) to temporarily unregister global shortcuts during recording so existing bindings do not fire while rebinding, and switched the in-app `keydown` listener to the capture phase.
+
+### Changed & Improved
+- **Synced Shortcut Labels:** Updated the Titlebar Command Palette badge and Sidebar *To Tray* tooltip to reflect the user's configured shortcuts instead of hardcoded `Ctrl+K` / `Ctrl+Shift+M`.
+
 ## [3.4.1] - 2026-12-29
 
 ### Changed & Improved

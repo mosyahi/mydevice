@@ -22,6 +22,7 @@ import type {
   FirewallRuleItem,
   GithubCommunityStats,
   GlobalShortcutsConfig,
+  GlobalShortcutsUpdateResult,
   HardwareSpec,
   HistoryPoint,
   HostsReport,
@@ -161,7 +162,9 @@ export const api = {
   showMainWindow: () => invoke<void>("show_main_window"),
   setAppLanguage: (language: AppLanguage) => invoke<boolean>("set_app_language", { language }),
   updateGlobalShortcuts: (config: GlobalShortcutsConfig) =>
-    invoke<GlobalShortcutsConfig>("update_global_shortcuts", { config }),
+    invoke<GlobalShortcutsUpdateResult>("update_global_shortcuts", { config }),
+  setGlobalShortcutsPaused: (paused: boolean) =>
+    invoke<void>("set_global_shortcuts_paused", { paused }),
   syncTrayFocusState: (active: boolean) =>
     invoke<void>("sync_tray_focus_state", { active }),
   sendNotification: (title: string, body: string) =>

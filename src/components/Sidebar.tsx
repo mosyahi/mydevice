@@ -21,6 +21,7 @@ interface SidebarProps {
   isAdmin?: boolean;
   watchdogCount: number;
   appVersion?: string;
+  toggleWindowShortcut?: string;
   onRestartAdmin: () => void;
   onHideToTray: () => void;
   onToggleWidget: () => void;
@@ -37,7 +38,8 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
     username,
     isAdmin,
     watchdogCount,
-    appVersion = "3.4.1",
+    appVersion = "3.4.2",
+    toggleWindowShortcut,
     onRestartAdmin,
     onHideToTray,
     onToggleWidget,
@@ -170,7 +172,10 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
           <button
             type="button"
             onClick={onHideToTray}
-            title="Ctrl+Shift+M"
+            title={
+              toggleWindowShortcut ||
+              (en ? "Minimize to System Tray" : "Sembunyikan ke System Tray")
+            }
             className="w-full py-[5px] rounded-[4px] border border-[var(--ind-line)] bg-[var(--ind-mod)] hover:bg-[var(--ind-mod-2)] hover:border-[var(--ind-line-strong)] ind-mono text-[9.5px] font-bold tracking-[0.08em] text-[var(--ind-ink-2)] transition cursor-pointer"
           >
             {compact ? "TRY" : en ? "TO TRAY" : "KE TRAY"}
