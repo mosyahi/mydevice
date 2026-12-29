@@ -4,8 +4,35 @@
 use crate::i18n::{is_en, tr};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use tauri_plugin_global_shortcut::{Code, Modifiers, Shortcut};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GlobalShortcutFailure {
+    pub action: String,
+    pub shortcut: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GlobalShortcutsUpdateResult {
+    pub config: GlobalShortcutsConfig,
+    pub registered: Vec<String>,
+    pub failed: Vec<GlobalShortcutFailure>,
+}
+
+pub fn action_id_to_camel(action_id: &str) -> &'static str {
+    match action_id {
+        "toggle_window" => "toggleWindow",
+        "toggle_widget" => "toggleWidget",
+        "trim_ram" => "trimRam",
+        "quick_diagnose" => "quickDiagnose",
+        _ => "",
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -113,6 +140,11 @@ fn parse_key_token(token: &str) -> Option<(String, Code)> {
             '-' => Some(("-".into(), Code::Minus)),
             '=' => Some(("=".into(), Code::Equal)),
             '`' => Some(("`".into(), Code::Backquote)),
+            '[' => Some(("[".into(), Code::BracketLeft)),
+            ']' => Some(("]".into(), Code::BracketRight)),
+            ';' => Some((";".into(), Code::Semicolon)),
+            '\'' => Some(("'".into(), Code::Quote)),
+            '\\' => Some(("\\".into(), Code::Backslash)),
             _ => None,
         };
     }
@@ -134,12 +166,36 @@ fn parse_key_token(token: &str) -> Option<(String, Code)> {
         "TAB" => Some(("Tab".into(), Code::Tab)),
         "ESC" | "ESCAPE" => Some(("Esc".into(), Code::Escape)),
         "DELETE" | "DEL" => Some(("Delete".into(), Code::Delete)),
+        "INSERT" | "INS" => Some(("Insert".into(), Code::Insert)),
+        "HOME" => Some(("Home".into(), Code::Home)),
+        "END" => Some(("End".into(), Code::End)),
+        "PAGEUP" | "PGUP" => Some(("PageUp".into(), Code::PageUp)),
+        "PAGEDOWN" | "PGDN" => Some(("PageDown".into(), Code::PageDown)),
+        "UP" | "ARROWUP" => Some(("Up".into(), Code::ArrowUp)),
+        "DOWN" | "ARROWDOWN" => Some(("Down".into(), Code::ArrowDown)),
+        "LEFT" | "ARROWLEFT" => Some(("Left".into(), Code::ArrowLeft)),
+        "RIGHT" | "ARROWRIGHT" => Some(("Right".into(), Code::ArrowRight)),
+        "NUMPAD0" | "NUM0" => Some(("Numpad0".into(), Code::Numpad0)),
+        "NUMPAD1" | "NUM1" => Some(("Numpad1".into(), Code::Numpad1)),
+        "NUMPAD2" | "NUM2" => Some(("Numpad2".into(), Code::Numpad2)),
+        "NUMPAD3" | "NUM3" => Some(("Numpad3".into(), Code::Numpad3)),
+        "NUMPAD4" | "NUM4" => Some(("Numpad4".into(), Code::Numpad4)),
+        "NUMPAD5" | "NUM5" => Some(("Numpad5".into(), Code::Numpad5)),
+        "NUMPAD6" | "NUM6" => Some(("Numpad6".into(), Code::Numpad6)),
+        "NUMPAD7" | "NUM7" => Some(("Numpad7".into(), Code::Numpad7)),
+        "NUMPAD8" | "NUM8" => Some(("Numpad8".into(), Code::Numpad8)),
+        "NUMPAD9" | "NUM9" => Some(("Numpad9".into(), Code::Numpad9)),
         "COMMA" => Some((",".into(), Code::Comma)),
         "PERIOD" => Some((".".into(), Code::Period)),
         "SLASH" => Some(("/".into(), Code::Slash)),
         "MINUS" => Some(("-".into(), Code::Minus)),
         "EQUAL" => Some(("=".into(), Code::Equal)),
         "BACKQUOTE" => Some(("`".into(), Code::Backquote)),
+        "BRACKETLEFT" => Some(("[".into(), Code::BracketLeft)),
+        "BRACKETRIGHT" => Some(("]".into(), Code::BracketRight)),
+        "SEMICOLON" => Some((";".into(), Code::Semicolon)),
+        "QUOTE" => Some(("'".into(), Code::Quote)),
+        "BACKSLASH" => Some(("\\".into(), Code::Backslash)),
         _ => None,
     }
 }
@@ -297,6 +353,7 @@ pub fn format_label_with_shortcut(base_label: &str, shortcut: &str) -> String {
 pub struct GlobalShortcutsState {
     bindings: Mutex<HashMap<Shortcut, &'static str>>,
     config: Mutex<GlobalShortcutsConfig>,
+    paused: AtomicBool,
 }
 
 impl GlobalShortcutsState {
@@ -304,11 +361,30 @@ impl GlobalShortcutsState {
         Self {
             bindings: Mutex::new(HashMap::new()),
             config: Mutex::new(GlobalShortcutsConfig::default()),
+            paused: AtomicBool::new(false),
         }
     }
 
+    pub fn set_paused(&self, paused: bool) -> bool {
+        self.paused.swap(paused, Ordering::SeqCst)
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused.load(Ordering::SeqCst)
+    }
+
     pub fn action_for(&self, sc: &Shortcut) -> Option<&'static str> {
+        if self.is_paused() {
+            return None;
+        }
         self.bindings.lock().ok()?.get(sc).copied()
+    }
+
+    pub fn get_bindings(&self) -> Vec<(Shortcut, &'static str)> {
+        self.bindings
+            .lock()
+            .map(|b| b.iter().map(|(k, v)| (*k, *v)).collect())
+            .unwrap_or_default()
     }
 
     pub fn set_bindings(&self, cfg: GlobalShortcutsConfig, list: Vec<(Shortcut, &'static str)>) {
@@ -395,5 +471,71 @@ mod tests {
             format_label_with_shortcut("Open MyDevice", &norm.toggle_window),
             "Open MyDevice (Ctrl+Shift+M)"
         );
+    }
+
+    #[test]
+    fn parses_digits_brackets_navigation_and_numpad_keys() {
+        let (l1, sc1) = parse_shortcut_combo("Ctrl+Shift+1").expect("digit combo");
+        assert_eq!(l1, "Ctrl+Shift+1");
+        assert_eq!(
+            sc1,
+            Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::Digit1)
+        );
+
+        let (l2, sc2) = parse_shortcut_combo("Alt+[").expect("bracket combo");
+        assert_eq!(l2, "Alt+[");
+        assert_eq!(sc2, Shortcut::new(Some(Modifiers::ALT), Code::BracketLeft));
+
+        let (l3, sc3) = parse_shortcut_combo("Ctrl+Alt+Home").expect("home combo");
+        assert_eq!(l3, "Ctrl+Alt+Home");
+        assert_eq!(
+            sc3,
+            Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::Home)
+        );
+
+        let (l4, sc4) = parse_shortcut_combo("Ctrl+Shift+Numpad5").expect("numpad combo");
+        assert_eq!(l4, "Ctrl+Shift+Numpad5");
+        assert_eq!(
+            sc4,
+            Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::Numpad5)
+        );
+
+        let (l5, sc5) = parse_shortcut_combo("Ctrl+Alt+Up").expect("arrow combo");
+        assert_eq!(l5, "Ctrl+Alt+Up");
+        assert_eq!(
+            sc5,
+            Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::ArrowUp)
+        );
+    }
+
+    #[test]
+    fn tracks_pause_flag_and_bindings_roundtrip() {
+        let st = GlobalShortcutsState::new();
+        let sc = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyM);
+        st.set_bindings(GlobalShortcutsConfig::default(), vec![(sc, "toggle_window")]);
+        assert!(!st.is_paused());
+        assert_eq!(st.action_for(&sc), Some("toggle_window"));
+
+        let was = st.set_paused(true);
+        assert!(!was);
+        assert!(st.is_paused());
+        assert_eq!(st.action_for(&sc), None);
+
+        let roundtrip = st.get_bindings();
+        assert_eq!(roundtrip, vec![(sc, "toggle_window")]);
+
+        let was2 = st.set_paused(false);
+        assert!(was2);
+        assert!(!st.is_paused());
+        assert_eq!(st.action_for(&sc), Some("toggle_window"));
+    }
+
+    #[test]
+    fn maps_action_ids_to_camel_case() {
+        assert_eq!(action_id_to_camel("toggle_window"), "toggleWindow");
+        assert_eq!(action_id_to_camel("toggle_widget"), "toggleWidget");
+        assert_eq!(action_id_to_camel("trim_ram"), "trimRam");
+        assert_eq!(action_id_to_camel("quick_diagnose"), "quickDiagnose");
+        assert_eq!(action_id_to_camel("unknown"), "");
     }
 }

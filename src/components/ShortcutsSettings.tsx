@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { AlertTriangle, Keyboard, RotateCcw, X } from "lucide-react";
+import { api } from "../api";
 import type {
   AppLanguage,
   GlobalShortcutsConfig,
@@ -46,9 +47,46 @@ const RESERVED_COMBOS = new Set([
   "Ctrl+Alt+Delete",
 ]);
 
+const CODE_KEY_LABELS: Record<string, string> = {
+  Comma: ",",
+  Period: ".",
+  Slash: "/",
+  Minus: "-",
+  Equal: "=",
+  Backquote: "`",
+  BracketLeft: "[",
+  BracketRight: "]",
+  Semicolon: ";",
+  Quote: "'",
+  Backslash: "\\",
+  Space: "Space",
+  Tab: "Tab",
+  Escape: "Esc",
+  Delete: "Delete",
+  Insert: "Insert",
+  Home: "Home",
+  End: "End",
+  PageUp: "PageUp",
+  PageDown: "PageDown",
+  ArrowUp: "Up",
+  ArrowDown: "Down",
+  ArrowLeft: "Left",
+  ArrowRight: "Right",
+};
+
 export function formatShortcutFromEvent(e: KeyboardEvent): string | null {
   const key = e.key;
-  if (key === "Control" || key === "Shift" || key === "Alt" || key === "Meta") {
+  const code = e.code || "";
+  if (
+    key === "Control" ||
+    key === "Shift" ||
+    key === "Alt" ||
+    key === "Meta" ||
+    code.startsWith("Control") ||
+    code.startsWith("Shift") ||
+    code.startsWith("Alt") ||
+    code.startsWith("Meta")
+  ) {
     return null;
   }
   const hasCtrl = e.ctrlKey;
@@ -62,25 +100,46 @@ export function formatShortcutFromEvent(e: KeyboardEvent): string | null {
   }
 
   let keyLabel = "";
-  if (key.length === 1) {
-    const ch = key.toUpperCase();
-    if (/^[A-Z0-9,./\-=`]$/.test(ch)) {
-      keyLabel = ch;
+  if (code) {
+    const keyMatch = /^Key([A-Z])$/.exec(code);
+    const digitMatch = /^Digit([0-9])$/.exec(code);
+    const fMatch = /^F([1-9]|1[0-2])$/.exec(code);
+    const numpadMatch = /^Numpad([0-9])$/.exec(code);
+    if (keyMatch) {
+      keyLabel = keyMatch[1];
+    } else if (digitMatch) {
+      keyLabel = digitMatch[1];
+    } else if (fMatch) {
+      keyLabel = `F${fMatch[1]}`;
+    } else if (numpadMatch) {
+      keyLabel = `Numpad${numpadMatch[1]}`;
+    } else if (CODE_KEY_LABELS[code]) {
+      keyLabel = CODE_KEY_LABELS[code];
+    }
+  }
+
+  // Fallback to e.key when e.code is empty or unrecognized
+  if (!keyLabel) {
+    if (key.length === 1) {
+      const ch = key.toUpperCase();
+      if (/^[A-Z0-9,./\-=`\[\];'\\]$/.test(ch)) {
+        keyLabel = ch;
+      } else {
+        return null;
+      }
+    } else if (/^F([1-9]|1[0-2])$/i.test(key)) {
+      keyLabel = key.toUpperCase();
+    } else if (key === " ") {
+      keyLabel = "Space";
+    } else if (key === "Escape") {
+      keyLabel = "Esc";
+    } else if (key === "Delete") {
+      keyLabel = "Delete";
+    } else if (key === "Tab") {
+      keyLabel = "Tab";
     } else {
       return null;
     }
-  } else if (/^F([1-9]|1[0-2])$/i.test(key)) {
-    keyLabel = key.toUpperCase();
-  } else if (key === " ") {
-    keyLabel = "Space";
-  } else if (key === "Escape") {
-    keyLabel = "Esc";
-  } else if (key === "Delete") {
-    keyLabel = "Delete";
-  } else if (key === "Tab") {
-    keyLabel = "Tab";
-  } else {
-    return null;
   }
 
   const parts: string[] = [];
@@ -94,6 +153,7 @@ export function formatShortcutFromEvent(e: KeyboardEvent): string | null {
 interface ShortcutsSettingsProps {
   shortcuts: ShortcutsConfig;
   language: AppLanguage;
+  globalShortcutErrors?: Partial<Record<keyof GlobalShortcutsConfig, string>>;
   onUpdate: (next: ShortcutsConfig) => void;
   onToast: (type: "success" | "error" | "info", text: string) => void;
 }
@@ -111,19 +171,38 @@ declare global {
 export const ShortcutsSettings: React.FC<ShortcutsSettingsProps> = ({
   shortcuts,
   language,
+  globalShortcutErrors,
   onUpdate,
   onToast,
 }) => {
   const en = language === "en";
   const [recording, setRecording] = useState<RecordingTarget | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const wasPausedRef = useRef(false);
 
   useEffect(() => {
     window.__MYDEVICE_RECORDING_SHORTCUT__ = recording !== null;
+    if (recording !== null) {
+      wasPausedRef.current = true;
+      api.setGlobalShortcutsPaused(true).catch(() => {});
+    } else if (wasPausedRef.current) {
+      wasPausedRef.current = false;
+      api.setGlobalShortcutsPaused(false).catch(() => {});
+    }
     return () => {
       window.__MYDEVICE_RECORDING_SHORTCUT__ = false;
     };
   }, [recording]);
+
+  useEffect(() => {
+    return () => {
+      window.__MYDEVICE_RECORDING_SHORTCUT__ = false;
+      if (wasPausedRef.current) {
+        wasPausedRef.current = false;
+        api.setGlobalShortcutsPaused(false).catch(() => {});
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!recording) return;
@@ -200,13 +279,18 @@ export const ShortcutsSettings: React.FC<ShortcutsSettingsProps> = ({
               ...shortcuts,
               inApp: { ...shortcuts.inApp, [recording.key]: combo },
             };
+      if (recording.scope === "global") {
+        wasPausedRef.current = false;
+      }
       onUpdate(next);
       setRecording(null);
       setErrorMsg(null);
-      onToast(
-        "success",
-        en ? `Shortcut updated to ${combo}.` : `Pintasan diperbarui ke ${combo}.`
-      );
+      if (recording.scope === "inApp") {
+        onToast(
+          "success",
+          en ? `Shortcut updated to ${combo}.` : `Pintasan diperbarui ke ${combo}.`
+        );
+      }
     };
 
     window.addEventListener("keydown", onKeyDown, true);
@@ -214,6 +298,9 @@ export const ShortcutsSettings: React.FC<ShortcutsSettingsProps> = ({
   }, [recording, shortcuts, en, onUpdate, onToast]);
 
   const clearBinding = (target: RecordingTarget) => {
+    if (target.scope === "global") {
+      wasPausedRef.current = false;
+    }
     const next: ShortcutsConfig =
       target.scope === "global"
         ? { ...shortcuts, global: { ...shortcuts.global, [target.key]: "" } }
@@ -223,6 +310,7 @@ export const ShortcutsSettings: React.FC<ShortcutsSettingsProps> = ({
   };
 
   const resetDefaults = () => {
+    wasPausedRef.current = false;
     onUpdate({
       global: { ...DEFAULT_SHORTCUTS.global },
       inApp: { ...DEFAULT_SHORTCUTS.inApp },
@@ -330,14 +418,52 @@ export const ShortcutsSettings: React.FC<ShortcutsSettingsProps> = ({
     value: string
   ) => {
     const isRec = recording?.scope === target.scope && recording?.key === target.key;
+    const conflictReason =
+      target.scope === "global" && value ? globalShortcutErrors?.[target.key] : undefined;
     return (
       <div
         key={`${target.scope}-${target.key}`}
-        className="group flex flex-wrap items-center justify-between gap-3 rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] px-3.5 py-2.5"
+        className="group flex flex-wrap items-center justify-between gap-3 rounded-[6px] bg-[var(--ind-rail)] border px-3.5 py-2.5"
+        style={{
+          borderColor: conflictReason ? "var(--ind-bad)" : "var(--ind-line)",
+        }}
       >
         <div className="min-w-[180px] flex-1">
-          <div className="text-[12px] font-semibold text-[var(--ind-ink)]">{title}</div>
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="text-[12px] font-semibold text-[var(--ind-ink)]">{title}</span>
+            {target.scope === "global" && value && (
+              <span
+                className="px-1.5 py-[1px] rounded-[3px] ind-mono text-[9px] font-bold tracking-[0.06em] border"
+                style={
+                  conflictReason
+                    ? {
+                        color: "var(--ind-bad)",
+                        borderColor: "var(--ind-bad)",
+                        backgroundColor: "var(--ind-mod)",
+                      }
+                    : {
+                        color: "var(--ind-ok)",
+                        borderColor: "var(--ind-line-strong)",
+                        backgroundColor: "var(--ind-mod)",
+                      }
+                }
+              >
+                {conflictReason
+                  ? en
+                    ? "CONFLICT"
+                    : "BENTROK"
+                  : en
+                  ? "ACTIVE"
+                  : "AKTIF"}
+              </span>
+            )}
+          </div>
           <div className="text-[11px] text-[var(--ind-muted)]">{desc}</div>
+          {conflictReason && (
+            <div className="text-[10.5px] mt-0.5" style={{ color: "var(--ind-bad)" }}>
+              {conflictReason}
+            </div>
+          )}
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
           <button

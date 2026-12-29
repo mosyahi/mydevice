@@ -12,6 +12,7 @@ import type {
   AlertHistoryItem,
   AppSettings,
   AutoBoosterConfig,
+  GlobalShortcutsConfig,
   NavTab,
   SystemSnapshot,
   ToastMessage,
@@ -262,6 +263,10 @@ export default function App() {
   const [showPalette, setShowPalette] = useState(false);
   const [showDiagnose, setShowDiagnose] = useState(false);
   const [focusMode, setFocusMode] = useState(false);
+  const [globalShortcutErrors, setGlobalShortcutErrors] = useState<
+    Partial<Record<keyof GlobalShortcutsConfig, string>>
+  >({});
+  const shortcutsSyncedOnceRef = useRef(false);
   const [boosterConfig, setBoosterConfig] = useState<AutoBoosterConfig>(loadBoosterConfig);
   const [activeBoostApp, setActiveBoostApp] = useState<string | null>(null);
   const [windowVisible, setWindowVisible] = useState(() => !document.hidden);
@@ -556,13 +561,56 @@ export default function App() {
 
   // Sync customizable global shortcuts to Rust backend & Tray labels
   useEffect(() => {
-    api.updateGlobalShortcuts(settings.shortcuts.global).catch((e) => {
-      const isEn = settingsRef.current.language === "en";
-      pushToast(
-        "error",
-        isEn ? `Shortcut error: ${String(e)}` : `Gagal mendaftarkan pintasan: ${String(e)}`
-      );
-    });
+    let cancelled = false;
+    api
+      .updateGlobalShortcuts(settings.shortcuts.global)
+      .then((res) => {
+        if (cancelled) return;
+        const errMap: Partial<Record<keyof GlobalShortcutsConfig, string>> = {};
+        for (const item of res.failed) {
+          if (
+            item.action === "toggleWindow" ||
+            item.action === "toggleWidget" ||
+            item.action === "trimRam" ||
+            item.action === "quickDiagnose"
+          ) {
+            errMap[item.action] = item.reason;
+          }
+        }
+        setGlobalShortcutErrors(errMap);
+        const isEn = settingsRef.current.language === "en";
+        if (shortcutsSyncedOnceRef.current) {
+          if (res.failed.length > 0) {
+            const list = res.failed.map((f) => f.shortcut).join(", ");
+            pushToast(
+              "error",
+              isEn
+                ? `Conflict: ${list} could not be registered (already used by another app). Other shortcuts remain active.`
+                : `Bentrok: ${list} gagal didaftarkan (dipakai aplikasi lain). Pintasan lain tetap aktif.`
+            );
+          } else {
+            pushToast(
+              "success",
+              isEn
+                ? "Global shortcuts updated & active."
+                : "Pintasan global berhasil didaftarkan & aktif."
+            );
+          }
+        }
+        shortcutsSyncedOnceRef.current = true;
+      })
+      .catch((e) => {
+        if (cancelled) return;
+        const isEn = settingsRef.current.language === "en";
+        pushToast(
+          "error",
+          isEn ? `Shortcut error: ${String(e)}` : `Gagal mendaftarkan pintasan: ${String(e)}`
+        );
+        shortcutsSyncedOnceRef.current = true;
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [
     settings.shortcuts.global.toggleWindow,
     settings.shortcuts.global.toggleWidget,
@@ -728,8 +776,8 @@ export default function App() {
         });
       }
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [settings.shortcuts.inApp, handleNavigate, updateSettings]);
 
   const pushToast = useCallback((type: "success" | "error" | "info", text: string) => {
@@ -1665,6 +1713,7 @@ export default function App() {
         updateAvailableVersion={updateAvailableVersion}
         updateStage={updateStage}
         updateProgressPct={updateProgressPct}
+        commandPaletteShortcut={settings.shortcuts.inApp.commandPalette}
         onTriggerUpdate={handleTriggerUpdate}
         onOpenCommandPalette={() => setShowPalette(true)}
       />
@@ -1714,6 +1763,7 @@ export default function App() {
           isAdmin={snapshot?.isAdmin}
           watchdogCount={watchdogEvents.length}
           appVersion={appVersion}
+          toggleWindowShortcut={settings.shortcuts.global.toggleWindow}
           onRestartAdmin={handleRestartAdmin}
           onHideToTray={handleHideToTray}
           onToggleWidget={handleToggleWidget}
@@ -1853,6 +1903,7 @@ export default function App() {
                 <SettingsPage
                   settings={settings}
                   snapshot={snapshot}
+                  globalShortcutErrors={globalShortcutErrors}
                   onChange={updateSettings}
                   onResetDefaults={() => {
                     updateSettings(DEFAULT_SETTINGS);

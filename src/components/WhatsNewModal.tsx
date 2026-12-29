@@ -42,6 +42,10 @@ export const WhatsNewModal: React.FC<WhatsNewModalProps> = ({
   const defaultHighlights = en
     ? [
         {
+          title: "Reliable Custom Keyboard Shortcuts (v3.4.2)",
+          desc: "Global shortcuts now register independently so a conflict with another app never blocks your other bindings, with live ACTIVE/CONFLICT badges. Fixed Shift+Number/Symbol recording via physical key codes (e.code), paused global hotkeys while recording, moved in-app shortcuts to capture phase, and synced Titlebar/Sidebar shortcut labels.",
+        },
+        {
           title: "MyDevice Native Windows Identity (v3.4.1)",
           desc: "Refreshed default theme to Cool Titanium (Dark) / Cool Aluminum (Light) with Cobalt Blue accent matching the MyDevice logo and Windows Native Segoe UI Variable typography. Signal Orange, Warm Graphite/Paper, and Mono remain selectable in Settings.",
         },
@@ -95,6 +99,10 @@ export const WhatsNewModal: React.FC<WhatsNewModalProps> = ({
         },
       ]
     : [
+        {
+          title: "Perbaikan Pintasan Keyboard Kustom (v3.4.2)",
+          desc: "Pintasan global kini didaftarkan satu per satu agar bentrok dengan aplikasi lain tidak menggagalkan pintasan lainnya, lengkap dengan status AKTIF/BENTROK langsung. Perekaman Shift+Angka/Simbol diperbaiki memakai e.code, pintasan global dijeda sementara saat merekam, listener in-app memakai capture phase, dan label Titlebar/Sidebar tersinkron otomatis.",
+        },
         {
           title: "Identitas Visual Native Windows MyDevice (v3.4.1)",
           desc: "Tema bawaan diperbarui ke Cool Titanium (Gelap) / Cool Aluminum (Terang) dengan aksen Cobalt Blue senada logo MyDevice serta tipografi Windows Native Segoe UI Variable. Pilihan Signal Orange, Warm Graphite/Paper, dan Mono tetap tersedia di Pengaturan.",

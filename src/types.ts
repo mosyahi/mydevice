@@ -723,6 +723,18 @@ export interface ShortcutsConfig {
   inApp: InAppShortcutsConfig;
 }
 
+export interface GlobalShortcutFailure {
+  action: string;
+  shortcut: string;
+  reason: string;
+}
+
+export interface GlobalShortcutsUpdateResult {
+  config: GlobalShortcutsConfig;
+  registered: string[];
+  failed: GlobalShortcutFailure[];
+}
+
 export interface AppSettings {
   theme: AccentTheme;
   lightMode: boolean;

@@ -1629,35 +1629,74 @@ async fn update_global_shortcuts(
     shortcuts_state: State<'_, Arc<GlobalShortcutsState>>,
     tray_menu: State<'_, Arc<TrayMenuState>>,
     config: GlobalShortcutsConfig,
-) -> Result<GlobalShortcutsConfig, String> {
+) -> Result<shortcuts::GlobalShortcutsUpdateResult, String> {
     ensure_main_window(&window)?;
     let (normalized, new_bindings) = shortcuts::validate_and_parse_config(&config)?;
-
-    let prev_cfg = shortcuts_state.get_config();
-    let prev_bindings = shortcuts::validate_and_parse_config(&prev_cfg)
-        .map(|(_, b)| b)
-        .unwrap_or_default();
 
     let gs = app.global_shortcut();
     let _ = gs.unregister_all();
 
-    for (sc, action_id) in &new_bindings {
-        if let Err(e) = gs.register(*sc) {
-            let _ = gs.unregister_all();
-            for (old_sc, _) in &prev_bindings {
-                let _ = gs.register(*old_sc);
+    let mut active_bindings = Vec::new();
+    let mut registered = Vec::new();
+    let mut failed = Vec::new();
+
+    for (sc, action_id) in new_bindings {
+        let camel = shortcuts::action_id_to_camel(action_id);
+        let shortcut_label = match action_id {
+            "toggle_window" => normalized.toggle_window.clone(),
+            "toggle_widget" => normalized.toggle_widget.clone(),
+            "trim_ram" => normalized.trim_ram.clone(),
+            "quick_diagnose" => normalized.quick_diagnose.clone(),
+            _ => String::new(),
+        };
+        match gs.register(sc) {
+            Ok(()) => {
+                active_bindings.push((sc, action_id));
+                registered.push(camel.to_string());
             }
-            return Err(if i18n::is_en() {
-                format!("Failed to register global shortcut for '{action_id}' (may already be in use by another app): {e}")
-            } else {
-                format!("Gagal mendaftarkan pintasan global '{action_id}' (mungkin sedang dipakai aplikasi lain): {e}")
-            });
+            Err(e) => {
+                failed.push(shortcuts::GlobalShortcutFailure {
+                    action: camel.to_string(),
+                    shortcut: shortcut_label,
+                    reason: if i18n::is_en() {
+                        format!("Already in use by another app or blocked by Windows ({e})")
+                    } else {
+                        format!("Sudah dipakai aplikasi lain atau diblokir Windows ({e})")
+                    },
+                });
+            }
         }
     }
 
-    shortcuts_state.set_bindings(normalized.clone(), new_bindings);
+    shortcuts_state.set_paused(false);
+    shortcuts_state.set_bindings(normalized.clone(), active_bindings);
     tray_menu.apply_language(i18n::is_en(), &normalized);
-    Ok(normalized)
+    Ok(shortcuts::GlobalShortcutsUpdateResult {
+        config: normalized,
+        registered,
+        failed,
+    })
+}
+
+#[tauri::command]
+async fn set_global_shortcuts_paused(
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+    shortcuts_state: State<'_, Arc<GlobalShortcutsState>>,
+    paused: bool,
+) -> Result<(), String> {
+    ensure_main_window(&window)?;
+    let was_paused = shortcuts_state.set_paused(paused);
+    let gs = app.global_shortcut();
+    if paused {
+        let _ = gs.unregister_all();
+    } else if was_paused {
+        let _ = gs.unregister_all();
+        for (sc, _) in shortcuts_state.get_bindings() {
+            let _ = gs.register(sc);
+        }
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -1748,7 +1787,7 @@ pub fn run() {
                     }
                     let Some(action) = app
                         .try_state::<Arc<GlobalShortcutsState>>()
-                        .and_then(|st| st.action_for(sc))
+                        .and_then(|st| if st.is_paused() { None } else { st.action_for(sc) })
                     else {
                         return;
                     };
@@ -2444,6 +2483,7 @@ pub fn run() {
             send_desktop_notification,
             set_app_language,
             update_global_shortcuts,
+            set_global_shortcuts_paused,
             sync_tray_focus_state,
             run_quick_diagnostics,
             find_running_matching_app,

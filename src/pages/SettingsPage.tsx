@@ -30,6 +30,7 @@ import { api } from "../api";
 import type {
   AccentTheme,
   AppSettings,
+  GlobalShortcutsConfig,
   StartupPageTab,
   SurfacePreset,
   SystemSnapshot,
@@ -58,6 +59,7 @@ type SettingsTab = "general" | "startup" | "shortcuts" | "widget" | "alerts" | "
 interface SettingsPageProps {
   settings: AppSettings;
   snapshot: SystemSnapshot | null;
+  globalShortcutErrors?: Partial<Record<keyof GlobalShortcutsConfig, string>>;
   onChange: (updater: AppSettings | ((prev: AppSettings) => AppSettings)) => void;
   onResetDefaults: () => void;
   onRunAutoCleanNow: () => void;
@@ -168,6 +170,7 @@ const METRIC_KEYS: { key: keyof WidgetMetricsConfig; label: string }[] = [
 export const SettingsPage: React.FC<SettingsPageProps> = ({
   settings,
   snapshot,
+  globalShortcutErrors,
   onChange,
   onResetDefaults,
   onRunAutoCleanNow,
@@ -1515,6 +1518,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         <ShortcutsSettings
           shortcuts={settings.shortcuts}
           language={settings.language}
+          globalShortcutErrors={globalShortcutErrors}
           onUpdate={(next) => onChange((prev) => ({ ...prev, shortcuts: next }))}
           onToast={onToast}
         />
