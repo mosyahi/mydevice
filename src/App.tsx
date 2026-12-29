@@ -4,7 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { check, type Update } from "@tauri-apps/plugin-updater";
-import { Sparkles, X } from "lucide-react";
+import { X } from "lucide-react";
 import { api } from "./api";
 import type {
   ActiveShieldConfig,
@@ -26,6 +26,7 @@ import { SaweriaPromptModal } from "./components/SaweriaPromptModal";
 import { DEFAULT_SHORTCUTS, formatShortcutFromEvent } from "./components/ShortcutsSettings";
 import { DashboardPage } from "./pages/DashboardPage";
 import { formatBytes, formatTemp } from "./utils/format";
+import { applyCustomAccent, playAlertChime } from "./utils/sound";
 
 // Lazy-load secondary pages & modals to keep startup JS heap & WebView2 memory lean
 const ProcessesPage = lazy(() =>
@@ -108,7 +109,7 @@ function loadBoosterConfig(): AutoBoosterConfig {
 }
 
 const DEFAULT_SETTINGS: AppSettings = {
-  theme: "cyan",
+  theme: "orange",
   lightMode: false,
   language: "id",
   pollIntervalMs: 1500,
@@ -135,7 +136,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   batteryLowAlertThreshold: 20,
   widgetStyle: "classic",
   widgetOpacity: 94,
-  widgetAlwaysOnTop: true,
+  widgetAlwaysOnTop: false,
   widgetClickThrough: false,
   widgetAutoShow: false,
   widgetMetrics: {
@@ -147,6 +148,20 @@ const DEFAULT_SETTINGS: AppSettings = {
     disk: true,
     bat: true,
   },
+  widgetLayer: "desktop",
+  widgetLockPosition: false,
+  widgetScale: 100,
+  widgetShowHeader: true,
+  surfacePreset: "default",
+  customAccentHex: null,
+  uiRadius: "standard",
+  uiFont: "default",
+  uiScale: 100,
+  sidebarCompact: false,
+  showStatusBar: true,
+  showInstrumentTicks: true,
+  reducedMotion: false,
+  alertSoundEnabled: false,
   shortcuts: DEFAULT_SHORTCUTS,
 };
 
@@ -155,6 +170,17 @@ function loadSettings(): AppSettings {
     const raw = localStorage.getItem(SETTINGS_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
+      let resolvedTheme = parsed?.theme || DEFAULT_SETTINGS.theme;
+      if (!localStorage.getItem("mydevice_design_d_accent_v1")) {
+        if (resolvedTheme === "cyan") {
+          resolvedTheme = "orange";
+        }
+        try {
+          localStorage.setItem("mydevice_design_d_accent_v1", "1");
+        } catch {
+          // ignore
+        }
+      }
       const trayIconMode =
         parsed?.trayIconMode === "temp" ||
         parsed?.trayIconMode === "cpu" ||
@@ -163,11 +189,30 @@ function loadSettings(): AppSettings {
           : parsed?.trayTempIcon === false
           ? "logo"
           : "temp";
+      const resolvedLayer =
+        parsed?.widgetLayer === "desktop" ||
+        parsed?.widgetLayer === "normal" ||
+        parsed?.widgetLayer === "top"
+          ? parsed.widgetLayer
+          : "desktop";
       return {
         ...DEFAULT_SETTINGS,
         ...parsed,
+        theme: resolvedTheme,
         liteMode: Boolean(parsed?.liteMode),
         trayIconMode,
+        widgetLayer: resolvedLayer,
+        widgetAlwaysOnTop: resolvedLayer === "top",
+        widgetOpacity:
+          typeof parsed?.widgetOpacity === "number"
+            ? Math.min(100, Math.max(40, parsed.widgetOpacity))
+            : DEFAULT_SETTINGS.widgetOpacity,
+        widgetScale:
+          typeof parsed?.widgetScale === "number"
+            ? Math.min(125, Math.max(80, parsed.widgetScale))
+            : DEFAULT_SETTINGS.widgetScale,
+        widgetLockPosition: Boolean(parsed?.widgetLockPosition),
+        widgetShowHeader: parsed?.widgetShowHeader ?? true,
         widgetMetrics: {
           ...DEFAULT_SETTINGS.widgetMetrics,
           ...(parsed?.widgetMetrics || {}),
@@ -196,7 +241,7 @@ export default function App() {
   const [healthTab, setHealthTab] = useState<"battery" | "ssd" | "ram" | "thermal" | "stability" | "specs">("battery");
   const [storageSubTab, setStorageSubTab] = useState<"cleaner" | "analyzer" | "duplicates" | "devjunk" | "locks" | "apps">("cleaner");
   const [securitySubTab, setSecuritySubTab] = useState<"audit" | "watchdog" | "firewall" | "dns" | "lan" | "threats" | "privacy" | "startup" | "network" | "events" | "scanner">("audit");
-  const [toolsSubTab, setToolsSubTab] = useState<"booster" | "privacy">("booster");
+  const [toolsSubTab, setToolsSubTab] = useState<"power" | "booster" | "utils" | "privacy">("power");
 
   const handleNavigate = useCallback((tab: NavTab, subTab?: string) => {
     setActiveTab(tab);
@@ -207,7 +252,7 @@ export default function App() {
     } else if (tab === "security" && subTab) {
       setSecuritySubTab(subTab as "audit" | "watchdog" | "firewall" | "dns" | "lan" | "threats" | "privacy" | "startup" | "network" | "events" | "scanner");
     } else if (tab === "tools" && subTab) {
-      setToolsSubTab(subTab as "booster" | "privacy");
+      setToolsSubTab(subTab as "power" | "booster" | "utils" | "privacy");
     }
   }, []);
   const [showPalette, setShowPalette] = useState(false);
@@ -233,6 +278,7 @@ export default function App() {
   const focusBusyRef = useRef<boolean>(false);
   const settingsRef = useRef<AppSettings>(settings);
   settingsRef.current = settings;
+  const focusModeRef = useRef<boolean>(false);
 
   const [snapshot, setSnapshot] = useState<SystemSnapshot | null>(null);
   const [cpuHistory, setCpuHistory] = useState<number[]>([]);
@@ -337,6 +383,9 @@ export default function App() {
         ) {
           return prev;
         }
+        if (settingsRef.current.alertSoundEnabled && !focusModeRef.current) {
+          playAlertChime(severity);
+        }
         return [
           { id: alertHistoryIdRef.current++, time, severity, source, title, detail, read: false },
           ...prev.slice(0, 39),
@@ -379,10 +428,29 @@ export default function App() {
   const prevLiteModeRef = useRef(settings.liteMode);
 
   useEffect(() => {
-    document.documentElement.setAttribute("data-accent", settings.theme);
-    document.documentElement.classList.toggle("light-theme", settings.lightMode);
-    document.documentElement.classList.toggle("lite-mode", settings.liteMode);
-  }, [settings.theme, settings.lightMode, settings.liteMode]);
+    const root = document.documentElement;
+    root.setAttribute("data-accent", settings.theme);
+    root.setAttribute("data-surface", settings.surfacePreset || "default");
+    root.setAttribute("data-radius", settings.uiRadius || "standard");
+    root.setAttribute("data-font", settings.uiFont || "default");
+    root.classList.toggle("light-theme", settings.lightMode);
+    root.classList.toggle("lite-mode", settings.liteMode);
+    root.classList.toggle("no-ticks", settings.showInstrumentTicks === false);
+    root.classList.toggle("reduced-motion", Boolean(settings.reducedMotion));
+    root.style.fontSize = `${settings.uiScale || 100}%`;
+    applyCustomAccent(settings.customAccentHex);
+  }, [
+    settings.theme,
+    settings.lightMode,
+    settings.liteMode,
+    settings.surfacePreset,
+    settings.uiRadius,
+    settings.uiFont,
+    settings.uiScale,
+    settings.showInstrumentTicks,
+    settings.reducedMotion,
+    settings.customAccentHex,
+  ]);
 
   // Trim WebView2 & app working set whenever Lite Mode transitions OFF -> ON
   useEffect(() => {
@@ -408,7 +476,7 @@ export default function App() {
       .configureWidget({
         style: settings.widgetStyle,
         opacity: settings.widgetOpacity,
-        alwaysOnTop: settings.widgetAlwaysOnTop,
+        alwaysOnTop: settings.widgetLayer === "top",
         clickThrough: settings.widgetClickThrough,
         tempUnit: settings.tempUnit,
         theme: settings.theme,
@@ -416,6 +484,13 @@ export default function App() {
         language: settings.language,
         metrics: settings.widgetMetrics,
         privacyMask: settings.defaultPrivacyMask,
+        layer: settings.widgetLayer,
+        lockPosition: settings.widgetLockPosition,
+        scale: settings.widgetScale,
+        showHeader: settings.widgetShowHeader,
+        customAccentHex: settings.customAccentHex,
+        surfacePreset: settings.surfacePreset,
+        uiRadius: settings.uiRadius,
       })
       .catch(() => {});
   }, [
@@ -423,12 +498,19 @@ export default function App() {
     settings.widgetOpacity,
     settings.widgetAlwaysOnTop,
     settings.widgetClickThrough,
+    settings.widgetLayer,
+    settings.widgetLockPosition,
+    settings.widgetScale,
+    settings.widgetShowHeader,
     settings.tempUnit,
     settings.theme,
     settings.lightMode,
     settings.language,
     settings.widgetMetrics,
     settings.defaultPrivacyMask,
+    settings.customAccentHex,
+    settings.surfacePreset,
+    settings.uiRadius,
   ]);
 
   // Auto-show Mini HUD widget on startup when enabled (configure first to avoid default-config race)
@@ -439,7 +521,7 @@ export default function App() {
         .configureWidget({
           style: cur.widgetStyle,
           opacity: cur.widgetOpacity,
-          alwaysOnTop: cur.widgetAlwaysOnTop,
+          alwaysOnTop: cur.widgetLayer === "top",
           clickThrough: cur.widgetClickThrough,
           tempUnit: cur.tempUnit,
           theme: cur.theme,
@@ -447,6 +529,13 @@ export default function App() {
           language: cur.language,
           metrics: cur.widgetMetrics,
           privacyMask: cur.defaultPrivacyMask,
+          layer: cur.widgetLayer,
+          lockPosition: cur.widgetLockPosition,
+          scale: cur.widgetScale,
+          showHeader: cur.widgetShowHeader,
+          customAccentHex: cur.customAccentHex,
+          surfacePreset: cur.surfacePreset,
+          uiRadius: cur.uiRadius,
         })
         .catch(() => {})
         .finally(() => {
@@ -479,6 +568,7 @@ export default function App() {
 
   // Keep Focus Mode checkmark synced with System Tray
   useEffect(() => {
+    focusModeRef.current = focusMode;
     api.syncTrayFocusState(focusMode).catch(() => {});
   }, [focusMode]);
 
@@ -518,6 +608,15 @@ export default function App() {
       updateSettings((prev) =>
         prev.widgetClickThrough === b ? prev : { ...prev, widgetClickThrough: b }
       );
+    });
+    bind<string>("mydevice://widget-layer-changed", (layer) => {
+      if (layer === "desktop" || layer === "normal" || layer === "top") {
+        updateSettings((prev) =>
+          prev.widgetLayer === layer
+            ? prev
+            : { ...prev, widgetLayer: layer, widgetAlwaysOnTop: layer === "top" }
+        );
+      }
     });
     bind<boolean>("mydevice://tray-focus-toggle", () => {
       focusToggleRef.current();
@@ -1532,7 +1631,7 @@ export default function App() {
   ]);
 
   return (
-    <div className="h-screen w-screen flex flex-col bg-slate-950 text-slate-100 overflow-hidden border border-slate-800/80">
+    <div className="h-screen w-screen flex flex-col bg-[var(--ind-bg)] text-[var(--ind-ink)] overflow-hidden border border-[var(--ind-line-strong)]">
       <Titlebar
         language={settings.language}
         onToggleLanguage={() =>
@@ -1543,6 +1642,13 @@ export default function App() {
         }
         focusMode={focusMode}
         onToggleFocusMode={handleToggleFocusMode}
+        lightMode={settings.lightMode}
+        onToggleLightMode={() =>
+          updateSettings((prev) => ({
+            ...prev,
+            lightMode: !prev.lightMode,
+          }))
+        }
         liteMode={settings.liteMode}
         onToggleLiteMode={handleToggleLiteMode}
         watchdogEnabled={settings.watchdogEnabled}
@@ -1560,24 +1666,34 @@ export default function App() {
       />
 
       {showPostUpdateBanner && (
-        <div className="shrink-0 px-4 py-1.5 bg-gradient-to-r from-cyan-500/15 via-slate-900 to-emerald-500/15 border-b border-cyan-500/30 flex items-center justify-between gap-3 text-xs">
+        <div
+          className="shrink-0 px-4 py-1.5 flex items-center justify-between gap-3 text-xs border-b"
+          style={{
+            backgroundColor: "var(--ind-mod)",
+            borderColor: "var(--ind-line)",
+          }}
+        >
           <button
             type="button"
             onClick={() => setShowWhatsNewModal(true)}
-            className="flex items-center gap-2 text-cyan-200 hover:text-white font-medium cursor-pointer truncate"
+            className="flex items-center gap-2 font-medium cursor-pointer truncate hover:opacity-85 transition"
+            style={{ color: "var(--ind-ink)" }}
           >
-            <Sparkles className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-            <span className="truncate">
+            <span
+              className="w-2 h-2 rounded-[1.5px] shrink-0"
+              style={{ backgroundColor: "var(--accent-hex)" }}
+            />
+            <span className="truncate ind-mono text-[11px]">
               {settings.language === "en"
-                ? `MyDevice has been updated to v${appVersion} — Click to see what's new →`
-                : `MyDevice berhasil diperbarui ke v${appVersion} — Klik untuk melihat pembaruan terbaru →`}
+                ? `UPDATED TO v${appVersion} — Click to see what's new →`
+                : `BERHASIL DIPERBARUI KE v${appVersion} — Klik untuk melihat catatan rilis →`}
             </span>
           </button>
           <button
             type="button"
             onClick={dismissPostUpdateBanner}
             aria-label="Dismiss"
-            className="p-0.5 rounded hover:bg-slate-800 text-slate-400 hover:text-slate-100 cursor-pointer shrink-0"
+            className="p-0.5 rounded hover:bg-[var(--ind-mod-2)] text-[var(--ind-muted)] hover:text-[var(--ind-ink)] cursor-pointer shrink-0"
           >
             <X className="w-3.5 h-3.5" />
           </button>
@@ -1593,14 +1709,16 @@ export default function App() {
           username={snapshot?.username}
           isAdmin={snapshot?.isAdmin}
           watchdogCount={watchdogEvents.length}
+          appVersion={appVersion}
           onRestartAdmin={handleRestartAdmin}
           onHideToTray={handleHideToTray}
           onToggleWidget={handleToggleWidget}
           onOpenSettings={() => handleNavigate("settings")}
+          compact={settings.sidebarCompact}
         />
 
-        <main className="flex-1 min-w-0 h-full overflow-y-auto bg-slate-950">
-          <div className="max-w-7xl mx-auto p-5 h-full">
+        <main className="flex-1 min-w-0 h-full overflow-y-auto bg-[var(--ind-bg)]">
+          <div className="max-w-[1600px] mx-auto px-5 py-4 h-full">
             {activeTab === "dashboard" && (
               <DashboardPage
                 snapshot={snapshot}
@@ -1626,7 +1744,7 @@ export default function App() {
             )}
             <Suspense
               fallback={
-                <div className="h-full flex items-center justify-center text-xs text-slate-500">
+                <div className="h-full flex items-center justify-center text-xs ind-mono text-[var(--ind-muted)]">
                   {settings.language === "en" ? "Loading module..." : "Memuat modul..."}
                 </div>
               }
@@ -1751,22 +1869,24 @@ export default function App() {
         </main>
       </div>
 
-      <StatusBar
-        language={settings.language}
-        snapshot={snapshot}
-        tempUnit={settings.tempUnit}
-        watchdogEnabled={settings.watchdogEnabled}
-        shieldScanning={shieldScanning}
-        watchdogCount={watchdogEvents.length}
-        liteMode={settings.liteMode}
-        focusMode={focusMode}
-        activeBoostApp={activeBoostApp}
-        appVersion={appVersion}
-        onOpenActiveShield={() => handleNavigate("security", "watchdog")}
-        onToggleLiteMode={handleToggleLiteMode}
-        onOpenHealth={() => handleNavigate("health", "thermal")}
-        onOpenProcesses={() => handleNavigate("processes")}
-      />
+      {settings.showStatusBar !== false && (
+        <StatusBar
+          language={settings.language}
+          snapshot={snapshot}
+          tempUnit={settings.tempUnit}
+          watchdogEnabled={settings.watchdogEnabled}
+          shieldScanning={shieldScanning}
+          watchdogCount={watchdogEvents.length}
+          liteMode={settings.liteMode}
+          focusMode={focusMode}
+          activeBoostApp={activeBoostApp}
+          appVersion={appVersion}
+          onOpenActiveShield={() => handleNavigate("security", "watchdog")}
+          onToggleLiteMode={handleToggleLiteMode}
+          onOpenHealth={() => handleNavigate("health", "thermal")}
+          onOpenProcesses={() => handleNavigate("processes")}
+        />
+      )}
 
       {showPalette && (
         <Suspense fallback={null}>
@@ -1846,7 +1966,7 @@ export default function App() {
         }}
       />
 
-      <ToastContainer toasts={toasts} onDismiss={dismissToast} />
+      <ToastContainer toasts={toasts} language={settings.language} onDismiss={dismissToast} />
     </div>
   );
 }

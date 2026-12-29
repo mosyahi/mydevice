@@ -39,6 +39,14 @@ import type {
 } from "../types";
 import { formatBytes, formatDuration } from "../utils/format";
 import { StorageTreemap } from "../components/Treemap";
+import { SegmentedBar } from "../components/industrial/Instruments";
+
+const LedDot: React.FC<{ color: string }> = ({ color }) => (
+  <span
+    className="w-1.5 h-1.5 rounded-[1px] shrink-0"
+    style={{ backgroundColor: color }}
+  />
+);
 
 interface StoragePageProps {
   language?: AppLanguage;
@@ -656,21 +664,24 @@ export const StoragePage: React.FC<StoragePageProps> = ({
     .reduce((acc, c) => acc + c.fileCount, 0);
 
   return (
-    <div className="space-y-5">
-      {/* Header & Sub-tabs */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="space-y-4 pb-6">
+      {/* Header & Underline Sub-tabs */}
+      <div className="space-y-3">
         <div>
-          <h2 className="text-xl font-bold text-slate-50 tracking-tight">
-            Storage & Cleaning Pro
+          <div className="ind-mono text-[10px] font-bold tracking-[0.12em] uppercase text-[var(--ind-muted)]">
+            MYDEVICE / STORAGE &amp; CLEAN
+          </div>
+          <h2 className="text-[20px] font-bold text-[var(--ind-ink)] tracking-tight mt-0.5">
+            Storage &amp; Cleaning Pro
           </h2>
-          <p className="text-xs text-slate-400 mt-0.5">
+          <p className="text-[12px] text-[var(--ind-muted)] mt-0.5">
             {en
               ? "Safe & Dev Cleaner, Visual Treemap, BLAKE3 Duplicates, File Lock Hunter & Winget App Updater"
               : "Safe & Dev Cleaner, Visual Treemap, Duplikat BLAKE3, Pemburu Pengunci File & Winget App Updater"}
           </p>
         </div>
 
-        <div className="inline-flex flex-wrap rounded-xl bg-slate-900 border border-slate-800 p-1 gap-1">
+        <div className="flex items-center gap-1 overflow-x-auto border-b border-[var(--ind-line)]">
           {(
             [
               { id: "cleaner", label: "Cleaner", icon: Sparkles },
@@ -687,14 +698,23 @@ export const StoragePage: React.FC<StoragePageProps> = ({
               <button
                 key={t.id}
                 onClick={() => setSubTab(t.id)}
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                className={`relative inline-flex items-center gap-1.5 px-3.5 py-2.5 text-[12px] whitespace-nowrap transition cursor-pointer ${
                   active
-                    ? "bg-cyan-500/20 text-cyan-300 border border-cyan-500/30"
-                    : "text-slate-400 hover:text-slate-200 border border-transparent"
+                    ? "font-semibold text-[var(--ind-ink)]"
+                    : "font-medium text-[var(--ind-muted)] hover:text-[var(--ind-ink-2)]"
                 }`}
               >
-                <Icon className="w-3.5 h-3.5" />
-                {t.label}
+                <Icon
+                  className="w-3.5 h-3.5 shrink-0"
+                  style={active ? { color: "var(--accent-hex)" } : undefined}
+                />
+                <span>{t.label}</span>
+                {active && (
+                  <span
+                    className="absolute left-0 right-0 bottom-0 h-[2.5px]"
+                    style={{ backgroundColor: "var(--accent-hex)" }}
+                  />
+                )}
               </button>
             );
           })}
@@ -704,22 +724,36 @@ export const StoragePage: React.FC<StoragePageProps> = ({
       {/* SUBTAB 1: SAFE & DEV CLEANER */}
       {subTab === "cleaner" && (
         <div className="space-y-4">
-          <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-5 flex flex-wrap items-center justify-between gap-4">
+          <div
+            className="ind-mod p-4 border-l-[3px] flex flex-wrap items-center justify-between gap-4"
+            style={{ borderLeftColor: "var(--accent-hex)" }}
+          >
             <div>
-              <div className="text-xs text-slate-400">
+              <div className="ind-head">
                 {en
                   ? "Estimated selected space to clean"
                   : "Estimasi ruang yang dipilih untuk dibersihkan"}
               </div>
-              <div className="text-2xl font-bold text-emerald-400 mt-1 tabular-nums">
-                {formatBytes(totalSelectedCleanBytes)}
+              <div className="flex flex-wrap items-baseline gap-2.5 mt-1">
+                <span
+                  className="ind-mono text-[26px] font-bold tracking-tight leading-none"
+                  style={{
+                    color:
+                      totalSelectedCleanBytes > 0 ? "var(--accent-hex)" : "var(--ind-ink)",
+                  }}
+                >
+                  {formatBytes(totalSelectedCleanBytes)}
+                </span>
+                <span className="ind-mono text-[11px] text-[var(--ind-muted)]">
+                  {totalSelectedCleanItems.toLocaleString()} {en ? "items" : "item"}
+                </span>
               </div>
             </div>
-            <div className="flex items-center gap-2.5">
+            <div className="flex items-center gap-2">
               <button
                 onClick={() => handleScanCleaner()}
                 disabled={scanningCleaner || cleaning}
-                className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-xs font-semibold text-slate-200 transition cursor-pointer"
+                className="ind-act-btn inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[6px] ind-mono text-[11px] font-semibold cursor-pointer disabled:opacity-50"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${scanningCleaner ? "animate-spin" : ""}`} />
                 {scanningCleaner
@@ -737,7 +771,8 @@ export const StoragePage: React.FC<StoragePageProps> = ({
                   scanningCleaner ||
                   (totalSelectedCleanBytes === 0 && totalSelectedCleanItems === 0)
                 }
-                className="flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-xs font-semibold text-white transition cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[6px] ind-mono text-[11px] font-semibold text-white hover:brightness-110 transition cursor-pointer disabled:opacity-40"
+                style={{ backgroundColor: "var(--accent-hex)" }}
               >
                 {cleaning ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -757,33 +792,28 @@ export const StoragePage: React.FC<StoragePageProps> = ({
 
           {lastCleanResult && (
             <div
-              className={`rounded-xl border p-4 text-xs space-y-1 ${
-                lastCleanResult.deletedFiles === 0 && lastCleanResult.skippedFiles > 0
-                  ? "bg-amber-950/40 border-amber-500/35 text-amber-200"
-                  : "bg-emerald-950/40 border-emerald-500/30 text-emerald-200"
-              }`}
+              className="ind-mod p-3.5 border-l-[3px] text-[12px] space-y-1"
+              style={{
+                borderLeftColor:
+                  lastCleanResult.deletedFiles === 0 && lastCleanResult.skippedFiles > 0
+                    ? "var(--ind-warn)"
+                    : "var(--ind-ok)",
+              }}
             >
-              <div className="font-semibold">
+              <div className="font-semibold text-[var(--ind-ink)]">
                 {en
                   ? `Cleanup Result: ${formatBytes(lastCleanResult.freedBytes)} freed (${lastCleanResult.deletedFiles} files deleted, ${lastCleanResult.skippedFiles} in use/skipped)`
                   : `Hasil Pembersihan: ${formatBytes(lastCleanResult.freedBytes)} dibebaskan (${lastCleanResult.deletedFiles} file dihapus, ${lastCleanResult.skippedFiles} sedang dipakai/dilewati)`}
               </div>
               {lastCleanResult.details.map((d, i) => (
-                <div
-                  key={i}
-                  className={
-                    lastCleanResult.deletedFiles === 0 && lastCleanResult.skippedFiles > 0
-                      ? "text-amber-300/85"
-                      : "text-emerald-300/80"
-                  }
-                >
+                <div key={i} className="ind-mono text-[11px] text-[var(--ind-muted)]">
                   &bull; {d}
                 </div>
               ))}
             </div>
           )}
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             {categories.map((cat) => {
               const checked = !!selectedCats[cat.id];
               return (
@@ -792,48 +822,57 @@ export const StoragePage: React.FC<StoragePageProps> = ({
                   onClick={() =>
                     setSelectedCats((prev) => ({ ...prev, [cat.id]: !prev[cat.id] }))
                   }
-                  className={`rounded-2xl border p-4 cursor-pointer transition ${
+                  className={`ind-mod p-4 cursor-pointer transition ${
                     checked
-                      ? "bg-cyan-950/25 border-cyan-500/40"
-                      : "bg-slate-900/70 border-slate-800/80 hover:border-slate-700"
+                      ? "bg-[var(--ind-mod-2)] border-[var(--ind-line-strong)] border-l-[3px]"
+                      : "hover:border-[var(--ind-line-strong)]"
                   }`}
+                  style={checked ? { borderLeftColor: "var(--accent-hex)" } : undefined}
                 >
                   <div className="flex items-start justify-between gap-3">
                     <div className="flex items-start gap-3 min-w-0">
                       {checked ? (
-                        <CheckSquare className="w-4.5 h-4.5 text-cyan-400 shrink-0 mt-0.5" />
+                        <CheckSquare
+                          className="w-4 h-4 shrink-0 mt-0.5"
+                          style={{ color: "var(--accent-hex)" }}
+                        />
                       ) : (
-                        <Square className="w-4.5 h-4.5 text-slate-600 shrink-0 mt-0.5" />
+                        <Square className="w-4 h-4 text-[var(--ind-muted)] shrink-0 mt-0.5" />
                       )}
                       <div className="min-w-0">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <h3 className="text-sm font-semibold text-slate-100">{cat.name}</h3>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <h3 className="text-[13px] font-semibold text-[var(--ind-ink)]">
+                            {cat.name}
+                          </h3>
                           {cat.group === "developer" && (
-                            <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-violet-500/15 text-violet-300 border border-violet-500/30">
+                            <span className="ind-led-badge">
+                              <LedDot color="var(--accent-hex)" />
                               DEV
                             </span>
                           )}
                           {!cat.requiresAdmin && cat.riskLevel === "Moderate" && (
-                            <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                            <span className="ind-led-badge">
+                              <LedDot color="var(--ind-warn)" />
                               {en ? "OPTIONAL" : "OPSIONAL"}
                             </span>
                           )}
                           {cat.requiresAdmin && (
-                            <span className="inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
-                              <ShieldAlert className="w-2.5 h-2.5" /> ADMIN
+                            <span className="ind-led-badge">
+                              <LedDot color="var(--ind-warn)" />
+                              ADMIN
                             </span>
                           )}
                         </div>
-                        <p className="text-[11px] text-slate-400 mt-1 leading-relaxed">
+                        <p className="text-[11px] text-[var(--ind-muted)] mt-1 leading-relaxed">
                           {cat.description}
                         </p>
                       </div>
                     </div>
                     <div className="text-right shrink-0">
-                      <div className="text-sm font-bold text-slate-100 tabular-nums">
+                      <div className="ind-mono text-[14px] font-bold text-[var(--ind-ink)]">
                         {formatBytes(cat.sizeBytes)}
                       </div>
-                      <div className="text-[10px] text-slate-500">
+                      <div className="ind-mono text-[10.5px] text-[var(--ind-muted)]">
                         {cat.fileCount.toLocaleString()} {en ? "items" : "item"}
                       </div>
                     </div>
@@ -848,11 +887,11 @@ export const StoragePage: React.FC<StoragePageProps> = ({
       {/* SUBTAB 2: DISK ANALYZER + VISUAL TREEMAP */}
       {subTab === "analyzer" && (
         <div className="space-y-4">
-          <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-4 flex flex-wrap items-center gap-2">
+          <div className="ind-mod p-3.5 flex flex-wrap items-center gap-2">
             <button
               onClick={goParentDir}
               title={en ? "Go to parent folder" : "Naik ke folder induk"}
-              className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+              className="ind-act-btn p-2 rounded-[6px] cursor-pointer"
             >
               <ArrowUp className="w-4 h-4" />
             </button>
@@ -862,7 +901,7 @@ export const StoragePage: React.FC<StoragePageProps> = ({
               onChange={(e) => setAnalyzePath(e.target.value)}
               onKeyDown={(e) => e.key === "Enter" && !analyzing && handleAnalyze()}
               placeholder={en ? "Example: C:\\Users\\Name or D:\\" : "Contoh: C:\\Users\\Nama atau D:\\"}
-              className="flex-1 min-w-[220px] px-3.5 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100 font-mono focus:outline-none focus:border-cyan-500/60"
+              className="flex-1 min-w-[220px] px-3 py-2 rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line-strong)] ind-mono text-[12px] text-[var(--ind-ink)] placeholder:text-[var(--ind-muted)] focus:outline-none focus:border-[var(--accent-hex)]"
             />
             <button
               onClick={async () => {
@@ -872,14 +911,15 @@ export const StoragePage: React.FC<StoragePageProps> = ({
                 );
                 if (picked) handleAnalyze(picked);
               }}
-              className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 cursor-pointer"
+              className="ind-act-btn px-3.5 py-2 rounded-[6px] ind-mono text-[11px] font-semibold cursor-pointer"
             >
               {en ? "Choose Folder..." : "Pilih Folder..."}
             </button>
             <button
               onClick={() => handleAnalyze()}
               disabled={analyzing}
-              className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 text-xs font-semibold text-white cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[6px] ind-mono text-[11px] font-semibold text-white hover:brightness-110 transition cursor-pointer disabled:opacity-40"
+              style={{ backgroundColor: "var(--accent-hex)" }}
             >
               {analyzing ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -893,35 +933,33 @@ export const StoragePage: React.FC<StoragePageProps> = ({
           {analysis && (
             <>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                <div className="rounded-xl bg-slate-900/75 border border-slate-800 p-3.5">
-                  <div className="text-[11px] text-slate-400">
-                    {en ? "Total Size" : "Total Ukuran"}
-                  </div>
-                  <div className="text-lg font-bold text-cyan-300 mt-0.5">
+                <div className="ind-mod p-3.5">
+                  <div className="ind-head">{en ? "Total Size" : "Total Ukuran"}</div>
+                  <div
+                    className="ind-mono text-[20px] font-bold mt-1 leading-none"
+                    style={{ color: "var(--accent-hex)" }}
+                  >
                     {formatBytes(analysis.totalBytes)}
                   </div>
                 </div>
-                <div className="rounded-xl bg-slate-900/75 border border-slate-800 p-3.5">
-                  <div className="text-[11px] text-slate-400">
-                    {en ? "Files" : "Jumlah File"}
-                  </div>
-                  <div className="text-lg font-bold text-slate-100 mt-0.5">
+                <div className="ind-mod p-3.5">
+                  <div className="ind-head">{en ? "Files" : "Jumlah File"}</div>
+                  <div className="ind-mono text-[20px] font-bold text-[var(--ind-ink)] mt-1 leading-none">
                     {analysis.totalFiles.toLocaleString()}
                   </div>
                 </div>
-                <div className="rounded-xl bg-slate-900/75 border border-slate-800 p-3.5">
-                  <div className="text-[11px] text-slate-400">
-                    {en ? "Folders" : "Jumlah Folder"}
-                  </div>
-                  <div className="text-lg font-bold text-slate-100 mt-0.5">
+                <div className="ind-mod p-3.5">
+                  <div className="ind-head">{en ? "Folders" : "Jumlah Folder"}</div>
+                  <div className="ind-mono text-[20px] font-bold text-[var(--ind-ink)] mt-1 leading-none">
                     {analysis.totalDirs.toLocaleString()}
                   </div>
                 </div>
-                <div className="rounded-xl bg-slate-900/75 border border-slate-800 p-3.5">
-                  <div className="text-[11px] text-slate-400">
-                    {en ? "Rust Scan Time" : "Kecepatan Rust"}
-                  </div>
-                  <div className="text-lg font-bold text-emerald-400 mt-0.5">
+                <div className="ind-mod p-3.5">
+                  <div className="ind-head">{en ? "Rust Scan Time" : "Kecepatan Rust"}</div>
+                  <div
+                    className="ind-mono text-[20px] font-bold mt-1 leading-none"
+                    style={{ color: "var(--ind-ok)" }}
+                  >
                     {formatDuration(analysis.elapsedMs, language)}
                   </div>
                 </div>
@@ -936,37 +974,48 @@ export const StoragePage: React.FC<StoragePageProps> = ({
               />
 
               <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
-                <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-4">
-                  <h3 className="text-sm font-semibold text-slate-100 mb-3">
+                <div className="ind-mod p-4 space-y-3">
+                  <h3 className="ind-head text-[var(--ind-ink)]">
                     {en ? "Largest Folders & Items" : "Folder & Item Terbesar"}
                   </h3>
                   <div className="space-y-2 max-h-[380px] overflow-auto pr-1">
                     {analysis.topChildren.map((item) => (
                       <div
                         key={item.path}
-                        className="rounded-xl bg-slate-950/60 border border-slate-800/70 p-3"
+                        className="rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] p-3"
                       >
-                        <div className="flex items-center justify-between gap-2 text-xs">
+                        <div className="flex items-center justify-between gap-2 text-[12px]">
                           <button
                             onClick={() => item.isDir && handleAnalyze(item.path)}
-                            className={`flex items-center gap-2 min-w-0 text-left ${
-                              item.isDir ? "hover:text-cyan-300 cursor-pointer" : "cursor-default"
+                            className={`flex items-center gap-2 min-w-0 text-left transition ${
+                              item.isDir
+                                ? "hover:text-[var(--accent-hex)] cursor-pointer"
+                                : "cursor-default"
                             }`}
                           >
                             {item.isDir ? (
-                              <Folder className="w-4 h-4 text-amber-400 shrink-0" />
+                              <Folder
+                                className="w-3.5 h-3.5 shrink-0"
+                                style={{ color: "var(--ind-warn)" }}
+                              />
                             ) : (
-                              <File className="w-4 h-4 text-slate-400 shrink-0" />
+                              <File
+                                className="w-3.5 h-3.5 shrink-0"
+                                style={{ color: "var(--ind-muted)" }}
+                              />
                             )}
-                            <span className="font-semibold text-slate-100 truncate">
+                            <span className="font-semibold text-[var(--ind-ink)] truncate">
                               {item.name}
                             </span>
                             {item.isDir && (
-                              <ChevronRight className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                              <ChevronRight className="w-3.5 h-3.5 text-[var(--ind-muted)] shrink-0" />
                             )}
                           </button>
                           <div className="flex items-center gap-2 shrink-0">
-                            <span className="font-mono font-semibold text-cyan-300">
+                            <span
+                              className="ind-mono font-semibold text-[11.5px]"
+                              style={{ color: "var(--accent-hex)" }}
+                            >
                               {formatBytes(item.sizeBytes)}
                             </span>
                             <button
@@ -976,20 +1025,23 @@ export const StoragePage: React.FC<StoragePageProps> = ({
                                   .catch((e) => onToast("error", String(e)))
                               }
                               title={en ? "Open in Explorer" : "Buka di Explorer"}
-                              className="p-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                              className="ind-act-btn p-1 rounded-[4px] cursor-pointer"
                             >
                               <FolderOpen className="w-3 h-3" />
                             </button>
                           </div>
                         </div>
                         <div className="mt-2 flex items-center gap-2">
-                          <div className="flex-1 h-1.5 bg-slate-800 rounded-full overflow-hidden">
-                            <div
-                              className="h-full bg-blue-500 rounded-full"
-                              style={{ width: `${Math.max(1, item.percent)}%` }}
+                          <div className="flex-1 min-w-0">
+                            <SegmentedBar
+                              percent={Math.max(1, item.percent)}
+                              segments={16}
+                              height={6}
+                              tone="neutral"
+                              capAccent
                             />
                           </div>
-                          <span className="text-[10px] text-slate-400 w-10 text-right tabular-nums">
+                          <span className="ind-mono text-[10px] text-[var(--ind-muted)] w-11 text-right shrink-0">
                             {item.percent.toFixed(1)}%
                           </span>
                         </div>
@@ -998,31 +1050,39 @@ export const StoragePage: React.FC<StoragePageProps> = ({
                   </div>
                 </div>
 
-                <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-4">
-                  <h3 className="text-sm font-semibold text-slate-100 mb-3">
+                <div className="ind-mod p-4 space-y-3">
+                  <h3 className="ind-head text-[var(--ind-ink)]">
                     {en ? "Top 50 Largest Files" : "Top 50 File Terbesar"}
                   </h3>
                   <div className="space-y-2 max-h-[380px] overflow-auto pr-1">
                     {analysis.largestFiles.map((f) => (
                       <div
                         key={f.path}
-                        className="rounded-xl bg-slate-950/60 border border-slate-800/70 p-3 flex items-center justify-between gap-2 text-xs"
+                        className="group rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] p-3 flex items-center justify-between gap-2 text-[12px]"
                       >
                         <div className="min-w-0">
-                          <div className="font-semibold text-slate-100 truncate">{f.name}</div>
-                          <div className="text-[10px] text-slate-500 truncate" title={f.path}>
+                          <div className="font-semibold text-[var(--ind-ink)] truncate">
+                            {f.name}
+                          </div>
+                          <div
+                            className="ind-mono text-[10px] text-[var(--ind-muted)] truncate mt-0.5"
+                            title={f.path}
+                          >
                             {f.path}
                           </div>
                         </div>
                         <div className="flex items-center gap-1.5 shrink-0">
-                          <span className="font-mono text-amber-300 font-semibold mr-1">
+                          <span
+                            className="ind-mono text-[11.5px] font-semibold mr-1"
+                            style={{ color: "var(--ind-warn)" }}
+                          >
                             {formatBytes(f.sizeBytes)}
                           </span>
                           <button
                             onClick={() =>
                               api.openInExplorer(f.path).catch((e) => onToast("error", String(e)))
                             }
-                            className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                            className="ind-act-btn p-1.5 rounded-[5px] cursor-pointer"
                           >
                             <FolderOpen className="w-3.5 h-3.5" />
                           </button>
@@ -1036,7 +1096,7 @@ export const StoragePage: React.FC<StoragePageProps> = ({
                               })
                             }
                             title={en ? "Move to Recycle Bin" : "Pindah ke Recycle Bin"}
-                            className="p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/25 disabled:opacity-40 text-rose-400 border border-rose-500/20 cursor-pointer"
+                            className="ind-act-danger p-1.5 rounded-[5px] disabled:opacity-40 cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
@@ -1054,7 +1114,7 @@ export const StoragePage: React.FC<StoragePageProps> = ({
       {/* SUBTAB 3: DUPLICATE FINDER */}
       {subTab === "duplicates" && (
         <div className="space-y-4">
-          <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-4 flex flex-wrap items-center gap-2.5">
+          <div className="ind-mod p-3.5 flex flex-wrap items-center gap-2">
             <input
               type="text"
               value={dupPath}
@@ -1065,17 +1125,17 @@ export const StoragePage: React.FC<StoragePageProps> = ({
                   ? "Folder to scan for duplicates..."
                   : "Folder yang ingin dicek duplikatnya..."
               }
-              className="flex-1 min-w-[220px] px-3.5 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100 font-mono focus:outline-none focus:border-cyan-500/60"
+              className="flex-1 min-w-[220px] px-3 py-2 rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line-strong)] ind-mono text-[12px] text-[var(--ind-ink)] placeholder:text-[var(--ind-muted)] focus:outline-none focus:border-[var(--accent-hex)]"
             />
-            <div className="flex items-center gap-1.5 text-xs text-slate-400">
-              <span>Min KB:</span>
+            <div className="flex items-center gap-1.5">
+              <span className="ind-head text-[9.5px]">Min KB:</span>
               <input
                 type="number"
                 min={1}
                 step={1}
                 value={minSizeKb}
                 onChange={(e) => setMinSizeKb(Math.max(1, Math.floor(Number(e.target.value) || 1)))}
-                className="w-20 px-2.5 py-2 rounded-xl bg-slate-950 border border-slate-800 text-slate-100 font-mono"
+                className="w-20 px-2.5 py-2 rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line-strong)] ind-mono text-[12px] text-[var(--ind-ink)] focus:outline-none focus:border-[var(--accent-hex)]"
               />
             </div>
             <button
@@ -1086,14 +1146,15 @@ export const StoragePage: React.FC<StoragePageProps> = ({
                 );
                 if (picked) setDupPath(picked);
               }}
-              className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 cursor-pointer"
+              className="ind-act-btn px-3.5 py-2 rounded-[6px] ind-mono text-[11px] font-semibold cursor-pointer"
             >
               {en ? "Choose Folder..." : "Pilih Folder..."}
             </button>
             <button
               onClick={handleScanDuplicates}
               disabled={scanningDup}
-              className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 text-xs font-semibold text-white cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[6px] ind-mono text-[11px] font-semibold text-white hover:brightness-110 transition cursor-pointer disabled:opacity-40"
+              style={{ backgroundColor: "var(--accent-hex)" }}
             >
               {scanningDup ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1110,16 +1171,24 @@ export const StoragePage: React.FC<StoragePageProps> = ({
 
           {dupResult && (
             <div className="space-y-3">
-              <div className="rounded-xl bg-slate-900/75 border border-slate-800 p-4 flex flex-wrap items-center justify-between gap-3">
-                <div className="text-xs text-slate-300">
+              <div
+                className="ind-mod p-3.5 border-l-[3px] flex flex-wrap items-center justify-between gap-3"
+                style={{
+                  borderLeftColor:
+                    dupResult.groups.length > 0 ? "var(--ind-warn)" : "var(--ind-ok)",
+                }}
+              >
+                <div className="ind-mono text-[11.5px] text-[var(--ind-ink-2)]">
                   {en ? "Scanned" : "Dipindai"}{" "}
-                  <strong>{dupResult.scannedFiles.toLocaleString()}</strong>{" "}
+                  <strong className="text-[var(--ind-ink)]">
+                    {dupResult.scannedFiles.toLocaleString()}
+                  </strong>{" "}
                   {en ? "files in" : "file dalam"}{" "}
-                  <strong className="text-emerald-400">
+                  <strong style={{ color: "var(--ind-ok)" }}>
                     {formatDuration(dupResult.elapsedMs, language)}
                   </strong>{" "}
                   &middot; {en ? "Potential savings:" : "Potensi hemat:"}{" "}
-                  <strong className="text-amber-300">
+                  <strong style={{ color: "var(--ind-warn)" }}>
                     {formatBytes(dupResult.totalWastedBytes)}
                   </strong>
                 </div>
@@ -1127,14 +1196,15 @@ export const StoragePage: React.FC<StoragePageProps> = ({
                   <div className="flex items-center gap-2">
                     <button
                       onClick={autoSelectDuplicateCopies}
-                      className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 cursor-pointer"
+                      className="ind-act-btn px-3 py-1.5 rounded-[6px] ind-mono text-[11px] font-semibold cursor-pointer"
                     >
                       {en ? "Auto-Select Extra Copies" : "Pilih Otomatis Salinan Ekstra"}
                     </button>
                     <button
                       disabled={trashing}
                       onClick={handleTrashSelectedDuplicates}
-                      className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-xs font-semibold text-white cursor-pointer"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[6px] ind-mono text-[11px] font-semibold text-white hover:brightness-110 transition cursor-pointer disabled:opacity-50"
+                      style={{ backgroundColor: "var(--ind-bad)" }}
                     >
                       {trashing ? (
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1155,17 +1225,15 @@ export const StoragePage: React.FC<StoragePageProps> = ({
 
               <div className="space-y-3 max-h-[460px] overflow-auto pr-1">
                 {dupResult.groups.map((grp) => (
-                  <div
-                    key={grp.hash}
-                    className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-4 space-y-2"
-                  >
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-mono text-[11px] text-slate-500">
+                  <div key={grp.hash} className="ind-mod p-4 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="ind-mono text-[11px] text-[var(--ind-muted)]">
                         BLAKE3: {grp.hash.slice(0, 16)}...
                       </span>
-                      <span className="text-amber-300 font-semibold">
-                        {grp.files.length} {en ? "identical files" : "file identik"} &middot;{" "}
-                        {formatBytes(grp.fileSize)} / file
+                      <span className="ind-led-badge">
+                        <LedDot color="var(--ind-warn)" />
+                        {grp.files.length} {en ? "IDENTICAL" : "IDENTIK"} &middot;{" "}
+                        {formatBytes(grp.fileSize)} / FILE
                       </span>
                     </div>
                     <div className="space-y-1.5">
@@ -1174,7 +1242,7 @@ export const StoragePage: React.FC<StoragePageProps> = ({
                         return (
                           <div
                             key={fp}
-                            className="flex items-center justify-between gap-2 rounded-lg bg-slate-950/70 px-3 py-2 text-xs"
+                            className="flex items-center justify-between gap-2 rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] px-3 py-2 text-[12px]"
                           >
                             <label className="flex items-center gap-2.5 min-w-0 cursor-pointer flex-1">
                               <input
@@ -1186,14 +1254,15 @@ export const StoragePage: React.FC<StoragePageProps> = ({
                                     [fp]: e.target.checked,
                                   }))
                                 }
-                                className="accent-rose-500"
+                                style={{ accentColor: "var(--accent-hex)" }}
                               />
-                              <span className="truncate font-mono text-[11px] text-slate-200">
+                              <span className="truncate ind-mono text-[11px] text-[var(--ind-ink)]">
                                 {fp}
                               </span>
                               {i === 0 && (
-                                <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400 shrink-0">
-                                  {en ? "Original" : "Utama"}
+                                <span className="ind-led-badge shrink-0">
+                                  <LedDot color="var(--ind-ok)" />
+                                  {en ? "ORIGINAL" : "UTAMA"}
                                 </span>
                               )}
                             </label>
@@ -1201,7 +1270,7 @@ export const StoragePage: React.FC<StoragePageProps> = ({
                               onClick={() =>
                                 api.openInExplorer(fp).catch((e) => onToast("error", String(e)))
                               }
-                              className="p-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer shrink-0"
+                              className="ind-act-btn p-1 rounded-[4px] cursor-pointer shrink-0"
                             >
                               <FolderOpen className="w-3.5 h-3.5" />
                             </button>
@@ -1220,7 +1289,7 @@ export const StoragePage: React.FC<StoragePageProps> = ({
       {/* SUBTAB 4: DEV PROJECT JUNK (node_modules, target, .venv, .next) */}
       {subTab === "devjunk" && (
         <div className="space-y-4">
-          <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-4 flex flex-wrap items-center gap-2.5">
+          <div className="ind-mod p-3.5 flex flex-wrap items-center gap-2">
             <input
               type="text"
               value={devPath}
@@ -1231,7 +1300,7 @@ export const StoragePage: React.FC<StoragePageProps> = ({
                   ? "Coding workspace folder (e.g. C:\\Projects)..."
                   : "Folder workspace coding (misal C:\\Projects)..."
               }
-              className="flex-1 min-w-[220px] px-3.5 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100 font-mono focus:outline-none focus:border-cyan-500/60"
+              className="flex-1 min-w-[220px] px-3 py-2 rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line-strong)] ind-mono text-[12px] text-[var(--ind-ink)] placeholder:text-[var(--ind-muted)] focus:outline-none focus:border-[var(--accent-hex)]"
             />
             <button
               onClick={async () => {
@@ -1241,14 +1310,15 @@ export const StoragePage: React.FC<StoragePageProps> = ({
                 );
                 if (picked) handleScanDevJunk(picked);
               }}
-              className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 cursor-pointer"
+              className="ind-act-btn px-3.5 py-2 rounded-[6px] ind-mono text-[11px] font-semibold cursor-pointer"
             >
               {en ? "Choose Folder..." : "Pilih Folder..."}
             </button>
             <button
               onClick={() => handleScanDevJunk()}
               disabled={scanningDev}
-              className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-xs font-semibold text-white cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[6px] ind-mono text-[11px] font-semibold text-white hover:brightness-110 transition cursor-pointer disabled:opacity-40"
+              style={{ backgroundColor: "var(--accent-hex)" }}
             >
               {scanningDev ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1265,19 +1335,26 @@ export const StoragePage: React.FC<StoragePageProps> = ({
 
           {devResult && (
             <div className="space-y-3">
-              <div className="rounded-xl bg-slate-900/75 border border-slate-800 p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
-                <div className="text-slate-300">
-                  {en ? "Found" : "Ditemukan"} <strong>{devResult.items.length}</strong>{" "}
+              <div
+                className="ind-mod p-3.5 border-l-[3px] flex flex-wrap items-center justify-between gap-3"
+                style={{ borderLeftColor: "var(--accent-hex)" }}
+              >
+                <div className="ind-mono text-[11.5px] text-[var(--ind-ink-2)]">
+                  {en ? "Found" : "Ditemukan"}{" "}
+                  <strong className="text-[var(--ind-ink)]">{devResult.items.length}</strong>{" "}
                   {en ? "folders" : "folder"} (<code>node_modules</code>, Rust <code>target</code>,{" "}
                   <code>.venv</code>, <code>.next</code>) &middot; Total:{" "}
-                  <strong className="text-amber-300">{formatBytes(devResult.totalBytes)}</strong> (
-                  {formatDuration(devResult.elapsedMs, language)})
+                  <strong style={{ color: "var(--accent-hex)" }}>
+                    {formatBytes(devResult.totalBytes)}
+                  </strong>{" "}
+                  ({formatDuration(devResult.elapsedMs, language)})
                 </div>
                 {devResult.items.length > 0 && (
                   <button
                     disabled={trashing}
                     onClick={handleTrashSelectedDev}
-                    className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-xs font-semibold text-white cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[6px] ind-mono text-[11px] font-semibold text-white hover:brightness-110 transition cursor-pointer disabled:opacity-50"
+                    style={{ backgroundColor: "var(--ind-bad)" }}
                   >
                     {trashing ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1299,7 +1376,7 @@ export const StoragePage: React.FC<StoragePageProps> = ({
                 {devResult.items.map((item) => (
                   <div
                     key={item.path}
-                    className="rounded-xl bg-slate-900/75 border border-slate-800 p-3.5 flex items-center justify-between gap-3 text-xs"
+                    className="ind-mod p-3.5 flex items-center justify-between gap-3 text-[12px]"
                   >
                     <label className="flex items-center gap-3 min-w-0 cursor-pointer flex-1">
                       <input
@@ -1311,34 +1388,40 @@ export const StoragePage: React.FC<StoragePageProps> = ({
                             [item.path]: e.target.checked,
                           }))
                         }
-                        className="accent-rose-500"
+                        style={{ accentColor: "var(--accent-hex)" }}
                       />
                       <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                          <span className="font-bold text-slate-100">{item.projectName}</span>
-                          <span className="px-2 py-0.5 rounded bg-violet-500/15 text-violet-300 font-mono text-[10px]">
-                            {item.kind}
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-bold text-[var(--ind-ink)]">
+                            {item.projectName}
                           </span>
-                          <span className="text-[10px] text-slate-500">
+                          <span className="ind-led-badge">
+                            <LedDot color="var(--accent-hex)" />
+                            {item.kind.toUpperCase()}
+                          </span>
+                          <span className="ind-mono text-[10.5px] text-[var(--ind-muted)]">
                             {en
                               ? `modified ${item.modifiedDaysAgo} days ago`
                               : `diubah ${item.modifiedDaysAgo} hari lalu`}
                           </span>
                         </div>
-                        <div className="text-[11px] font-mono text-slate-500 truncate mt-0.5">
+                        <div className="ind-mono text-[11px] text-[var(--ind-muted)] truncate mt-0.5">
                           {item.path}
                         </div>
                       </div>
                     </label>
                     <div className="flex items-center gap-2 shrink-0">
-                      <span className="font-mono font-bold text-amber-300">
+                      <span
+                        className="ind-mono font-bold text-[12.5px]"
+                        style={{ color: "var(--accent-hex)" }}
+                      >
                         {formatBytes(item.sizeBytes)}
                       </span>
                       <button
                         onClick={() =>
                           api.openInExplorer(item.path).catch((e) => onToast("error", String(e)))
                         }
-                        className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                        className="ind-act-btn p-1.5 rounded-[5px] cursor-pointer"
                       >
                         <FolderOpen className="w-3.5 h-3.5" />
                       </button>
@@ -1354,27 +1437,28 @@ export const StoragePage: React.FC<StoragePageProps> = ({
       {/* SUBTAB 5: FILE LOCK HUNTER (Win32 Restart Manager) */}
       {subTab === "locks" && (
         <div className="space-y-4">
-          <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-4 space-y-3">
+          <div className="ind-mod p-4 space-y-3">
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div>
-                <h3 className="text-sm font-bold text-slate-100 flex items-center gap-2">
-                  <Lock className="w-4 h-4 text-cyan-400" />
+                <h3 className="text-[13px] font-bold text-[var(--ind-ink)] flex items-center gap-2">
+                  <Lock className="w-4 h-4" style={{ color: "var(--accent-hex)" }} />
                   {en
                     ? "File Lock Hunter — Who is locking this file?"
                     : "Pemburu Pengunci File — Siapa yang mengunci file ini?"}
                 </h3>
-                <p className="text-xs text-slate-400 mt-0.5">
+                <p className="text-[12px] text-[var(--ind-muted)] mt-0.5">
                   {en
                     ? "Detects which apps are blocking a file or folder from being deleted or moved using native Windows Restart Manager (< 5 ms)."
                     : "Mendeteksi aplikasi yang membuat file atau folder gagal dihapus/dipindah via native Windows Restart Manager (< 5 ms)."}
                 </p>
               </div>
-              <span className="px-2.5 py-1 rounded-lg bg-cyan-500/10 border border-cyan-500/20 text-[10px] font-semibold text-cyan-300">
-                Win32 Native &middot; Zero Bloat
+              <span className="ind-led-badge shrink-0">
+                <LedDot color="var(--accent-hex)" />
+                WIN32 NATIVE &middot; ZERO BLOAT
               </span>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2.5">
+            <div className="flex flex-wrap items-center gap-2">
               <input
                 type="text"
                 value={lockPath}
@@ -1387,7 +1471,7 @@ export const StoragePage: React.FC<StoragePageProps> = ({
                     ? "Paste or pick a file / folder path (e.g. C:\\Users\\...\\locked.pdf)"
                     : "Tempel atau pilih path file / folder (mis. C:\\Users\\...\\file.pdf)"
                 }
-                className="flex-1 min-w-[220px] px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs font-mono text-slate-100 focus:outline-none focus:border-cyan-500/60"
+                className="flex-1 min-w-[220px] px-3 py-2 rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line-strong)] ind-mono text-[12px] text-[var(--ind-ink)] placeholder:text-[var(--ind-muted)] focus:outline-none focus:border-[var(--accent-hex)]"
               />
               <button
                 onClick={async () => {
@@ -1399,7 +1483,7 @@ export const StoragePage: React.FC<StoragePageProps> = ({
                     handleScanFileLocks(picked);
                   }
                 }}
-                className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 cursor-pointer"
+                className="ind-act-btn inline-flex items-center gap-1.5 px-3 py-2 rounded-[6px] ind-mono text-[11px] font-semibold cursor-pointer"
               >
                 <File className="w-3.5 h-3.5" />
                 {en ? "Pick File" : "Pilih File"}
@@ -1415,7 +1499,7 @@ export const StoragePage: React.FC<StoragePageProps> = ({
                     handleScanFileLocks(picked);
                   }
                 }}
-                className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 cursor-pointer"
+                className="ind-act-btn inline-flex items-center gap-1.5 px-3 py-2 rounded-[6px] ind-mono text-[11px] font-semibold cursor-pointer"
               >
                 <FolderOpen className="w-3.5 h-3.5" />
                 {en ? "Pick Folder" : "Pilih Folder"}
@@ -1423,7 +1507,8 @@ export const StoragePage: React.FC<StoragePageProps> = ({
               <button
                 onClick={() => handleScanFileLocks()}
                 disabled={scanningLocks}
-                className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 disabled:opacity-50 text-slate-950 text-xs font-bold cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[6px] ind-mono text-[11px] font-semibold text-white hover:brightness-110 transition cursor-pointer disabled:opacity-40"
+                style={{ backgroundColor: "var(--accent-hex)" }}
               >
                 {scanningLocks ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1443,10 +1528,12 @@ export const StoragePage: React.FC<StoragePageProps> = ({
 
           {lockReport && (
             <div className="space-y-3">
-              <div className="rounded-xl bg-slate-900/75 border border-slate-800 p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+              <div className="ind-mod p-3.5 flex flex-wrap items-center justify-between gap-3 text-[12px]">
                 <div className="space-y-0.5 min-w-0">
-                  <div className="font-mono text-slate-200 truncate">{lockReport.targetPath}</div>
-                  <div className="text-[11px] text-slate-400">
+                  <div className="ind-mono font-semibold text-[var(--ind-ink)] truncate">
+                    {lockReport.targetPath}
+                  </div>
+                  <div className="ind-mono text-[11px] text-[var(--ind-muted)]">
                     {en
                       ? `Scanned ${lockReport.scannedFiles} file(s) in ${lockReport.elapsedMs} ms`
                       : `Memindai ${lockReport.scannedFiles} file dalam ${lockReport.elapsedMs} ms`}
@@ -1464,7 +1551,7 @@ export const StoragePage: React.FC<StoragePageProps> = ({
                         .openInExplorer(lockReport.targetPath)
                         .catch((e) => onToast("error", String(e)))
                     }
-                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+                    className="ind-act-btn inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[6px] ind-mono text-[11px] font-semibold cursor-pointer"
                   >
                     <FolderOpen className="w-3.5 h-3.5" />
                     {en ? "Open Path" : "Buka Lokasi"}
@@ -1472,7 +1559,7 @@ export const StoragePage: React.FC<StoragePageProps> = ({
                   <button
                     onClick={() => handleScanFileLocks(lockReport.targetPath)}
                     disabled={scanningLocks}
-                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+                    className="ind-act-btn inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[6px] ind-mono text-[11px] font-semibold cursor-pointer disabled:opacity-50"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${scanningLocks ? "animate-spin" : ""}`} />
                     {en ? "Re-check" : "Cek Ulang"}
@@ -1481,13 +1568,16 @@ export const StoragePage: React.FC<StoragePageProps> = ({
               </div>
 
               {lockReport.lockers.length === 0 ? (
-                <div className="rounded-2xl bg-emerald-500/10 border border-emerald-500/25 p-5 flex items-center gap-3">
-                  <Unlock className="w-6 h-6 text-emerald-400 shrink-0" />
+                <div
+                  className="ind-mod p-4 border-l-[3px] flex items-center gap-3"
+                  style={{ borderLeftColor: "var(--ind-ok)" }}
+                >
+                  <Unlock className="w-5 h-5 shrink-0" style={{ color: "var(--ind-ok)" }} />
                   <div>
-                    <div className="text-sm font-bold text-emerald-300">
+                    <div className="text-[13px] font-bold text-[var(--ind-ink)]">
                       {en ? "No Active File Locks Found" : "Tidak Ada Proses yang Mengunci"}
                     </div>
-                    <p className="text-xs text-slate-300 mt-0.5">
+                    <p className="text-[12px] text-[var(--ind-muted)] mt-0.5">
                       {en
                         ? "This file or folder is currently free and can be moved, renamed, or deleted safely."
                         : "File atau folder ini sedang bebas dan aman untuk dipindah, diubah nama, atau dihapus."}
@@ -1499,26 +1589,32 @@ export const StoragePage: React.FC<StoragePageProps> = ({
                   {lockReport.lockers.map((proc) => (
                     <div
                       key={proc.pid}
-                      className="rounded-xl bg-slate-900/75 border border-slate-800 p-4 flex flex-wrap items-center justify-between gap-3"
+                      className="group ind-mod p-4 border-l-[3px] flex flex-wrap items-center justify-between gap-3"
+                      style={{
+                        borderLeftColor: proc.isCritical ? "var(--ind-bad)" : "var(--ind-warn)",
+                      }}
                     >
-                      <div className="min-w-0 flex-1 space-y-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-sm font-bold text-slate-100">{proc.appName}</span>
-                          <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-300 font-mono text-[10px]">
-                            {proc.name} &middot; PID {proc.pid}
+                      <div className="min-w-0 flex-1 space-y-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[13px] font-bold text-[var(--ind-ink)]">
+                            {proc.appName}
                           </span>
-                          <span className="px-2 py-0.5 rounded bg-cyan-500/10 text-cyan-300 text-[10px] font-semibold">
-                            {proc.appType}
+                          <span className="ind-led-badge">
+                            {proc.name.toUpperCase()} &middot; PID {proc.pid}
+                          </span>
+                          <span className="ind-led-badge">
+                            <LedDot color="var(--accent-hex)" />
+                            {proc.appType.toUpperCase()}
                           </span>
                           {proc.isCritical && (
-                            <span className="px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[10px] font-bold flex items-center gap-1">
-                              <ShieldAlert className="w-3 h-3" />
-                              {en ? "Protected System" : "Sistem Kritis"}
+                            <span className="ind-led-badge">
+                              <LedDot color="var(--ind-warn)" />
+                              {en ? "PROTECTED SYSTEM" : "SISTEM KRITIS"}
                             </span>
                           )}
                         </div>
                         {proc.exePath && (
-                          <div className="text-[11px] font-mono text-slate-500 truncate">
+                          <div className="ind-mono text-[11px] text-[var(--ind-muted)] truncate">
                             {proc.exePath}
                           </div>
                         )}
@@ -1533,7 +1629,7 @@ export const StoragePage: React.FC<StoragePageProps> = ({
                                 .catch((e) => onToast("error", String(e)))
                             }
                             title={en ? "Open executable location" : "Buka lokasi program"}
-                            className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                            className="ind-act-btn p-1.5 rounded-[5px] cursor-pointer"
                           >
                             <FolderOpen className="w-3.5 h-3.5" />
                           </button>
@@ -1550,7 +1646,7 @@ export const StoragePage: React.FC<StoragePageProps> = ({
                               ? "Terminate this locking process"
                               : "Tutup proses pengunci ini"
                           }
-                          className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 disabled:opacity-35 text-rose-300 border border-rose-500/25 text-xs font-semibold cursor-pointer"
+                          className="ind-act-danger inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[6px] ind-mono text-[11px] font-semibold disabled:opacity-35 cursor-pointer"
                         >
                           <XCircle className="w-3.5 h-3.5" />
                           {en ? "Unlock (End Process)" : "Buka Kunci (Tutup)"}
@@ -1568,9 +1664,9 @@ export const StoragePage: React.FC<StoragePageProps> = ({
       {/* SUBTAB 6: INSTALLED APPS MANAGER + 1-CLICK WINGET UPDATER */}
       {subTab === "apps" && (
         <div className="space-y-3">
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
             <div className="relative flex-1 min-w-[220px]">
-              <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+              <Search className="w-3.5 h-3.5 text-[var(--ind-muted)] absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
                 value={appSearch}
@@ -1580,13 +1676,14 @@ export const StoragePage: React.FC<StoragePageProps> = ({
                     ? "Search installed apps or publisher..."
                     : "Cari aplikasi terpasang atau penerbit..."
                 }
-                className="w-full pl-9 pr-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-100 focus:outline-none focus:border-cyan-500/60"
+                className="w-full pl-9 pr-3 py-2 rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line-strong)] ind-mono text-[12px] text-[var(--ind-ink)] placeholder:text-[var(--ind-muted)] focus:outline-none focus:border-[var(--accent-hex)]"
               />
             </div>
             <button
               onClick={handleCheckWingetUpdates}
               disabled={checkingWinget || batchUpdatingWinget}
-              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 disabled:opacity-50 text-slate-950 text-xs font-bold cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[6px] ind-mono text-[11px] font-semibold text-white hover:brightness-110 transition cursor-pointer disabled:opacity-40"
+              style={{ backgroundColor: "var(--accent-hex)" }}
             >
               {checkingWinget ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1603,7 +1700,7 @@ export const StoragePage: React.FC<StoragePageProps> = ({
             </button>
             <button
               onClick={loadInstalledApps}
-              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs text-slate-200 cursor-pointer"
+              className="ind-act-btn inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[6px] ind-mono text-[11px] font-semibold cursor-pointer"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loadingApps ? "animate-spin" : ""}`} />
               Refresh ({filteredApps.length})
@@ -1612,16 +1709,28 @@ export const StoragePage: React.FC<StoragePageProps> = ({
 
           {/* Winget Outdated Apps Panel (Lazy — appears after clicking Check Updates) */}
           {wingetList && (
-            <div className="rounded-2xl bg-slate-900/80 border border-slate-800 p-4 space-y-3">
+            <div
+              className="ind-mod p-4 space-y-3 border-l-[3px]"
+              style={{
+                borderLeftColor: !wingetList.wingetAvailable
+                  ? "var(--ind-warn)"
+                  : wingetList.apps.length === 0
+                  ? "var(--ind-ok)"
+                  : "var(--accent-hex)",
+              }}
+            >
               {!wingetList.wingetAvailable ? (
-                <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
-                  <div className="flex items-start gap-2.5 text-amber-300">
-                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                <div className="flex flex-wrap items-center justify-between gap-3 text-[12px]">
+                  <div className="flex items-start gap-2.5">
+                    <AlertTriangle
+                      className="w-4 h-4 shrink-0 mt-0.5"
+                      style={{ color: "var(--ind-warn)" }}
+                    />
                     <div>
-                      <div className="font-bold">
+                      <div className="font-bold text-[var(--ind-ink)]">
                         {en ? "Winget Not Found" : "Winget Belum Terpasang"}
                       </div>
-                      <p className="text-slate-300 mt-0.5">{wingetList.message}</p>
+                      <p className="text-[var(--ind-muted)] mt-0.5">{wingetList.message}</p>
                     </div>
                   </div>
                   <button
@@ -1630,35 +1739,36 @@ export const StoragePage: React.FC<StoragePageProps> = ({
                         .openExternalUrl("https://apps.microsoft.com/detail/9NBLGGH4NNS1")
                         .catch((e) => onToast("error", String(e)))
                     }
-                    className="px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/30 font-semibold cursor-pointer"
+                    className="ind-act-btn px-3 py-1.5 rounded-[6px] ind-mono text-[11px] font-semibold cursor-pointer"
                   >
                     {en ? "Get App Installer" : "Pasang App Installer"}
                   </button>
                 </div>
               ) : wingetList.apps.length === 0 ? (
-                <div className="flex items-center justify-between gap-3 text-xs">
-                  <div className="flex items-center gap-2 text-emerald-300 font-semibold">
-                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <div className="flex flex-wrap items-center justify-between gap-3 text-[12px]">
+                  <div className="flex items-center gap-2 font-semibold text-[var(--ind-ink)]">
+                    <CheckCircle2 className="w-4 h-4 shrink-0" style={{ color: "var(--ind-ok)" }} />
                     <span>{wingetList.message}</span>
                   </div>
-                  <span className="text-[11px] font-mono text-slate-500">
-                    winget {wingetList.wingetVersion} &middot; {formatDuration(wingetList.elapsedMs, language)}
+                  <span className="ind-mono text-[11px] text-[var(--ind-muted)]">
+                    winget {wingetList.wingetVersion} &middot;{" "}
+                    {formatDuration(wingetList.elapsedMs, language)}
                   </span>
                 </div>
               ) : (
                 <>
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div>
-                      <div className="text-sm font-bold text-slate-100 flex items-center gap-2">
-                        <Download className="w-4 h-4 text-cyan-400" />
+                      <div className="text-[13px] font-bold text-[var(--ind-ink)] flex flex-wrap items-center gap-2">
+                        <Download className="w-4 h-4" style={{ color: "var(--accent-hex)" }} />
                         {en
                           ? `${wingetList.apps.length} App Updates Available`
                           : `${wingetList.apps.length} Pembaruan Aplikasi Tersedia`}
-                        <span className="text-[10px] font-mono text-slate-500 font-normal">
+                        <span className="ind-mono text-[10.5px] text-[var(--ind-muted)] font-normal">
                           winget {wingetList.wingetVersion}
                         </span>
                       </div>
-                      <p className="text-[11px] text-slate-400 mt-0.5">
+                      <p className="text-[11px] text-[var(--ind-muted)] mt-0.5">
                         {en
                           ? "Official silent updates via Windows Package Manager (Winget). Close apps before updating them."
                           : "Update resmi otomatis lewat Windows Package Manager (Winget). Tutup aplikasi terkait sebelum update."}
@@ -1681,7 +1791,7 @@ export const StoragePage: React.FC<StoragePageProps> = ({
                           });
                           setSelectedWingetIds(next);
                         }}
-                        className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-[11px] font-medium text-slate-200 cursor-pointer"
+                        className="ind-act-btn px-3 py-1.5 rounded-[6px] ind-mono text-[11px] font-semibold disabled:opacity-50 cursor-pointer"
                       >
                         {(() => {
                           const pending = wingetList.apps.filter((a) => !wingetStatusMap[a.id]?.ok);
@@ -1699,7 +1809,8 @@ export const StoragePage: React.FC<StoragePageProps> = ({
                       <button
                         disabled={batchUpdatingWinget || !!updatingWingetId}
                         onClick={handleUpgradeSelectedWinget}
-                        className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 text-xs font-bold cursor-pointer"
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[6px] ind-mono text-[11px] font-semibold text-white hover:brightness-110 transition disabled:opacity-50 cursor-pointer"
+                        style={{ backgroundColor: "var(--accent-hex)" }}
                       >
                         {batchUpdatingWinget ? (
                           <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1732,7 +1843,7 @@ export const StoragePage: React.FC<StoragePageProps> = ({
                       return (
                         <div
                           key={pkg.id}
-                          className="rounded-xl bg-slate-950/70 border border-slate-800/80 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs"
+                          className="rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3 text-[12px]"
                         >
                           <label className="flex items-center gap-2.5 min-w-0 flex-1 cursor-pointer">
                             <input
@@ -1745,20 +1856,21 @@ export const StoragePage: React.FC<StoragePageProps> = ({
                                   [pkg.id]: e.target.checked,
                                 }))
                               }
-                              className="accent-emerald-500"
+                              style={{ accentColor: "var(--accent-hex)" }}
                             />
                             <div className="min-w-0">
-                              <div className="font-semibold text-slate-100 truncate">
+                              <div className="font-semibold text-[var(--ind-ink)] truncate">
                                 {pkg.name}
                               </div>
-                              <div className="text-[10px] font-mono text-slate-500 truncate">
+                              <div className="ind-mono text-[10px] text-[var(--ind-muted)] truncate">
                                 {pkg.id} &middot; {pkg.source}
                               </div>
                               {status && (
                                 <div
-                                  className={`text-[10px] mt-0.5 ${
-                                    status.ok ? "text-emerald-400" : "text-rose-400"
-                                  }`}
+                                  className="text-[10.5px] mt-0.5 font-medium"
+                                  style={{
+                                    color: status.ok ? "var(--ind-ok)" : "var(--ind-bad)",
+                                  }}
                                 >
                                   {status.message}
                                 </div>
@@ -1767,23 +1879,25 @@ export const StoragePage: React.FC<StoragePageProps> = ({
                           </label>
 
                           <div className="flex items-center gap-2.5 shrink-0">
-                            <span className="font-mono text-[11px] text-slate-400">
+                            <span className="ind-mono text-[11px] text-[var(--ind-muted)]">
                               {pkg.installedVersion}{" "}
-                              <span className="text-cyan-400 font-bold">&rarr;</span>{" "}
-                              <span className="text-emerald-300 font-semibold">
+                              <span style={{ color: "var(--accent-hex)" }} className="font-bold">
+                                &rarr;
+                              </span>{" "}
+                              <span style={{ color: "var(--ind-ok)" }} className="font-semibold">
                                 {pkg.availableVersion}
                               </span>
                             </span>
                             {status?.ok ? (
-                              <span className="px-2.5 py-1 rounded-lg bg-emerald-500/15 text-emerald-300 text-[11px] font-semibold flex items-center gap-1">
-                                <CheckCircle2 className="w-3.5 h-3.5" />
-                                {en ? "Updated" : "Selesai"}
+                              <span className="ind-led-badge">
+                                <LedDot color="var(--ind-ok)" />
+                                {en ? "UPDATED" : "SELESAI"}
                               </span>
                             ) : (
                               <button
                                 disabled={batchUpdatingWinget || !!updatingWingetId}
                                 onClick={() => handleUpgradeSingleWinget(pkg.id, pkg.name)}
-                                className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 disabled:opacity-40 text-cyan-300 border border-cyan-500/25 text-[11px] font-semibold cursor-pointer"
+                                className="ind-act-btn inline-flex items-center gap-1 px-2.5 py-1 rounded-[5px] ind-mono text-[11px] font-semibold disabled:opacity-40 cursor-pointer"
                               >
                                 {isUpdating ? (
                                   <Loader2 className="w-3 h-3 animate-spin" />
@@ -1807,31 +1921,39 @@ export const StoragePage: React.FC<StoragePageProps> = ({
             </div>
           )}
 
-          <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 overflow-hidden">
+          <div className="ind-mod overflow-hidden">
             <div className="overflow-auto max-h-[520px]">
-              <table className="w-full text-left border-collapse text-xs">
-                <thead className="sticky top-0 bg-slate-950 border-b border-slate-800 text-slate-400 text-[11px] uppercase">
+              <table className="w-full text-left border-collapse text-[12px]">
+                <thead className="sticky top-0 bg-[var(--ind-rail)] border-b border-[var(--ind-line)] ind-head">
                   <tr>
-                    <th className="py-3 px-4">{en ? "Application" : "Aplikasi"}</th>
-                    <th className="py-3 px-3">{en ? "Version" : "Versi"}</th>
-                    <th className="py-3 px-3 text-right">{en ? "Est. Size" : "Estimasi Ukuran"}</th>
-                    <th className="py-3 px-4 text-right">{en ? "Action" : "Aksi"}</th>
+                    <th className="py-2.5 px-4">{en ? "Application" : "Aplikasi"}</th>
+                    <th className="py-2.5 px-3">{en ? "Version" : "Versi"}</th>
+                    <th className="py-2.5 px-3 text-right">{en ? "Est. Size" : "Estimasi Ukuran"}</th>
+                    <th className="py-2.5 px-4 text-right">{en ? "Action" : "Aksi"}</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-800/60">
+                <tbody className="divide-y divide-[var(--ind-line)]">
                   {filteredApps.map((app, i) => (
-                    <tr key={`${app.name}-${i}`} className="hover:bg-slate-800/40">
+                    <tr
+                      key={`${app.name}-${i}`}
+                      className="group hover:bg-[var(--ind-mod-2)] transition-colors"
+                    >
                       <td className="py-2.5 px-4 max-w-[340px]">
-                        <div className="font-semibold text-slate-100 truncate">{app.name}</div>
-                        <div className="text-[10px] text-slate-500 truncate">
+                        <div className="font-semibold text-[var(--ind-ink)] truncate">
+                          {app.name}
+                        </div>
+                        <div className="text-[10.5px] text-[var(--ind-muted)] truncate">
                           {app.publisher || "Unknown Publisher"}
                           {app.installDate ? ` • ${app.installDate}` : ""}
                         </div>
                       </td>
-                      <td className="py-2.5 px-3 font-mono text-slate-400">
+                      <td className="py-2.5 px-3 ind-mono text-[11px] text-[var(--ind-muted)]">
                         {app.version || "-"}
                       </td>
-                      <td className="py-2.5 px-3 text-right font-mono text-cyan-300">
+                      <td
+                        className="py-2.5 px-3 text-right ind-mono text-[11.5px] font-semibold"
+                        style={{ color: "var(--accent-hex)" }}
+                      >
                         {app.sizeKb > 0 ? formatBytes(app.sizeKb * 1024) : "-"}
                       </td>
                       <td className="py-2.5 px-4 text-right">
@@ -1844,7 +1966,7 @@ export const StoragePage: React.FC<StoragePageProps> = ({
                                   .catch((e) => onToast("error", String(e)))
                               }
                               title={en ? "Open installation folder" : "Buka folder instalasi"}
-                              className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                              className="ind-act-btn p-1.5 rounded-[5px] cursor-pointer"
                             >
                               <FolderOpen className="w-3.5 h-3.5" />
                             </button>
@@ -1859,7 +1981,7 @@ export const StoragePage: React.FC<StoragePageProps> = ({
                                 .catch((e) => onToast("error", String(e)))
                                 .finally(() => setUninstallingApp(null));
                             }}
-                            className="px-2.5 py-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/25 disabled:opacity-35 text-rose-400 border border-rose-500/20 text-[11px] font-semibold cursor-pointer"
+                            className="ind-act-danger px-2.5 py-1.5 rounded-[5px] ind-mono text-[10.5px] font-semibold disabled:opacity-35 cursor-pointer"
                           >
                             {uninstallingApp === app.name
                               ? en
@@ -1882,34 +2004,40 @@ export const StoragePage: React.FC<StoragePageProps> = ({
       {confirmKillLocker && (
         <div
           onClick={() => !killingLocker && setConfirmKillLocker(null)}
-          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-2xl bg-slate-900 border border-slate-700 p-5 shadow-2xl space-y-3"
+            className="w-full max-w-md ind-mod border-[var(--ind-line-strong)] border-l-[3px] p-5 shadow-2xl space-y-3"
+            style={{ borderLeftColor: "var(--ind-bad)" }}
           >
-            <h3 className="text-base font-bold text-slate-50 flex items-center gap-2">
-              <AlertTriangle className="w-5 h-5 text-amber-400" />
+            <h3 className="text-[15px] font-bold text-[var(--ind-ink)] flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4" style={{ color: "var(--ind-bad)" }} />
               {en ? "End Locking Process?" : "Tutup Proses Pengunci?"}
             </h3>
-            <p className="text-xs text-slate-300 leading-relaxed">
+            <p className="text-[12px] text-[var(--ind-ink-2)] leading-relaxed">
               {en ? (
                 <>
-                  Process <strong className="text-slate-100">{confirmKillLocker.appName}</strong> (
-                  <code className="text-cyan-300">PID {confirmKillLocker.pid}</code>) will be closed
-                  so the file lock is released. Make sure any unsaved work in that app is saved.
+                  Process <strong className="text-[var(--ind-ink)]">{confirmKillLocker.appName}</strong> (
+                  <code className="ind-mono" style={{ color: "var(--accent-hex)" }}>
+                    PID {confirmKillLocker.pid}
+                  </code>
+                  ) will be closed so the file lock is released. Make sure any unsaved work in that
+                  app is saved.
                 </>
               ) : (
                 <>
-                  Proses <strong className="text-slate-100">{confirmKillLocker.appName}</strong> (
-                  <code className="text-cyan-300">PID {confirmKillLocker.pid}</code>) akan ditutup
-                  agar kunci file terlepas. Pastikan pekerjaan penting di aplikasi tersebut sudah
-                  disimpan.
+                  Proses <strong className="text-[var(--ind-ink)]">{confirmKillLocker.appName}</strong> (
+                  <code className="ind-mono" style={{ color: "var(--accent-hex)" }}>
+                    PID {confirmKillLocker.pid}
+                  </code>
+                  ) akan ditutup agar kunci file terlepas. Pastikan pekerjaan penting di aplikasi
+                  tersebut sudah disimpan.
                 </>
               )}
             </p>
             {confirmKillLocker.exePath && (
-              <div className="font-mono text-[11px] text-slate-400 bg-slate-950 border border-slate-800 rounded-lg p-2.5 break-all">
+              <div className="ind-mono text-[11px] text-[var(--ind-muted)] bg-[var(--ind-rail)] border border-[var(--ind-line)] rounded-[6px] p-2.5 break-all">
                 {confirmKillLocker.exePath}
               </div>
             )}
@@ -1917,14 +2045,15 @@ export const StoragePage: React.FC<StoragePageProps> = ({
               <button
                 disabled={killingLocker}
                 onClick={() => setConfirmKillLocker(null)}
-                className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-xs font-medium text-slate-200 cursor-pointer"
+                className="ind-act-btn px-3.5 py-2 rounded-[6px] ind-mono text-[11px] font-semibold disabled:opacity-50 cursor-pointer"
               >
                 {en ? "Cancel" : "Batal"}
               </button>
               <button
                 disabled={killingLocker}
                 onClick={() => handleKillLockerProcess(confirmKillLocker)}
-                className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-xs font-semibold text-white cursor-pointer"
+                className="px-3.5 py-2 rounded-[6px] ind-mono text-[11px] font-semibold text-white hover:brightness-110 transition disabled:opacity-50 cursor-pointer"
+                style={{ backgroundColor: "var(--ind-bad)" }}
               >
                 {killingLocker
                   ? en
@@ -1943,49 +2072,51 @@ export const StoragePage: React.FC<StoragePageProps> = ({
       {confirmTrashFile && (
         <div
           onClick={() => !trashing && setConfirmTrashFile(null)}
-          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-2xl bg-slate-900 border border-slate-700 p-5 shadow-2xl space-y-3"
+            className="w-full max-w-md ind-mod border-[var(--ind-line-strong)] border-l-[3px] p-5 shadow-2xl space-y-3"
+            style={{ borderLeftColor: "var(--ind-bad)" }}
           >
-            <h3 className="text-base font-bold text-slate-50">
+            <h3 className="text-[15px] font-bold text-[var(--ind-ink)]">
               {en ? "Move File to Recycle Bin?" : "Pindahkan File ke Recycle Bin?"}
             </h3>
-            <p className="text-xs text-slate-400 leading-relaxed">
+            <p className="text-[12px] text-[var(--ind-ink-2)] leading-relaxed">
               {en ? (
                 <>
-                  File <strong className="text-slate-100">{confirmTrashFile.name}</strong> (
-                  <strong className="text-amber-300">
+                  File <strong className="text-[var(--ind-ink)]">{confirmTrashFile.name}</strong> (
+                  <strong style={{ color: "var(--ind-warn)" }}>
                     {formatBytes(confirmTrashFile.sizeBytes)}
                   </strong>
                   ) will be moved to the Windows Recycle Bin (can still be restored if needed).
                 </>
               ) : (
                 <>
-                  File <strong className="text-slate-100">{confirmTrashFile.name}</strong> (
-                  <strong className="text-amber-300">
+                  File <strong className="text-[var(--ind-ink)]">{confirmTrashFile.name}</strong> (
+                  <strong style={{ color: "var(--ind-warn)" }}>
                     {formatBytes(confirmTrashFile.sizeBytes)}
                   </strong>
                   ) akan dipindahkan ke Windows Recycle Bin (masih bisa dipulihkan jika perlu).
                 </>
               )}
             </p>
-            <div className="font-mono text-[11px] text-slate-400 bg-slate-950 border border-slate-800 rounded-lg p-2.5 break-all">
+            <div className="ind-mono text-[11px] text-[var(--ind-muted)] bg-[var(--ind-rail)] border border-[var(--ind-line)] rounded-[6px] p-2.5 break-all">
               {confirmTrashFile.path}
             </div>
             <div className="pt-2 flex justify-end gap-2">
               <button
                 disabled={trashing}
                 onClick={() => setConfirmTrashFile(null)}
-                className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-xs font-medium text-slate-200 cursor-pointer"
+                className="ind-act-btn px-3.5 py-2 rounded-[6px] ind-mono text-[11px] font-semibold disabled:opacity-50 cursor-pointer"
               >
                 {en ? "Cancel" : "Batal"}
               </button>
               <button
                 disabled={trashing}
                 onClick={() => handleTrashSingleFile(confirmTrashFile.path)}
-                className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-xs font-semibold text-white cursor-pointer"
+                className="px-3.5 py-2 rounded-[6px] ind-mono text-[11px] font-semibold text-white hover:brightness-110 transition disabled:opacity-50 cursor-pointer"
+                style={{ backgroundColor: "var(--ind-bad)" }}
               >
                 {trashing
                   ? en

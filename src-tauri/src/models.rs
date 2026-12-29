@@ -412,6 +412,22 @@ impl Default for WidgetMetricsConfig {
     }
 }
 
+fn default_widget_layer() -> String {
+    "desktop".to_string()
+}
+
+fn default_widget_scale() -> u8 {
+    100
+}
+
+fn default_surface_preset() -> String {
+    "default".to_string()
+}
+
+fn default_ui_radius() -> String {
+    "standard".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WidgetRuntimeConfig {
@@ -427,6 +443,20 @@ pub struct WidgetRuntimeConfig {
     pub metrics: WidgetMetricsConfig,
     #[serde(default)]
     pub privacy_mask: bool,
+    #[serde(default = "default_widget_layer")]
+    pub layer: String,
+    #[serde(default)]
+    pub lock_position: bool,
+    #[serde(default = "default_widget_scale")]
+    pub scale: u8,
+    #[serde(default = "default_true")]
+    pub show_header: bool,
+    #[serde(default)]
+    pub custom_accent_hex: Option<String>,
+    #[serde(default = "default_surface_preset")]
+    pub surface_preset: String,
+    #[serde(default = "default_ui_radius")]
+    pub ui_radius: String,
 }
 
 impl Default for WidgetRuntimeConfig {
@@ -434,14 +464,21 @@ impl Default for WidgetRuntimeConfig {
         Self {
             style: "classic".to_string(),
             opacity: 94,
-            always_on_top: true,
+            always_on_top: false,
             click_through: false,
             temp_unit: "C".to_string(),
-            theme: "cyan".to_string(),
+            theme: "orange".to_string(),
             light_mode: false,
             language: "id".to_string(),
             metrics: WidgetMetricsConfig::default(),
             privacy_mask: false,
+            layer: "desktop".to_string(),
+            lock_position: false,
+            scale: 100,
+            show_header: true,
+            custom_accent_hex: None,
+            surface_preset: "default".to_string(),
+            ui_radius: "standard".to_string(),
         }
     }
 }

@@ -37,22 +37,32 @@
 <table>
   <tr>
     <td align="center" width="50%">
-      <img src="docs/screenshots/storage.png" alt="Storage & Dev Cleaner" /><br />
-      <sub><strong>Safe &amp; Developer Cleaner</strong> — Temp (&gt;24h), browser cache, npm/Cargo/Pip &amp; Windows Update</sub>
+      <img src="docs/screenshots/settings.png" alt="Appearance & Aesthetics Studio (Warm Graphite Dark)" /><br />
+      <sub><strong>Appearance Studio (Dark · Warm Graphite)</strong> — 3 surface presets, 8 accents + custom hex, radius, scale &amp; fonts</sub>
     </td>
     <td align="center" width="50%">
-      <img src="docs/screenshots/tools.png" alt="System Tools & Privacy Tweaker" /><br />
-      <sub><strong>System Tools</strong> — Power Plans, Auto-Booster, S.M.A.R.T., Battery Wattage &amp; Wake-Lock Detective</sub>
+      <img src="docs/screenshots/storage.png" alt="Storage & Dev Cleaner" /><br />
+      <sub><strong>Safe &amp; Developer Cleaner</strong> — Temp (&gt;24h), browser cache, npm/Cargo/Pip &amp; Windows Update</sub>
     </td>
   </tr>
   <tr>
     <td align="center" width="50%">
-      <img src="docs/screenshots/command-palette.png" alt="Command Palette Ctrl+K" /><br />
-      <sub><strong>Command Palette (<code>Ctrl+K</code>)</strong> — jump to any page or run quick actions from the keyboard</sub>
+      <img src="docs/screenshots/treemap.png" alt="Visual Storage Treemap" /><br />
+      <sub><strong>Visual Storage Treemap</strong> — fast Rust directory analyzer (597k files scanned in ~5s)</sub>
     </td>
     <td align="center" width="50%">
-      <img src="docs/screenshots/help.png" alt="Help & Guide" /><br />
-      <sub><strong>Built-in Guide &amp; Update Checker</strong> — full English &amp; Indonesian support</sub>
+      <img src="docs/screenshots/tools.png" alt="4-Tab System Tools — Power & Performance" /><br />
+      <sub><strong>System Tools (4 Focused Tabs)</strong> — Power &amp; Performance, Auto-Booster, Quick Utilities &amp; Privacy</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/privacy.png" alt="Privacy Hardening with Filters & Search" /><br />
+      <sub><strong>Privacy Hardening (14 Safe HKCU Tweaks)</strong> — live score, category filters, instant search &amp; 1-click reset</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/command-palette.jpg" alt="Command Palette Ctrl+K" /><br />
+      <sub><strong>Command Palette (<code>Ctrl+K</code>)</strong> — jump to any page or run quick actions from the keyboard</sub>
     </td>
   </tr>
 </table>
@@ -65,7 +75,7 @@ Most Windows utilities either bundle ads and upsells, eat hundreds of megabytes 
 
 MyDevice combines live hardware monitoring, fast Rust disk tools, safe cleanup, and local security checks in one small native Windows app — free, open-source, and completely local.
 
-| Metric | MyDevice v3.3.1 | Commercial Cleaners | Electron Utilities |
+| Metric | MyDevice v3.4.0 | Commercial Cleaners | Electron Utilities |
 | :--- | :---: | :---: | :---: |
 | **Installer Size** | **~4.1 MB (NSIS, LTO + Signed Updater)** | 40 – 90 MB | 80 – 150 MB |
 | **Idle CPU (`mydevice.exe`)** | **~0.1 – 0.3% (Win32/PDH)** | 1 – 5% + services | 1 – 4% |
@@ -73,7 +83,8 @@ MyDevice combines live hardware monitoring, fast Rust disk tools, safe cleanup, 
 | **Telemetry / Tracking** | **None (100% Local)** | Often included | Varies |
 | **Ads / Upsell Popups** | **None** | Frequent | Rare |
 | **Disk & Duplicate Engine** | **Rust (Win32 `FindFirstFileExW` + `BLAKE3` + `rayon`)** | Proprietary | Single-threaded JS |
-| **Language & Themes** | **EN / ID + Dark/Light + 4 Accents** | Limited | Varies |
+| **UI & Customization** | **Industrial Design D · Dark/Light + 3 Surfaces + 8 Accents + Custom Hex** | Limited | Varies |
+| **Desktop Widgets** | **8 HUD Styles (Pin to Desktop / Always on Top)** | Rare | Heavy |
 | **License** | **MIT Open Source** | Closed source | Varies |
 
 ---
@@ -104,7 +115,7 @@ MyDevice combines live hardware monitoring, fast Rust disk tools, safe cleanup, 
 - **Visual Treemap, BLAKE3 Duplicates & Dev Project Junk:** Interactive folder treemap, 3-stage parallel BLAKE3 duplicate finder (protects game/app folders like `Steam`, `Epic`, `Riot` and `.exe`/`.dll`/`.pak` binaries), and scanner for heavy `node_modules`, Rust `target`, `.venv`, and `.next` folders — all deletions go to the Recycle Bin.
 
 ### 4. Security Center, Active Shield, Defender Companion, DNS Switcher & Hosts Shield
-- **Active Shield (Real-Time, Zero PowerShell):** 5 lightweight local sensors complementing Windows Defender — *LOLBins & Temp/Downloads execution*, *Outbound C2 / suspicious ports* (`iphlpapi.dll`), *Hosts `BLAKE3` & Startup persistence*, *Wi-Fi ARP / MITM gateway MAC guard* (`GetIpForwardTable`/`GetIpNetTable`), and *Camera/Mic privacy alerts* — with live scan pulse, **Whitelist Manager UI**, and 1-click *Block Firewall*, *End Process*, *Check Hash*, and *Trust (Whitelist)*.
+- **Active Shield (Real-Time, Tactical 2-Column Console):** 5 lightweight local sensors complementing Windows Defender — *LOLBins & Temp/Downloads execution*, *Outbound C2 / suspicious ports* (`iphlpapi.dll`), *Hosts `BLAKE3` & Startup persistence*, *Wi-Fi ARP / MITM gateway MAC guard* (`GetIpForwardTable`/`GetIpNetTable`), and *Camera/Mic privacy alerts* — featuring mtime-cached Windows Authenticode verification, per-`(PID, rule)` outbound alert aggregation, severity filter chips, clean horizontal sensor rows, a standalone **Trusted Whitelist** card, and 1-click *Block Firewall*, *End Process*, *Check Hash*, and *+ Trust*.
 - **Windows Defender Custom Scan & Signature Update:** On-demand Folder, File, or USB drive scans (`MpCmdRun.exe -Scan -ScanType 3 -File`) and 1-click definition updates (`-SignatureUpdate`) directly inside *Security → Audit*, with strict path and symlink validation.
 - **Windows Security Audit (0–100):** Checks Defender & third-party antivirus (`SecurityCenter2`), Firewall profiles, UAC (`EnableLUA` & `ConsentPromptBehaviorAdmin`), BitLocker, Windows Update recency, SmartScreen, RDP exposure, and Controlled Folder Access.
 - **DNS Speed Switcher & Parallel UDP Benchmark:** Measures live DNS response latency in parallel (pure Rust UDP queries) across Cloudflare (`1.1.1.1`), Cloudflare Malware Shield (`1.1.1.2`), AdGuard Block Ads (`94.140.14.14`), Quad9 (`9.9.9.9`), Google (`8.8.8.8`), and Automatic (DHCP) — switches in 1 click and flushes DNS natively.
@@ -114,9 +125,9 @@ MyDevice combines live hardware monitoring, fast Rust disk tools, safe cleanup, 
 ### 5. Hardware Health+, System Tools, Privacy (14 Tweaks), Lite Mode & Widget Studio
 - **Hardware Health+ (6 Tabs):** Unified **Device Health Score (0–100)** banner with clickable status pills, **Battery** (live wattage via `powrprof.dll`, AC Bypass / Conservation Mode, local **Battery Wear History** sparkline, and `powercfg /requests` wake-locks), **SSD S.M.A.R.T.** (native NVMe Health Log Page `0x02`: **TBW, Total Read, Media Errors, Unsafe Shutdowns, Available Spare %, and NTFS TRIM**), **RAM Health** (`K32GetPerformanceInfo`, SMBIOS DIMM slots, 30-day WHEA check, `mdsched.exe`), **Thermal & GPU** (session peak CPU/GPU & throttling tracker, driver age & Display Hz), **Stability** (30-day BSOD/Crash logs + **Device Manager Driver Error Checker**), and **Device Specs** with Screenshot Privacy Mask.
 - **Adaptive Power Mode & OEM Thermal Control:** Automatically exposes universal **Windows Power Mode Overlays** (`Best Efficiency` / `Balanced` / `Best Performance`) on Modern Standby laptops, classic `powercfg` plans on desktops, and **Lenovo LOQ/Legion OEM Thermal Mode** (`Quiet` / `Balance` / `Performance`) when `LENOVO_GAMEZONE_DATA` WMI is detected.
-- **System Tools & Privacy Hardening (14 Safe HKCU Tweaks):** Redesigned **Auto-Booster Command Center**, grouped quick actions (including **Restart Explorer**), and 14 reversible HKCU privacy/anti-phishing tweaks (*Show File Extensions*, *Silent Bloatware Blocker*, *Recall Guard*, *Clipboard Cloud Sync*, etc.) with live Privacy Score and *Apply All Safe*.
-- **Mode Hemat RAM (Lite Mode) & Live Status Bar Footer:** Toggle Lite Mode from the Titlebar, Status Bar, or Settings to throttle polling (`≥ 3.5s` visible / `≥ 15s` tray), strip heavy blur/shadows/animations, and trim WebView2 memory on demand. The bottom **Status Bar** keeps Active Shield status, Lite Mode, Focus/Boost badge, temperature, free RAM, CPU %, battery, and version visible at a glance.
-- **Single-Page Settings (6 Tabs) & Mini HUD Widget Studio:** Dedicated settings tabs (*General & Appearance*, *Startup & Tray*, *Keyboard Shortcuts*, *Widget & Mini HUD*, *Monitoring & Alerts*, *Auto-Clean & Reset*) and 4 floating Mini HUD presets (*Compact Pill Bar*, *Classic Telemetry Card*, *Gamer Performance HUD*, *Power & Thermal Monitor*) with Light Mode polish, true transparency, Always on Top, and tray click-through unlock.
+- **4-Tab System Tools & Privacy Hardening (14 Safe HKCU Tweaks):** Clean 4-tab layout — **Power & Performance** (universal Windows Power Mode + adaptive OEM Thermal + Daily Quick Controls), **Auto-Booster** (guided 2-column rules + clean 3-source *Add App* modal), **Quick Utilities** (category filters + clear safety badges including *Restart Explorer*), and **Privacy** (14 reversible HKCU tweaks with live score, filters, instant search, and 1-click *Apply All Safe*).
+- **Mode Hemat RAM (Lite Mode) & Live Status Bar Footer:** Toggle Lite Mode from the Titlebar, Status Bar, or Settings to throttle polling (`≥ 3.5s` visible / `≥ 15s` tray), strip heavy blur/shadows/animations, and trim WebView2 memory on demand. The bottom **Status Bar** (optional/hideable) keeps Active Shield status, Lite Mode, Focus/Boost badge, temperature, free RAM, CPU %, battery, and version visible at a glance.
+- **Appearance Studio (6-Tab Settings) & 8 Desktop-Pinned Widgets:** Customize **Design D · Industrial Hardware Instrument** across *General & Appearance* (Dark/Light, 3 surface materials: *Obsidian/Aluminum*, *Carbon OLED/Pure White*, *Warm Graphite/Paper*, 8 accent themes + **Custom Hex Color Picker**, corner radius, UI scale 90–110%, typography, compact icon-only Sidebar, ruler ticks, reduced motion, alert audio chime), *Startup & Tray*, *Keyboard Shortcuts*, *Widget & Mini HUD*, *Monitoring & Alerts*, and *Auto-Clean & Reset*. Choose from **8 HUD widget styles** (*Compact Pill Bar*, *Classic Telemetry Card*, *Gamer Performance HUD*, *Power & Thermal Monitor*, *Desktop Clock & Telemetry*, *Analog Instrument Cluster*, *Network & Disk Radar*, *Vertical Desktop Dock*) with native **Pin to Desktop** (`always_on_bottom`), 1-click corner snap, saved position, Lock Position vs Click-Through, opacity (`40–100%`), and size scaling (`85–115%`).
 
 ---
 
@@ -163,7 +174,7 @@ flowchart LR
 ## Getting Started
 
 ### Download (Recommended)
-Grab the latest Windows installer (`MyDevice_3.3.1_x64-setup.exe` or `.msi`) with SHA-256 checksums and Ed25519 updater signatures (`latest.json` / `.sig`) from [GitHub Releases](https://github.com/mosyahi/mydevice/releases/latest).
+Grab the latest Windows installer (`MyDevice_3.4.0_x64-setup.exe` or `.msi`) with SHA-256 checksums and Ed25519 updater signatures (`latest.json` / `.sig`) from [GitHub Releases](https://github.com/mosyahi/mydevice/releases/latest).
 
 ### Build from Source
 
@@ -191,8 +202,8 @@ npm run tauri build
 
 Release artifacts are written to `src-tauri/target/release/`:
 - **Portable Executable:** `src-tauri/target/release/mydevice.exe`
-- **NSIS Installer:** `src-tauri/target/release/bundle/nsis/MyDevice_3.3.1_x64-setup.exe` (and `.sig`)
-- **MSI Installer:** `src-tauri/target/release/bundle/msi/MyDevice_3.3.1_x64_en-US.msi`
+- **NSIS Installer:** `src-tauri/target/release/bundle/nsis/MyDevice_3.4.0_x64-setup.exe` (and `.sig`)
+- **MSI Installer:** `src-tauri/target/release/bundle/msi/MyDevice_3.4.0_x64_en-US.msi`
 
 ---
 

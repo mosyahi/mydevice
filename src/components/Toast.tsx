@@ -1,51 +1,69 @@
 import React from "react";
-import { CheckCircle2, AlertCircle, Info, X } from "lucide-react";
-import type { ToastMessage } from "../types";
+import { X } from "lucide-react";
+import type { AppLanguage, ToastMessage } from "../types";
 
 interface ToastContainerProps {
   toasts: ToastMessage[];
+  language?: AppLanguage;
   onDismiss: (id: number) => void;
 }
 
-export const ToastContainer: React.FC<ToastContainerProps> = ({ toasts, onDismiss }) => {
+export const ToastContainer: React.FC<ToastContainerProps> = ({
+  toasts,
+  language = "id",
+  onDismiss,
+}) => {
   if (toasts.length === 0) return null;
+  const en = language === "en";
 
   return (
-    <div className="fixed bottom-4 right-4 z-50 flex flex-col gap-2 w-[360px] max-w-[calc(100vw-2rem)]">
+    <div className="fixed bottom-10 right-4 z-50 flex flex-col gap-2 w-[360px] max-w-[calc(100vw-2rem)]">
       {toasts.map((t) => {
-        const styles =
+        const accent =
           t.type === "success"
-            ? "bg-slate-900 border-emerald-500/45 text-slate-100"
+            ? "var(--ind-ok)"
             : t.type === "error"
-            ? "bg-slate-900 border-rose-500/50 text-slate-100"
-            : "bg-slate-900 border-slate-700 text-slate-100";
-        const iconColor =
+            ? "var(--ind-bad)"
+            : "var(--accent-hex)";
+
+        const tag =
           t.type === "success"
-            ? "text-emerald-400"
+            ? en
+              ? "OK · SUCCESS"
+              : "OK · BERHASIL"
             : t.type === "error"
-            ? "text-rose-400"
-            : "text-cyan-400";
-        const Icon =
-          t.type === "success"
-            ? CheckCircle2
-            : t.type === "error"
-            ? AlertCircle
-            : Info;
+            ? en
+              ? "ALERT · ERROR"
+              : "ALERT · GAGAL"
+            : "SYS · INFO";
+
         return (
           <div
             key={t.id}
-            className={`flex items-start gap-2.5 px-3.5 py-3 rounded-xl border shadow-2xl text-xs overflow-hidden ${styles}`}
+            role="status"
+            className="rounded-[6px] border border-[var(--ind-line-strong)] bg-[var(--ind-mod)] shadow-2xl overflow-hidden"
+            style={{ borderLeft: `3.5px solid ${accent}` }}
           >
-            <Icon className={`w-4 h-4 shrink-0 mt-0.5 ${iconColor}`} />
-            <span className="leading-relaxed flex-1 min-w-0 break-words line-clamp-3">
+            <div className="px-3 py-1.5 bg-[var(--ind-rail)] border-b border-[var(--ind-line)] flex items-center justify-between gap-2">
+              <div className="inline-flex items-center gap-1.5 ind-mono text-[9.5px] font-bold tracking-[0.08em] uppercase">
+                <span
+                  className="w-[6px] h-[6px] rounded-[1.5px] shrink-0"
+                  style={{ backgroundColor: accent }}
+                />
+                <span style={{ color: accent }}>{tag}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => onDismiss(t.id)}
+                aria-label={en ? "Dismiss notification" : "Tutup notifikasi"}
+                className="w-5 h-5 flex items-center justify-center rounded-[3px] hover:bg-[var(--ind-mod-2)] text-[var(--ind-muted)] hover:text-[var(--ind-ink)] transition cursor-pointer shrink-0"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            </div>
+            <div className="px-3 py-2.5 text-[12px] leading-relaxed text-[var(--ind-ink)] break-words line-clamp-3">
               {t.text}
-            </span>
-            <button
-              onClick={() => onDismiss(t.id)}
-              className="opacity-60 hover:opacity-100 cursor-pointer shrink-0 p-0.5"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
+            </div>
           </div>
         );
       })}

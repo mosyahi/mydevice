@@ -1,14 +1,4 @@
 import React from "react";
-import {
-  Battery,
-  BatteryCharging,
-  Cpu,
-  Feather,
-  Flame,
-  MemoryStick,
-  Thermometer,
-  Zap,
-} from "lucide-react";
 import type { AppLanguage, SystemSnapshot, TempUnit } from "../types";
 import { formatBytes, formatTemp } from "../utils/format";
 
@@ -52,28 +42,28 @@ export const StatusBar: React.FC<StatusBarProps> = React.memo(
       ? Math.max(0, snapshot.memoryTotal - snapshot.memoryUsed)
       : null;
 
-    const shieldDotClass = shieldScanning
-      ? "bg-cyan-400 animate-pulse"
+    const ledColor = shieldScanning
+      ? "var(--accent-hex)"
       : watchdogEnabled
-      ? "bg-emerald-400"
-      : "bg-amber-400";
+      ? "var(--ind-ok)"
+      : "var(--ind-warn)";
 
     const shieldText = shieldScanning
       ? en
-        ? "Scanning..."
-        : "Memindai..."
+        ? "SCANNING"
+        : "MEMINDAI"
       : watchdogEnabled
       ? en
-        ? "Active"
-        : "Aktif"
+        ? "SHIELD ACTIVE"
+        : "SHIELD AKTIF"
       : en
-      ? "Paused"
-      : "Dijeda";
+      ? "SHIELD PAUSED"
+      : "SHIELD JEDA";
 
     return (
-      <footer className="h-7 shrink-0 bg-slate-900 border-t border-slate-800 px-3 flex items-center justify-between gap-3 text-[11px] text-slate-400 select-none z-30">
-        {/* Left Cluster: Shield status, Lite Mode toggle, Active Focus/Boost indicator */}
-        <div className="flex items-center gap-2.5 min-w-0">
+      <footer className="h-[30px] shrink-0 bg-[var(--ind-rail)] border-t border-[var(--ind-line)] px-4 flex items-center justify-between gap-3 ind-mono text-[10.5px] font-semibold tracking-[0.07em] text-[var(--ind-muted)] select-none z-30">
+        {/* Left Cluster */}
+        <div className="flex items-center gap-3.5 min-w-0">
           <button
             type="button"
             onClick={onOpenActiveShield}
@@ -82,27 +72,24 @@ export const StatusBar: React.FC<StatusBarProps> = React.memo(
                 ? "Open Active Shield real-time protection"
                 : "Buka proteksi real-time Active Shield"
             }
-            className="inline-flex items-center gap-1.5 hover:text-slate-200 transition cursor-pointer shrink-0"
+            className="inline-flex items-center gap-1.5 text-[var(--ind-ink)] hover:opacity-85 transition cursor-pointer shrink-0"
           >
-            <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${shieldDotClass}`} />
-            <span className="hidden sm:inline text-slate-500">Active Shield:</span>
             <span
-              className={
-                watchdogEnabled
-                  ? "text-emerald-400 font-medium"
-                  : "text-amber-400 font-medium"
-              }
-            >
-              {shieldText}
-            </span>
+              className={`w-[7px] h-[7px] rounded-[1.5px] shrink-0 ${
+                shieldScanning ? "animate-pulse" : ""
+              }`}
+              style={{ backgroundColor: ledColor }}
+            />
+            <span>{shieldText}</span>
             {watchdogCount > 0 && (
-              <span className="px-1.5 py-0.2 rounded-full bg-rose-500/20 border border-rose-500/35 text-rose-400 text-[9.5px] font-bold leading-tight">
+              <span
+                className="px-1 py-[1px] rounded-[2px] text-white text-[9px] font-bold leading-none"
+                style={{ backgroundColor: "var(--ind-bad)" }}
+              >
                 {watchdogCount > 99 ? "99+" : watchdogCount}
               </span>
             )}
           </button>
-
-          <span className="h-3 w-px bg-slate-800 shrink-0" />
 
           <button
             type="button"
@@ -112,49 +99,44 @@ export const StatusBar: React.FC<StatusBarProps> = React.memo(
                 ? "Low-RAM Lite Mode: polling ≥ 3.5s, simplified effects, and trims WebView2 memory"
                 : "Mode Hemat RAM (Lite): polling ≥ 3,5 dtk, efek visual diringankan & pangkas memori WebView2"
             }
-            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10.5px] font-medium transition cursor-pointer shrink-0 ${
-              liteMode
-                ? "bg-emerald-500/15 text-emerald-400 border-emerald-500/35 hover:bg-emerald-500/25"
-                : "bg-transparent border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-800/70"
-            }`}
+            className="hover:text-[var(--ind-ink)] transition cursor-pointer shrink-0"
+            style={liteMode ? { color: "var(--ind-ok)" } : undefined}
           >
-            <Feather className="w-3 h-3 shrink-0" />
-            <span>{liteMode ? "Lite: ON" : "Lite: OFF"}</span>
+            LITE: {liteMode ? "ON" : "OFF"}
           </button>
+
+          {snapshot?.hostname && (
+            <span className="hidden md:inline truncate uppercase">
+              {snapshot.hostname}
+            </span>
+          )}
 
           {activeBoostApp ? (
             <span
-              title={
-                en
-                  ? `Auto-Booster active for ${activeBoostApp}`
-                  : `Auto-Booster aktif untuk ${activeBoostApp}`
-              }
-              className="hidden md:inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-[10px] font-semibold text-amber-400 truncate max-w-[160px]"
+              className="hidden lg:inline truncate max-w-[160px]"
+              style={{ color: "var(--accent-hex)" }}
             >
-              <Zap className="w-2.5 h-2.5 shrink-0" />
-              <span className="truncate">Boost: {activeBoostApp}</span>
+              BOOST: {activeBoostApp}
             </span>
           ) : (
             focusMode && (
-              <span className="hidden md:inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-[10px] font-semibold text-amber-400 shrink-0">
-                <Flame className="w-2.5 h-2.5 shrink-0" />
-                Focus
+              <span className="hidden lg:inline" style={{ color: "var(--accent-hex)" }}>
+                FOCUS: ON
               </span>
             )
           )}
         </div>
 
-        {/* Right Cluster: Live Temp, Free RAM, CPU, Battery, Version */}
-        <div className="flex items-center gap-3 shrink-0">
+        {/* Right Cluster */}
+        <div className="flex items-center gap-4 shrink-0">
           {primaryTemp != null && (
             <button
               type="button"
               onClick={onOpenHealth}
               title={en ? "Open Thermal & GPU Health" : "Buka Kesehatan Thermal & GPU"}
-              className="inline-flex items-center gap-1 hover:text-slate-200 transition cursor-pointer font-mono text-[10.5px]"
+              className="hover:text-[var(--ind-ink)] transition cursor-pointer"
             >
-              <Thermometer className="w-3 h-3 text-amber-400 shrink-0" />
-              <span>{formatTemp(primaryTemp, tempUnit)}</span>
+              TEMP {formatTemp(primaryTemp, tempUnit)}
             </button>
           )}
 
@@ -163,18 +145,19 @@ export const StatusBar: React.FC<StatusBarProps> = React.memo(
               type="button"
               onClick={onOpenProcesses}
               title={en ? "Open Processes & Memory" : "Buka Proses & Memori"}
-              className="inline-flex items-center gap-2.5 hover:text-slate-200 transition cursor-pointer font-mono text-[10.5px]"
+              className="hidden sm:inline hover:text-[var(--ind-ink)] transition cursor-pointer"
             >
-              <span className="hidden sm:inline-flex items-center gap-1">
-                <MemoryStick className="w-3 h-3 text-cyan-400 shrink-0" />
-                <span>
-                  {en ? "RAM Free:" : "RAM Bebas:"} {formatBytes(freeRamBytes, 1)}
-                </span>
-              </span>
-              <span className="hidden md:inline-flex items-center gap-1">
-                <Cpu className="w-3 h-3 text-slate-400 shrink-0" />
-                <span>CPU {snapshot.cpuUsage.toFixed(0)}%</span>
-              </span>
+              FREE {formatBytes(freeRamBytes, 1).toUpperCase()}
+            </button>
+          )}
+
+          {snapshot != null && (
+            <button
+              type="button"
+              onClick={onOpenProcesses}
+              className="hidden md:inline hover:text-[var(--ind-ink)] transition cursor-pointer"
+            >
+              CPU {snapshot.cpuUsage.toFixed(0)}%
             </button>
           )}
 
@@ -189,20 +172,12 @@ export const StatusBar: React.FC<StatusBarProps> = React.memo(
                   ? "On Battery"
                   : "Daya Baterai"
               }
-              className="inline-flex items-center gap-1 font-mono text-[10.5px]"
             >
-              {snapshot.battery.isCharging ? (
-                <BatteryCharging className="w-3 h-3 text-emerald-400 shrink-0" />
-              ) : (
-                <Battery className="w-3 h-3 text-slate-400 shrink-0" />
-              )}
-              <span>{snapshot.battery.percent}%</span>
+              {snapshot.battery.isCharging ? "AC" : "BAT"} {snapshot.battery.percent}%
             </span>
           )}
 
-          <span className="h-3 w-px bg-slate-800 shrink-0" />
-
-          <span className="font-mono text-[10px] text-slate-500">v{appVersion}</span>
+          <span style={{ color: "var(--accent-hex)" }}>v{appVersion}</span>
         </div>
       </footer>
     );

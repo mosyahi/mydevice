@@ -41,8 +41,44 @@ import type {
   WakeLockReport,
 } from "../types";
 import { formatBytes, formatSpeed, formatTemp, formatUptime } from "../utils/format";
+import { SegmentedBar } from "../components/industrial/Instruments";
 
 export type HardwareTab = "battery" | "ssd" | "ram" | "thermal" | "stability" | "specs";
+
+type IndTone = "emerald" | "ok" | "amber" | "warn" | "rose" | "bad" | "cyan" | "accent" | "slate" | "neutral";
+
+const toneToVar = (tone: IndTone): string => {
+  switch (tone) {
+    case "emerald":
+    case "ok":
+      return "var(--ind-ok)";
+    case "amber":
+    case "warn":
+      return "var(--ind-warn)";
+    case "rose":
+    case "bad":
+      return "var(--ind-bad)";
+    case "cyan":
+    case "accent":
+      return "var(--accent-hex)";
+    default:
+      return "var(--ind-muted)";
+  }
+};
+
+const toneToBar = (tone: IndTone): "neutral" | "ok" | "warn" | "bad" => {
+  if (tone === "emerald" || tone === "ok") return "ok";
+  if (tone === "amber" || tone === "warn") return "warn";
+  if (tone === "rose" || tone === "bad") return "bad";
+  return "neutral";
+};
+
+const LedDot: React.FC<{ color: string }> = ({ color }) => (
+  <span
+    className="w-1.5 h-1.5 rounded-[1px] shrink-0"
+    style={{ backgroundColor: color }}
+  />
+);
 
 interface HardwareHealthPageProps {
   initialTab?: HardwareTab;
@@ -466,7 +502,7 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
   const renderWattSparkline = () => {
     if (wattHistory.length === 0) {
       return (
-        <div className="h-[110px] flex items-center justify-center text-xs text-slate-500">
+        <div className="h-[120px] flex items-center justify-center ind-mono text-[11px] text-[var(--ind-muted)]">
           {en
             ? "Reading live wattage from Windows Battery API..."
             : "Membaca data daya watt dari Windows Battery API..."}
@@ -475,7 +511,7 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
     }
     const series = wattHistory.length === 1 ? [wattHistory[0], wattHistory[0]] : wattHistory;
     const width = 620;
-    const height = 110;
+    const height = 120;
     const padX = 12;
     const padY = 18;
     const isAllZero = series.every((v) => v <= 0.01);
@@ -490,56 +526,69 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
       .join(" ");
     const areaD = `${lineD} L${pts[pts.length - 1].x.toFixed(1)},${(height - padY).toFixed(1)} L${pts[0].x.toFixed(1)},${(height - padY).toFixed(1)} Z`;
     const isCharging = battery?.drainLevel === "charging" || snapshot?.battery?.isCharging;
-    const stroke = isAllZero ? "#3b82f6" : isCharging ? "#10b981" : "#f59e0b";
+    const stroke = isAllZero ? "var(--accent-hex)" : isCharging ? "var(--ind-ok)" : "var(--ind-warn)";
     const last = pts[pts.length - 1];
 
     return (
-      <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-[110px] overflow-visible">
-        <defs>
-          <linearGradient id="mydeviceWattGrad" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor={stroke} stopOpacity="0.26" />
-            <stop offset="100%" stopColor={stroke} stopOpacity="0.02" />
-          </linearGradient>
-        </defs>
+      <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-[120px] block overflow-visible">
+        {/* Oscilloscope millimeter grid */}
+        {[0.25, 0.5, 0.75].map((r) => (
+          <line
+            key={`h-${r}`}
+            x1={padX}
+            y1={(height * r).toFixed(1)}
+            x2={width - padX}
+            y2={(height * r).toFixed(1)}
+            stroke="var(--ind-line)"
+            strokeWidth="1"
+            opacity={0.55}
+            vectorEffect="non-scaling-stroke"
+          />
+        ))}
+        {Array.from({ length: 7 }).map((_, idx) => {
+          const x = padX + ((idx + 1) / 8) * (width - padX * 2);
+          return (
+            <line
+              key={`v-${idx}`}
+              x1={x.toFixed(1)}
+              y1={padY / 2}
+              x2={x.toFixed(1)}
+              y2={height - padY}
+              stroke="var(--ind-line)"
+              strokeWidth="1"
+              opacity={0.5}
+              vectorEffect="non-scaling-stroke"
+            />
+          );
+        })}
         <line
           x1={padX}
           y1={height - padY}
           x2={width - padX}
           y2={height - padY}
-          stroke="currentColor"
-          strokeOpacity="0.14"
+          stroke="var(--ind-line-strong)"
           strokeWidth="1"
+          vectorEffect="non-scaling-stroke"
         />
-        <line
-          x1={padX}
-          y1={height / 2}
-          x2={width - padX}
-          y2={height / 2}
-          stroke="currentColor"
-          strokeOpacity="0.1"
-          strokeDasharray="4 4"
-          strokeWidth="1"
-        />
-        {!isAllZero && <path d={areaD} fill="url(#mydeviceWattGrad)" />}
+        {!isAllZero && <path d={areaD} fill={stroke} fillOpacity={0.12} />}
         <path
           d={lineD}
           fill="none"
           stroke={stroke}
-          strokeWidth="2.5"
-          strokeLinecap="round"
-          strokeLinejoin="round"
+          strokeWidth="2"
+          strokeLinejoin="miter"
         />
-        <circle cx={last.x} cy={last.y} r="4.2" fill={stroke} />
-        <text x={padX} y="12" fill="currentColor" fillOpacity="0.6" fontSize="11">
+        <rect x={last.x - 3} y={last.y - 3} width={6} height={6} fill={stroke} />
+        <text x={padX} y="12" className="ind-mono" fill="var(--ind-muted)" fontSize="10">
           {maxV.toFixed(0)} W
         </text>
         <text
           x={width - padX}
-          y={height - 2}
+          y={height - 3}
           textAnchor="end"
-          fill="currentColor"
-          fillOpacity="0.6"
-          fontSize="11"
+          className="ind-mono"
+          fill="var(--ind-muted)"
+          fontSize="10"
         >
           {en
             ? `${wattHistory.length} sample(s) · 3s`
@@ -659,97 +708,119 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
   // ==================== HEADER + TAB STRIP ====================
   const renderTabBar = () => {
     const unified = computeUnifiedHealth();
-    const scoreHex =
-      unified.finalScore >= 85 ? "#10b981" : unified.finalScore >= 65 ? "#f59e0b" : "#ef4444";
+    const scoreTone: "ok" | "warn" | "bad" =
+      unified.finalScore >= 85 ? "ok" : unified.finalScore >= 65 ? "warn" : "bad";
+    const scoreColorVar = toneToVar(scoreTone);
     return (
-    <div className="space-y-3">
-      <div>
-        <h1 className="text-xl font-bold text-slate-50 tracking-tight">Hardware Health</h1>
-        <p className="text-xs text-slate-400 mt-0.5">
-          {en
-            ? "Comprehensive diagnostics for battery, storage, memory, thermals, GPU/display, stability, and specs."
-            : "Diagnostik lengkap baterai, SSD/HDD, RAM, suhu & GPU/layar, stabilitas sistem, dan spesifikasi."}
-        </p>
-      </div>
-
-      {/* Unified Hardware Health Score Banner */}
-      <div className="rounded-2xl bg-gradient-to-br from-blue-500/10 via-slate-900 to-emerald-500/10 border border-blue-500/25 p-3.5 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3 min-w-[200px]">
-          <div
-            className="w-12 h-12 rounded-full flex items-center justify-center shrink-0"
-            style={{
-              background: `conic-gradient(${scoreHex} 0% ${unified.finalScore}%, rgba(30,41,59,0.7) ${unified.finalScore}% 100%)`,
-            }}
-          >
-            <div className="w-9 h-9 rounded-full bg-slate-950 flex items-center justify-center text-sm font-bold text-slate-100 tabular-nums">
-              {unified.finalScore}
-            </div>
+      <div className="space-y-3">
+        <div>
+          <div className="ind-mono text-[10px] font-bold tracking-[0.12em] uppercase text-[var(--ind-muted)]">
+            MYDEVICE / HARDWARE HEALTH
           </div>
-          <div>
-            <div className="text-xs font-bold text-slate-100">
-              {en ? "Device Health Score:" : "Skor Kesehatan Perangkat:"}{" "}
-              <span style={{ color: scoreHex }}>{unified.verdict}</span>
-            </div>
-            <p className="text-[10.5px] text-slate-400 mt-0.5">
-              {driverHealth && driverHealth.errorCount > 0
-                ? en
-                  ? `${driverHealth.errorCount} device driver error(s) found in Device Manager.`
-                  : `Ditemukan ${driverHealth.errorCount} error driver perangkat di Device Manager.`
-                : en
-                ? "Click any status pill to jump straight to its diagnostic panel."
-                : "Klik pill status di samping untuk langsung membuka panel diagnostiknya."}
-            </p>
-          </div>
+          <h1 className="text-[20px] font-bold text-[var(--ind-ink)] tracking-tight mt-0.5">
+            Hardware Health
+          </h1>
+          <p className="text-[12px] text-[var(--ind-muted)] mt-0.5">
+            {en
+              ? "Comprehensive diagnostics for battery, storage, memory, thermals, GPU/display, stability, and specs."
+              : "Diagnostik lengkap baterai, SSD/HDD, RAM, suhu & GPU/layar, stabilitas sistem, dan spesifikasi."}
+          </p>
         </div>
-        <div className="flex flex-wrap gap-1.5">
-          {unified.pills.map((pill) => {
-            const cls =
-              pill.tone === "emerald"
-                ? "bg-emerald-500/12 text-emerald-400 border-emerald-500/30"
-                : pill.tone === "amber"
-                ? "bg-amber-500/12 text-amber-300 border-amber-500/30"
-                : pill.tone === "rose"
-                ? "bg-rose-500/12 text-rose-300 border-rose-500/30"
-                : "bg-slate-950 text-slate-300 border-slate-800";
-            return (
+
+        {/* Unified Hardware Health Score Strip */}
+        <div
+          className="ind-mod p-4 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 border-l-[3px]"
+          style={{ borderLeftColor: scoreColorVar }}
+        >
+          <div className="flex items-center gap-3.5 min-w-[240px] flex-1">
+            <div className="bg-[var(--ind-rail)] border border-[var(--ind-line)] rounded-[6px] px-3 py-2 text-center min-w-[78px] shrink-0">
+              <div
+                className="ind-mono text-[22px] font-bold leading-none"
+                style={{ color: scoreColorVar }}
+              >
+                {unified.finalScore}
+              </div>
+              <div className="ind-mono text-[9.5px] font-semibold text-[var(--ind-muted)] mt-1">
+                / 100
+              </div>
+            </div>
+            <div className="flex-1 min-w-0 space-y-1.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="ind-head">
+                  {en ? "Device Health Score" : "Skor Kesehatan Perangkat"}
+                </span>
+                <span className="ind-led-badge">
+                  <LedDot color={scoreColorVar} />
+                  {unified.verdict.toUpperCase()}
+                </span>
+              </div>
+              <div className="max-w-[260px]">
+                <SegmentedBar
+                  percent={unified.finalScore}
+                  segments={20}
+                  height={8}
+                  tone={scoreTone}
+                  capAccent={false}
+                />
+              </div>
+              <p className="text-[11px] text-[var(--ind-muted)]">
+                {driverHealth && driverHealth.errorCount > 0
+                  ? en
+                    ? `${driverHealth.errorCount} device driver error(s) found in Device Manager.`
+                    : `Ditemukan ${driverHealth.errorCount} error driver perangkat di Device Manager.`
+                  : en
+                  ? "Click any status badge to jump straight to its diagnostic panel."
+                  : "Klik lencana status di samping untuk langsung membuka panel diagnostiknya."}
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {unified.pills.map((pill) => (
               <button
                 key={pill.label}
                 type="button"
                 onClick={() => setActiveTab(pill.tab)}
-                className={`px-2.5 py-1 rounded-full text-[10.5px] font-semibold border cursor-pointer hover:brightness-110 transition ${cls}`}
+                className="ind-led-badge cursor-pointer hover:border-[var(--accent-hex)] hover:text-[var(--ind-ink)] transition"
               >
-                {pill.label}
+                <LedDot color={toneToVar(pill.tone)} />
+                {pill.label.toUpperCase()}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Underline Industrial Tab Strip */}
+        <div className="flex items-center gap-1 overflow-x-auto border-b border-[var(--ind-line)]">
+          {tabs.map((tab) => {
+            const Icon = tab.icon;
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveTab(tab.id)}
+                className={`relative inline-flex items-center gap-1.5 px-3.5 py-2.5 text-[12px] whitespace-nowrap transition cursor-pointer ${
+                  active
+                    ? "font-semibold text-[var(--ind-ink)]"
+                    : "font-medium text-[var(--ind-muted)] hover:text-[var(--ind-ink-2)]"
+                }`}
+              >
+                <Icon
+                  className="w-3.5 h-3.5 shrink-0"
+                  style={active ? { color: "var(--accent-hex)" } : undefined}
+                />
+                <span>{tab.label}</span>
+                {active && (
+                  <span
+                    className="absolute left-0 right-0 bottom-0 h-[2.5px]"
+                    style={{ backgroundColor: "var(--accent-hex)" }}
+                  />
+                )}
               </button>
             );
           })}
         </div>
       </div>
-
-      <div className="flex flex-wrap gap-1.5 p-1 rounded-xl bg-slate-900 border border-slate-800">
-        {tabs.map((tab) => {
-          const Icon = tab.icon;
-          const active = activeTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => setActiveTab(tab.id)}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer ${
-                active
-                  ? "bg-slate-800 text-slate-50 font-semibold border border-slate-700"
-                  : "text-slate-400 hover:text-slate-100 hover:bg-slate-800/40 border border-transparent"
-              }`}
-            >
-              <Icon
-                className="w-3.5 h-3.5 shrink-0"
-                style={active ? { color: "var(--accent-hex)" } : undefined}
-              />
-              <span>{tab.label}</span>
-            </button>
-          );
-        })}
-      </div>
-    </div>
     );
   };
 
@@ -783,44 +854,43 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
       const rem = m % 60;
       return en ? `${h}h ${rem}m` : `${h}j ${rem}m`;
     };
-    const healthColor =
+    const healthTone: IndTone =
       battery?.healthPercent == null
-        ? "text-slate-300"
+        ? "neutral"
         : battery.healthPercent >= 80
-        ? "text-emerald-400"
+        ? "ok"
         : battery.healthPercent >= 60
-        ? "text-amber-400"
-        : "text-rose-400";
+        ? "warn"
+        : "bad";
+    const healthColorVar =
+      battery?.healthPercent == null ? "var(--ind-ink)" : toneToVar(healthTone);
+    const modeLedColor = isAcBypass
+      ? "var(--accent-hex)"
+      : isCharging
+      ? "var(--ind-ok)"
+      : "var(--ind-warn)";
     const chargeBarPct =
       battery?.designCapacityMwh && battery.remainingCapacityMwh
         ? Math.min(100, Math.round((battery.remainingCapacityMwh / battery.designCapacityMwh) * 100))
         : battery?.chargePercent ?? 0;
+    const levelVal = battery ? battery.chargePercent : snapshot?.battery?.percent ?? 0;
 
     return (
       <div className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
             {battery?.hasBattery && (
-              <span
-                className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold border ${
-                  isAcBypass
-                    ? "bg-cyan-500/15 text-cyan-300 border-cyan-500/35"
-                    : isCharging
-                    ? "bg-emerald-500/15 text-emerald-400 border-emerald-500/35"
-                    : "bg-amber-500/15 text-amber-400 border-amber-500/35"
-                }`}
-              >
+              <span className="ind-led-badge">
+                <LedDot color={modeLedColor} />
                 {isAcBypass
-                  ? en
-                    ? "AC Bypass / Conservation"
-                    : "AC Bypass / Conservation"
+                  ? "AC BYPASS / CONSERVATION"
                   : isCharging
                   ? en
-                    ? "Charging (AC)"
-                    : "Mengisi Daya (AC)"
+                    ? "CHARGING (AC)"
+                    : "MENGISI DAYA (AC)"
                   : en
-                  ? "On Battery"
-                  : "Mode Baterai"}
+                  ? "ON BATTERY"
+                  : "MODE BATERAI"}
               </span>
             )}
           </div>
@@ -828,7 +898,7 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
             <button
               onClick={() => loadBattery(true, true)}
               disabled={loadingBattery}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-xs font-medium text-slate-200 cursor-pointer"
+              className="ind-act-btn inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[6px] ind-mono text-[11px] font-semibold cursor-pointer disabled:opacity-50"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loadingBattery ? "animate-spin" : ""}`} />
               Refresh
@@ -836,7 +906,8 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
             <button
               onClick={handleGenerateBatteryReport}
               disabled={generatingBatReport}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 text-xs font-semibold text-white cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[6px] ind-mono text-[11px] font-semibold text-white hover:brightness-110 transition cursor-pointer disabled:opacity-50"
+              style={{ backgroundColor: "var(--accent-hex)" }}
             >
               {generatingBatReport ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -849,7 +920,10 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
         </div>
 
         {battery && !battery.hasBattery ? (
-          <div className="rounded-2xl bg-slate-900/75 border border-slate-800 p-5 text-xs text-slate-300">
+          <div
+            className="ind-mod p-4 border-l-[3px] text-[12px] text-[var(--ind-ink-2)]"
+            style={{ borderLeftColor: "var(--ind-muted)" }}
+          >
             {en
               ? "No internal battery detected (running on AC desktop power). Power Plan and Wake-Lock Detective remain available below."
               : "Perangkat ini tidak memiliki baterai internal (daya AC / Desktop). Pengatur Power Plan dan Wake-Lock Detective tetap bisa dipakai di bawah."}
@@ -857,18 +931,23 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
         ) : (
           <>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-              <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-4">
-                <p className="text-[11px] text-slate-400">
-                  {en ? "Battery Level" : "Level Baterai"}
-                </p>
-                <p className="text-2xl font-bold text-slate-100 tabular-nums mt-1">
+              <div className="ind-mod p-4 space-y-2">
+                <p className="ind-head">{en ? "Battery Level" : "Level Baterai"}</p>
+                <p className="ind-mono text-[24px] font-bold tracking-tight text-[var(--ind-ink)] leading-none">
                   {battery
                     ? `${battery.chargePercent}%`
                     : snapshot?.battery
                     ? `${snapshot.battery.percent}%`
                     : "-"}
                 </p>
-                <p className="text-[11px] text-slate-400 mt-1 tabular-nums">
+                <SegmentedBar
+                  percent={levelVal}
+                  segments={10}
+                  height={6}
+                  tone={levelVal <= 20 ? "bad" : levelVal <= 40 ? "warn" : "neutral"}
+                  capAccent
+                />
+                <p className="ind-mono text-[11px] text-[var(--ind-muted)]">
                   {estMins != null
                     ? en
                       ? `${isCharging ? "Full in" : "Est. left"} ~${formatEst(estMins)}`
@@ -876,14 +955,15 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
                     : battery?.status || "-"}
                 </p>
               </div>
-              <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-4">
-                <p className="text-[11px] text-slate-400">
-                  {en ? "Battery Health" : "Kesehatan Baterai"}
-                </p>
-                <p className={`text-2xl font-bold tabular-nums mt-1 ${healthColor}`}>
+              <div className="ind-mod p-4 space-y-1.5">
+                <p className="ind-head">{en ? "Battery Health" : "Kesehatan Baterai"}</p>
+                <p
+                  className="ind-mono text-[24px] font-bold tracking-tight leading-none"
+                  style={{ color: healthColorVar }}
+                >
                   {battery?.healthPercent != null ? `${battery.healthPercent.toFixed(1)}%` : "N/A"}
                 </p>
-                <p className="text-[11px] text-slate-400 mt-1 tabular-nums">
+                <p className="ind-mono text-[11px] text-[var(--ind-muted)] pt-1">
                   {wearPct != null
                     ? `${en ? "Wear" : "Aus"} ${wearPct.toFixed(1)}%`
                     : en
@@ -891,74 +971,66 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
                     : "Buka Admin untuk info kapasitas"}
                 </p>
               </div>
-              <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-4">
-                <p className="text-[11px] text-slate-400">
-                  {en ? "Live Power Draw" : "Daya Saat Ini (Live)"}
-                </p>
+              <div className="ind-mod p-4 space-y-1.5">
+                <p className="ind-head">{en ? "Live Power Draw" : "Daya Saat Ini (Live)"}</p>
                 <p
-                  className={`text-2xl font-bold tabular-nums mt-1 ${
-                    isAcBypass
-                      ? "text-cyan-300"
-                      : isCharging
-                      ? "text-emerald-400"
-                      : "text-amber-400"
-                  }`}
+                  className="ind-mono text-[24px] font-bold tracking-tight leading-none"
+                  style={{ color: drainWatts != null ? modeLedColor : "var(--ind-ink)" }}
                 >
                   {drainWatts != null
                     ? `${isAcBypass ? "" : isCharging && drainWatts > 0 ? "+" : !isCharging && drainWatts > 0 ? "-" : ""}${Math.abs(drainWatts).toFixed(1)} W`
                     : "-"}
                 </p>
-                <p className="text-[11px] text-slate-400 mt-1 tabular-nums">
+                <p className="ind-mono text-[11px] text-[var(--ind-muted)] pt-1">
                   {en ? "Voltage" : "Voltase"}:{" "}
                   {battery?.voltageMv != null
                     ? `${(battery.voltageMv / 1000).toFixed(2)} V (${battery.voltageMv} mV)`
                     : "-"}
                 </p>
               </div>
-              <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-4">
-                <p className="text-[11px] text-slate-400">Cycle Count</p>
-                <p className="text-2xl font-bold text-slate-100 tabular-nums mt-1">
+              <div className="ind-mod p-4 space-y-1.5">
+                <p className="ind-head">Cycle Count</p>
+                <p className="ind-mono text-[24px] font-bold tracking-tight text-[var(--ind-ink)] leading-none">
                   {battery?.cycleCount != null ? battery.cycleCount : "-"}
                 </p>
-                <p className="text-[11px] text-slate-400 mt-1">
+                <p className="ind-mono text-[11px] text-[var(--ind-muted)] pt-1">
                   {en ? "Recorded charge cycles" : "Siklus pengisian tercatat"}
                 </p>
               </div>
             </div>
 
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-              <div className="lg:col-span-2 rounded-2xl bg-slate-900/75 border border-slate-800/80 p-5 space-y-3">
+              <div className="lg:col-span-2 ind-mod p-4 space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <div>
-                    <h2 className="text-sm font-bold text-slate-100">
+                    <h2 className="ind-head text-[var(--ind-ink)]">
                       {en ? "Live Power Draw / Charge Rate" : "Grafik Daya Watt (Live)"}
                     </h2>
-                    <p className="text-[11px] text-slate-400">
+                    <p className="text-[11px] text-[var(--ind-muted)] mt-0.5">
                       {en
                         ? "Static capacity cached so 3s live polling stays lightweight."
                         : "Kapasitas statis di-cache agar polling 3 detik tetap super ringan."}
                     </p>
                   </div>
                   {drainWatts != null && (
-                    <span
-                      className={`px-2 py-0.5 rounded-md text-xs font-semibold tabular-nums border ${
-                        isAcBypass
-                          ? "bg-cyan-500/15 text-cyan-300 border-cyan-500/35"
-                          : isCharging
-                          ? "bg-emerald-500/15 text-emerald-400 border-emerald-500/35"
-                          : "bg-amber-500/15 text-amber-400 border-amber-500/35"
-                      }`}
-                    >
+                    <span className="ind-led-badge">
+                      <LedDot color={modeLedColor} />
                       {Math.abs(drainWatts).toFixed(1)} W
                     </span>
                   )}
                 </div>
-                <div className="rounded-xl bg-slate-950/70 border border-slate-800/80 p-3 text-slate-400">
+                <div className="rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] p-2.5">
                   {renderWattSparkline()}
                 </div>
                 {isAcBypass && (
-                  <div className="rounded-xl bg-slate-950/70 border border-slate-800 p-3 flex items-start gap-2 text-xs text-slate-300">
-                    <Info className="w-4 h-4 text-cyan-400 shrink-0 mt-0.5" />
+                  <div
+                    className="rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] border-l-[3px] p-3 flex items-start gap-2 text-[12px] text-[var(--ind-ink-2)]"
+                    style={{ borderLeftColor: "var(--accent-hex)" }}
+                  >
+                    <Info
+                      className="w-4 h-4 shrink-0 mt-0.5"
+                      style={{ color: "var(--accent-hex)" }}
+                    />
                     <span>
                       {en
                         ? "AC Bypass / Conservation Mode is active (0.0 W flowing into or out of the battery). The chart will move automatically when charging or unplugged."
@@ -968,65 +1040,72 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
                 )}
               </div>
 
-              <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-5 space-y-4">
-                <h2 className="text-sm font-bold text-slate-100">
+              <div className="ind-mod p-4 space-y-3.5">
+                <h2 className="ind-head text-[var(--ind-ink)]">
                   {en ? "Cell Capacity Breakdown" : "Detail Kapasitas Sel"}
                 </h2>
-                <div className="space-y-3 text-xs">
-                  <div>
-                    <div className="flex justify-between mb-1">
-                      <span className="text-slate-400">Design Capacity</span>
-                      <span className="font-mono text-slate-200 tabular-nums">
+                <div className="space-y-3 text-[12px]">
+                  <div className="space-y-1.5">
+                    <div className="flex justify-between gap-2">
+                      <span className="text-[var(--ind-muted)]">Design Capacity</span>
+                      <span className="ind-mono font-semibold text-[var(--ind-ink)]">
                         {battery?.designCapacityMwh != null
                           ? `${battery.designCapacityMwh.toLocaleString()} mWh`
                           : "-"}
                       </span>
                     </div>
-                    <div className="h-2 rounded-full bg-slate-950 overflow-hidden">
-                      <div
-                        className="h-full rounded-full bg-slate-600/70"
-                        style={{ width: battery?.designCapacityMwh ? "100%" : "0%" }}
-                      />
-                    </div>
+                    <SegmentedBar
+                      percent={battery?.designCapacityMwh ? 100 : 0}
+                      segments={16}
+                      height={8}
+                      tone="neutral"
+                      capAccent={false}
+                    />
                   </div>
-                  <div>
-                    <div className="flex justify-between mb-1">
-                      <span className="text-slate-400">Full Charge Capacity</span>
-                      <span className="font-mono text-slate-200 tabular-nums">
+                  <div className="space-y-1.5">
+                    <div className="flex justify-between gap-2">
+                      <span className="text-[var(--ind-muted)]">Full Charge Capacity</span>
+                      <span className="ind-mono font-semibold text-[var(--ind-ink)]">
                         {battery?.fullChargeCapacityMwh != null
                           ? `${battery.fullChargeCapacityMwh.toLocaleString()} mWh`
                           : "-"}
                       </span>
                     </div>
-                    <div className="h-2 rounded-full bg-slate-950 overflow-hidden">
-                      <div
-                        className="h-full rounded-full bg-emerald-500"
-                        style={{ width: `${Math.min(100, battery?.healthPercent ?? 0)}%` }}
-                      />
-                    </div>
+                    <SegmentedBar
+                      percent={Math.min(100, battery?.healthPercent ?? 0)}
+                      segments={16}
+                      height={8}
+                      tone={toneToBar(healthTone)}
+                      capAccent={false}
+                    />
                   </div>
-                  <div>
-                    <div className="flex justify-between mb-1">
-                      <span className="text-slate-400">
+                  <div className="space-y-1.5">
+                    <div className="flex justify-between gap-2">
+                      <span className="text-[var(--ind-muted)]">
                         {en ? "Remaining Charge" : "Sisa Kapasitas"}
                       </span>
-                      <span className="font-mono text-slate-200 tabular-nums">
+                      <span className="ind-mono font-semibold text-[var(--ind-ink)]">
                         {battery?.remainingCapacityMwh != null
                           ? `${battery.remainingCapacityMwh.toLocaleString()} mWh`
                           : "-"}
                       </span>
                     </div>
-                    <div className="h-2 rounded-full bg-slate-950 overflow-hidden">
-                      <div
-                        className="h-full rounded-full"
-                        style={{ width: `${chargeBarPct}%`, backgroundColor: "var(--accent-hex)" }}
-                      />
-                    </div>
+                    <SegmentedBar
+                      percent={chargeBarPct}
+                      segments={16}
+                      height={8}
+                      tone="neutral"
+                      capAccent
+                    />
                   </div>
                 </div>
-                <div className="pt-3 border-t border-slate-800/80 text-xs flex justify-between gap-2">
-                  <span className="text-slate-400">{en ? "Battery Name" : "Nama Baterai"}</span>
-                  <span className="font-medium text-slate-200 truncate">{battery?.name || "-"}</span>
+                <div className="pt-3 border-t border-[var(--ind-line)] text-[11px] flex justify-between gap-2">
+                  <span className="text-[var(--ind-muted)]">
+                    {en ? "Battery Name" : "Nama Baterai"}
+                  </span>
+                  <span className="ind-mono font-semibold text-[var(--ind-ink)] truncate">
+                    {battery?.name || "-"}
+                  </span>
                 </div>
               </div>
             </div>
@@ -1034,16 +1113,16 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
         )}
 
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-5 space-y-3">
+          <div className="ind-mod p-4 space-y-3">
             <div className="flex items-center gap-2">
-              <Power className="w-4 h-4 text-cyan-400" />
-              <h2 className="text-sm font-bold text-slate-100">
+              <Power className="w-3.5 h-3.5" style={{ color: "var(--accent-hex)" }} />
+              <h2 className="ind-head text-[var(--ind-ink)]">
                 {en ? "Windows Power Plan" : "Power Plan Windows"}
               </h2>
             </div>
             <div className="space-y-2">
               {powerPlans.length === 0 ? (
-                <p className="text-xs text-slate-500">
+                <p className="ind-mono text-[11px] text-[var(--ind-muted)]">
                   {en ? "Loading power plans..." : "Memuat Power Plan..."}
                 </p>
               ) : (
@@ -1052,16 +1131,18 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
                     key={plan.guid}
                     onClick={() => handleSwitchPowerPlan(plan.guid)}
                     disabled={switchingPlan === plan.guid}
-                    className={`w-full text-left px-3.5 py-2.5 rounded-xl border text-xs flex items-center justify-between gap-2 transition cursor-pointer ${
+                    className={`w-full text-left px-3.5 py-2.5 rounded-[6px] border text-[12px] flex items-center justify-between gap-2 transition cursor-pointer ${
                       plan.isActive
-                        ? "bg-cyan-500/12 border-cyan-500/40 text-slate-100 font-semibold"
-                        : "bg-slate-950/60 border-slate-800 text-slate-300 hover:bg-slate-800/60"
+                        ? "bg-[var(--ind-mod-2)] border-[var(--ind-line-strong)] border-l-[3px] text-[var(--ind-ink)] font-semibold"
+                        : "bg-[var(--ind-rail)] border-[var(--ind-line)] text-[var(--ind-ink-2)] hover:border-[var(--ind-line-strong)] hover:text-[var(--ind-ink)]"
                     }`}
+                    style={plan.isActive ? { borderLeftColor: "var(--accent-hex)" } : undefined}
                   >
                     <span className="truncate">{plan.name}</span>
                     {plan.isActive && (
-                      <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-cyan-500/20 text-cyan-300 border border-cyan-500/35 shrink-0">
-                        {en ? "Active" : "Aktif"}
+                      <span className="ind-led-badge shrink-0">
+                        <LedDot color="var(--accent-hex)" />
+                        {en ? "ACTIVE" : "AKTIF"}
                       </span>
                     )}
                   </button>
@@ -1070,18 +1151,18 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
             </div>
           </div>
 
-          <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-5 space-y-3">
+          <div className="ind-mod p-4 space-y-3">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <Moon className="w-4 h-4 text-amber-400" />
-                <h2 className="text-sm font-bold text-slate-100">
+                <Moon className="w-3.5 h-3.5" style={{ color: "var(--ind-warn)" }} />
+                <h2 className="ind-head text-[var(--ind-ink)]">
                   Insomnia / Wake-Lock Detective
                 </h2>
               </div>
               <button
                 onClick={handleScanWakeLocks}
                 disabled={loadingWakeLocks}
-                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 cursor-pointer"
+                className="ind-act-btn inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[6px] ind-mono text-[11px] font-semibold cursor-pointer disabled:opacity-50"
               >
                 {loadingWakeLocks ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1091,45 +1172,53 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
                 {wakeLocks ? (en ? "Rescan" : "Scan Ulang") : en ? "Scan" : "Pindai"}
               </button>
             </div>
-            <p className="text-xs text-slate-400">
+            <p className="text-[12px] text-[var(--ind-muted)]">
               {en
                 ? "Checks powercfg /requests to find apps or drivers preventing your PC from sleeping."
                 : "Mengecek powercfg /requests untuk menemukan aplikasi atau driver yang bikin laptop gagal tidur."}
             </p>
             {wakeLocks ? (
               wakeLocks.requiresAdmin ? (
-                <div className="rounded-xl p-3 bg-amber-500/10 border border-amber-500/30 text-xs text-amber-300">
+                <div
+                  className="rounded-[6px] p-3 bg-[var(--ind-rail)] border border-[var(--ind-line)] border-l-[3px] text-[12px] text-[var(--ind-ink-2)]"
+                  style={{ borderLeftColor: "var(--ind-warn)" }}
+                >
                   {wakeLocks.message}
                 </div>
               ) : wakeLocks.entries.length === 0 ? (
-                <div className="rounded-xl p-3 bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-300 flex items-center gap-2">
-                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <div
+                  className="rounded-[6px] p-3 bg-[var(--ind-rail)] border border-[var(--ind-line)] border-l-[3px] text-[12px] text-[var(--ind-ink-2)] flex items-center gap-2"
+                  style={{ borderLeftColor: "var(--ind-ok)" }}
+                >
+                  <CheckCircle2 className="w-4 h-4 shrink-0" style={{ color: "var(--ind-ok)" }} />
                   <span>{wakeLocks.message}</span>
                 </div>
               ) : (
-                <div className="space-y-2 max-h-56 overflow-y-auto">
+                <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
                   {wakeLocks.entries.map((entry, idx) => (
                     <div
                       key={`${entry.category}-${entry.name}-${idx}`}
-                      className="rounded-xl bg-slate-950/70 border border-slate-800 p-3 flex items-start justify-between gap-2 text-xs"
+                      className="rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] border-l-[3px] p-3 flex items-start justify-between gap-2 text-[12px]"
+                      style={{ borderLeftColor: "var(--ind-warn)" }}
                     >
                       <div className="min-w-0">
-                        <p className="font-mono font-semibold text-slate-100 truncate">
+                        <p className="ind-mono font-semibold text-[var(--ind-ink)] truncate">
                           {entry.name}
                         </p>
-                        <p className="text-[11px] text-slate-400 mt-0.5">
+                        <p className="text-[11px] text-[var(--ind-muted)] mt-0.5">
                           {entry.reason || entry.path}
                         </p>
                       </div>
-                      <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30 shrink-0">
-                        {entry.category}
+                      <span className="ind-led-badge shrink-0">
+                        <LedDot color="var(--ind-warn)" />
+                        {entry.category.toUpperCase()}
                       </span>
                     </div>
                   ))}
                 </div>
               )
             ) : (
-              <div className="rounded-xl p-3 bg-slate-950/60 border border-slate-800 text-xs text-slate-500">
+              <div className="rounded-[6px] p-3 bg-[var(--ind-rail)] border border-[var(--ind-line)] text-[12px] text-[var(--ind-muted)]">
                 {en
                   ? "Click Scan to inspect active display and system wake-locks."
                   : "Klik Pindai untuk mengecek aplikasi yang sedang menahan layar/sleep."}
@@ -1145,7 +1234,7 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
           const last = hist[hist.length - 1];
           const delta = Number((last.healthPercent - first.healthPercent).toFixed(1));
           const w = 520;
-          const h = 64;
+          const h = 72;
           const minHp = Math.max(0, Math.min(...hist.map((p) => p.healthPercent)) - 5);
           const maxHp = Math.min(100, Math.max(...hist.map((p) => p.healthPercent)) + 2);
           const span = Math.max(5, maxHp - minHp);
@@ -1155,13 +1244,13 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
             return `${x.toFixed(1)},${y.toFixed(1)}`;
           });
           return (
-            <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-4 space-y-2.5">
+            <div className="ind-mod p-4 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <h3 className="text-xs font-bold text-slate-100">
+                  <h3 className="ind-head text-[var(--ind-ink)]">
                     {en ? "Battery Wear History (Local)" : "Riwayat Kesehatan Baterai (Lokal)"}
                   </h3>
-                  <p className="text-[11px] text-slate-400">
+                  <p className="ind-mono text-[11px] text-[var(--ind-muted)] mt-0.5">
                     {hist.length === 1
                       ? en
                         ? `Baseline recorded on ${first.date} (${first.healthPercent.toFixed(1)}%).`
@@ -1169,21 +1258,36 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
                       : `${first.date} → ${last.date} · ${hist.length} ${en ? "day(s)" : "hari"}`}
                   </p>
                 </div>
-                <span className="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-emerald-500/12 border border-emerald-500/30 text-emerald-400 tabular-nums">
+                <span className="ind-led-badge">
+                  <LedDot color="var(--ind-ok)" />
                   {last.healthPercent.toFixed(1)}%
                   {hist.length > 1 ? ` (${delta >= 0 ? "+" : ""}${delta}%)` : ""}
                 </span>
               </div>
-              <svg viewBox={`0 0 ${w} ${h}`} className="w-full h-16 rounded-lg bg-slate-950/70 border border-slate-800/80">
-                <polyline
-                  fill="none"
-                  stroke="#10b981"
-                  strokeWidth="2.2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  points={pts.join(" ")}
-                />
-              </svg>
+              <div className="rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] p-2">
+                <svg viewBox={`0 0 ${w} ${h}`} className="w-full h-16 block">
+                  {[0.25, 0.5, 0.75].map((r) => (
+                    <line
+                      key={r}
+                      x1={8}
+                      y1={(h * r).toFixed(1)}
+                      x2={w - 8}
+                      y2={(h * r).toFixed(1)}
+                      stroke="var(--ind-line)"
+                      strokeWidth="1"
+                      opacity={0.55}
+                      vectorEffect="non-scaling-stroke"
+                    />
+                  ))}
+                  <polyline
+                    fill="none"
+                    stroke="var(--ind-ok)"
+                    strokeWidth="2"
+                    strokeLinejoin="miter"
+                    points={pts.join(" ")}
+                  />
+                </svg>
+              </div>
             </div>
           );
         })()}
@@ -1198,7 +1302,7 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
         <button
           onClick={loadDisks}
           disabled={loadingDisks}
-          className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-xs font-medium text-slate-200 cursor-pointer"
+          className="ind-act-btn inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[6px] ind-mono text-[11px] font-semibold cursor-pointer disabled:opacity-50"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${loadingDisks ? "animate-spin" : ""}`} />
           Refresh S.M.A.R.T.
@@ -1206,37 +1310,43 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
       </div>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-4 flex items-center justify-between">
+        <div className="ind-mod p-4 flex items-center justify-between gap-3">
           <div>
-            <p className="text-[11px] text-slate-400">
-              {en ? "Live Disk Read" : "Kecepatan Baca (Live)"}
-            </p>
-            <p className="text-xl font-bold text-cyan-300 tabular-nums mt-0.5">
+            <p className="ind-head">{en ? "Live Disk Read" : "Kecepatan Baca (Live)"}</p>
+            <p
+              className="ind-mono text-[22px] font-bold tracking-tight mt-1"
+              style={{ color: "var(--accent-hex)" }}
+            >
               {formatSpeed(snapshot?.diskReadBytesPerSec ?? 0)}
             </p>
           </div>
-          <Activity className="w-5 h-5 text-cyan-400/70" />
+          <div className="bg-[var(--ind-rail)] border border-[var(--ind-line)] rounded-[6px] p-2">
+            <Activity className="w-4 h-4" style={{ color: "var(--accent-hex)" }} />
+          </div>
         </div>
-        <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-4 flex items-center justify-between">
+        <div className="ind-mod p-4 flex items-center justify-between gap-3">
           <div>
-            <p className="text-[11px] text-slate-400">
-              {en ? "Live Disk Write" : "Kecepatan Tulis (Live)"}
-            </p>
-            <p className="text-xl font-bold text-emerald-400 tabular-nums mt-0.5">
+            <p className="ind-head">{en ? "Live Disk Write" : "Kecepatan Tulis (Live)"}</p>
+            <p
+              className="ind-mono text-[22px] font-bold tracking-tight mt-1"
+              style={{ color: "var(--ind-ok)" }}
+            >
               {formatSpeed(snapshot?.diskWriteBytesPerSec ?? 0)}
             </p>
           </div>
-          <Activity className="w-5 h-5 text-emerald-400/70" />
+          <div className="bg-[var(--ind-rail)] border border-[var(--ind-line)] rounded-[6px] p-2">
+            <Activity className="w-4 h-4" style={{ color: "var(--ind-ok)" }} />
+          </div>
         </div>
       </div>
 
       {loadingDisks && disksHealth.length === 0 ? (
-        <div className="rounded-2xl bg-slate-900/75 border border-slate-800 p-8 flex items-center justify-center gap-2 text-xs text-slate-400">
+        <div className="ind-mod p-8 flex items-center justify-center gap-2 ind-mono text-[11px] text-[var(--ind-muted)]">
           <Loader2 className="w-4 h-4 animate-spin" />
           {en ? "Reading S.M.A.R.T. sensors..." : "Membaca sensor S.M.A.R.T..."}
         </div>
       ) : disksHealth.length === 0 ? (
-        <div className="rounded-2xl bg-slate-900/75 border border-slate-800 p-6 text-xs text-slate-400">
+        <div className="ind-mod p-5 text-[12px] text-[var(--ind-muted)]">
           {en
             ? "No S.M.A.R.T. physical disks reported. Try running MyDevice as Administrator."
             : "Data S.M.A.R.T. tidak ditemukan. Coba jalankan MyDevice sebagai Admin."}
@@ -1247,103 +1357,94 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
             const healthy = d.healthStatus.toLowerCase().includes("healthy");
             const temp = d.temperatureC;
             const tempPct = temp != null ? Math.min(100, Math.round((temp / 85) * 100)) : 0;
-            const tempColor =
-              temp == null
-                ? "text-slate-300"
-                : temp >= 65
-                ? "text-rose-400"
-                : temp >= 52
-                ? "text-amber-400"
-                : "text-emerald-400";
-            const tempBarBg =
-              temp == null
-                ? "bg-slate-600"
-                : temp >= 65
-                ? "bg-rose-500"
-                : temp >= 52
-                ? "bg-amber-500"
-                : "bg-emerald-500";
+            const tempTone: "ok" | "warn" | "bad" | "neutral" =
+              temp == null ? "neutral" : temp >= 65 ? "bad" : temp >= 52 ? "warn" : "ok";
+            const tempColorVar = temp == null ? "var(--ind-ink)" : toneToVar(tempTone);
             const lifeLeft = d.wearPercent != null ? Math.max(0, 100 - d.wearPercent) : null;
 
             return (
-              <div
-                key={`${d.friendlyName}-${idx}`}
-                className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-5 space-y-4"
-              >
+              <div key={`${d.friendlyName}-${idx}`} className="ind-mod p-4 space-y-4">
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div>
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="px-2 py-0.5 rounded-md bg-slate-950 border border-slate-800 text-[11px] font-semibold text-slate-300">
-                        Disk {idx}
+                      <span className="bg-[var(--ind-rail)] border border-[var(--ind-line-strong)] px-2 py-0.5 rounded-[4px] ind-mono text-[10px] font-bold text-[var(--ind-ink-2)]">
+                        DISK {idx}
                       </span>
-                      <h2 className="text-base font-bold text-slate-100">{d.friendlyName}</h2>
+                      <h2 className="text-[15px] font-bold text-[var(--ind-ink)]">
+                        {d.friendlyName}
+                      </h2>
                     </div>
-                    <p className="text-xs text-slate-400 mt-1">
+                    <p className="ind-mono text-[11px] text-[var(--ind-muted)] mt-1">
                       {d.mediaType} · {d.busType} · {d.sizeGb.toFixed(1)} GB
                     </p>
                   </div>
-                  <span
-                    className={`px-2.5 py-1 rounded-full text-xs font-semibold border ${
-                      healthy
-                        ? "bg-emerald-500/15 text-emerald-400 border-emerald-500/35"
-                        : "bg-amber-500/15 text-amber-400 border-amber-500/35"
-                    }`}
-                  >
-                    {d.healthStatus}
+                  <span className="ind-led-badge">
+                    <LedDot color={healthy ? "var(--ind-ok)" : "var(--ind-warn)"} />
+                    {d.healthStatus.toUpperCase()}
                     {lifeLeft != null ? ` · ${lifeLeft}%` : ""}
                   </span>
                 </div>
 
-                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5 text-xs">
-                  <div className="rounded-xl bg-slate-950/70 border border-slate-800/80 p-3">
-                    <p className="text-[11px] text-slate-400">{en ? "Temperature" : "Suhu"}</p>
-                    <p className={`text-lg font-bold tabular-nums mt-0.5 ${tempColor}`}>
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
+                  <div className="rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] p-3">
+                    <p className="ind-head text-[9.5px]">{en ? "Temperature" : "Suhu"}</p>
+                    <p
+                      className="ind-mono text-[18px] font-bold mt-1 leading-none"
+                      style={{ color: tempColorVar }}
+                    >
                       {temp != null ? formatTemp(temp, tempUnit) : "-"}
                     </p>
                   </div>
-                  <div className="rounded-xl bg-slate-950/70 border border-slate-800/80 p-3">
-                    <p className="text-[11px] text-slate-400">Wear Level</p>
-                    <p className="text-lg font-bold text-cyan-300 tabular-nums mt-0.5">
+                  <div className="rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] p-3">
+                    <p className="ind-head text-[9.5px]">Wear Level</p>
+                    <p
+                      className="ind-mono text-[18px] font-bold mt-1 leading-none"
+                      style={{ color: "var(--accent-hex)" }}
+                    >
                       {d.wearPercent != null ? `${d.wearPercent}%` : "-"}
                     </p>
                   </div>
-                  <div className="rounded-xl bg-slate-950/70 border border-slate-800/80 p-3">
-                    <p className="text-[11px] text-slate-400">
+                  <div className="rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] p-3">
+                    <p className="ind-head text-[9.5px]">
                       {en ? "Power-On Hours" : "Jam Nyala"}
                     </p>
-                    <p className="text-lg font-bold text-slate-100 tabular-nums mt-0.5">
+                    <p className="ind-mono text-[18px] font-bold text-[var(--ind-ink)] mt-1 leading-none">
                       {d.powerOnHours != null ? `${d.powerOnHours.toLocaleString()}h` : "-"}
                     </p>
                   </div>
-                  <div className="rounded-xl bg-slate-950/70 border border-slate-800/80 p-3">
-                    <p className="text-[11px] text-slate-400">Read Errors</p>
-                    <p className="text-lg font-bold text-slate-100 tabular-nums mt-0.5">
+                  <div className="rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] p-3">
+                    <p className="ind-head text-[9.5px]">Read Errors</p>
+                    <p className="ind-mono text-[18px] font-bold text-[var(--ind-ink)] mt-1 leading-none">
                       {d.readErrors != null ? d.readErrors : "-"}
                     </p>
                   </div>
-                  <div className="rounded-xl bg-slate-950/70 border border-slate-800/80 p-3">
-                    <p className="text-[11px] text-slate-400">Write Errors</p>
-                    <p className="text-lg font-bold text-slate-100 tabular-nums mt-0.5">
+                  <div className="rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] p-3">
+                    <p className="ind-head text-[9.5px]">Write Errors</p>
+                    <p className="ind-mono text-[18px] font-bold text-[var(--ind-ink)] mt-1 leading-none">
                       {d.writeErrors != null ? d.writeErrors : "-"}
                     </p>
                   </div>
                 </div>
 
                 {temp != null && (
-                  <div className="rounded-xl bg-slate-950/70 border border-slate-800/80 p-3 space-y-1.5">
-                    <div className="flex justify-between text-[11px]">
-                      <span className="text-slate-400">
+                  <div className="rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] p-3 space-y-2">
+                    <div className="flex justify-between gap-2 text-[11px]">
+                      <span className="text-[var(--ind-muted)]">
                         {en
                           ? `Thermal indicator (safe < ${formatTemp(65, tempUnit)})`
                           : `Indikator termal (aman < ${formatTemp(65, tempUnit)})`}
                       </span>
-                      <span className="font-mono font-semibold text-slate-200 tabular-nums">
+                      <span className="ind-mono font-semibold text-[var(--ind-ink)]">
                         {formatTemp(temp, tempUnit)} / {formatTemp(85, tempUnit)}
                       </span>
                     </div>
-                    <div className="h-2 rounded-full bg-slate-900 overflow-hidden">
-                      <div className={`h-full rounded-full ${tempBarBg}`} style={{ width: `${tempPct}%` }} />
-                    </div>
+                    <SegmentedBar
+                      percent={tempPct}
+                      segments={24}
+                      height={9}
+                      tone={tempTone}
+                      capAccent={false}
+                    />
                   </div>
                 )}
 
@@ -1354,55 +1455,67 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
                   d.unsafeShutdowns != null ||
                   d.mediaErrors != null ||
                   d.trimEnabled != null) && (
-                  <div className="rounded-xl bg-slate-950/70 border border-slate-800/80 p-3 space-y-2">
-                    <div className="flex items-center justify-between gap-2 text-[11px]">
-                      <span className="font-semibold text-slate-200">
-                        {en ? "Deep S.M.A.R.T. (Native Win32)" : "Deep S.M.A.R.T. (Native Win32)"}
+                  <div className="rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] p-3 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="ind-head text-[var(--ind-ink-2)]">
+                        Deep S.M.A.R.T. (Native Win32)
                       </span>
                       {d.trimEnabled != null && (
-                        <span
-                          className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
-                            d.trimEnabled
-                              ? "bg-emerald-500/12 text-emerald-400 border-emerald-500/30"
-                              : "bg-amber-500/12 text-amber-300 border-amber-500/30"
-                          }`}
-                        >
-                          TRIM: {d.trimEnabled ? (en ? "Active" : "Aktif") : en ? "Off" : "Nonaktif"}
+                        <span className="ind-led-badge">
+                          <LedDot color={d.trimEnabled ? "var(--ind-ok)" : "var(--ind-warn)"} />
+                          TRIM: {d.trimEnabled ? (en ? "ACTIVE" : "AKTIF") : en ? "OFF" : "NONAKTIF"}
                         </span>
                       )}
                     </div>
-                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-[11px]">
+                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-[11px]">
                       <div>
-                        <span className="text-slate-500 block">TBW (Written)</span>
-                        <span className="font-mono font-semibold text-cyan-300">
+                        <span className="text-[var(--ind-muted)] block">TBW (Written)</span>
+                        <span
+                          className="ind-mono font-semibold"
+                          style={{ color: "var(--accent-hex)" }}
+                        >
                           {d.totalBytesWritten != null ? formatBytes(d.totalBytesWritten) : "-"}
                         </span>
                       </div>
                       <div>
-                        <span className="text-slate-500 block">{en ? "Total Read" : "Total Baca"}</span>
-                        <span className="font-mono font-semibold text-slate-200">
+                        <span className="text-[var(--ind-muted)] block">
+                          {en ? "Total Read" : "Total Baca"}
+                        </span>
+                        <span className="ind-mono font-semibold text-[var(--ind-ink)]">
                           {d.totalBytesRead != null ? formatBytes(d.totalBytesRead) : "-"}
                         </span>
                       </div>
                       <div>
-                        <span className="text-slate-500 block">{en ? "Media Errors" : "Media Errors"}</span>
+                        <span className="text-[var(--ind-muted)] block">Media Errors</span>
                         <span
-                          className={`font-mono font-semibold ${
-                            (d.mediaErrors ?? 0) === 0 ? "text-emerald-400" : "text-rose-400"
-                          }`}
+                          className="ind-mono font-semibold"
+                          style={{
+                            color:
+                              (d.mediaErrors ?? 0) === 0 ? "var(--ind-ok)" : "var(--ind-bad)",
+                          }}
                         >
                           {d.mediaErrors != null ? d.mediaErrors : "-"}
                         </span>
                       </div>
                       <div>
-                        <span className="text-slate-500 block">{en ? "Unsafe Shutdown" : "Mati Mendadak"}</span>
-                        <span className="font-mono font-semibold text-amber-300">
+                        <span className="text-[var(--ind-muted)] block">
+                          {en ? "Unsafe Shutdown" : "Mati Mendadak"}
+                        </span>
+                        <span
+                          className="ind-mono font-semibold"
+                          style={{ color: "var(--ind-warn)" }}
+                        >
                           {d.unsafeShutdowns != null ? d.unsafeShutdowns : "-"}
                         </span>
                       </div>
                       <div>
-                        <span className="text-slate-500 block">{en ? "Avail. Spare" : "Cadangan Sel"}</span>
-                        <span className="font-mono font-semibold text-emerald-400">
+                        <span className="text-[var(--ind-muted)] block">
+                          {en ? "Avail. Spare" : "Cadangan Sel"}
+                        </span>
+                        <span
+                          className="ind-mono font-semibold"
+                          style={{ color: "var(--ind-ok)" }}
+                        >
                           {d.availableSparePercent != null ? `${d.availableSparePercent}%` : "-"}
                         </span>
                       </div>
@@ -1416,37 +1529,32 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
       )}
 
       {snapshot && snapshot.disks.length > 0 && (
-        <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-5 space-y-3">
-          <h2 className="text-sm font-bold text-slate-100">
+        <div className="ind-mod p-4 space-y-3">
+          <h2 className="ind-head text-[var(--ind-ink)]">
             {en ? "Mounted Partitions & Capacity" : "Partisi & Kapasitas Drive"}
           </h2>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             {snapshot.disks.map((vol) => (
               <div
                 key={vol.mountPoint}
-                className="rounded-xl bg-slate-950/70 border border-slate-800/80 p-3.5 space-y-2 text-xs"
+                className="rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] p-3.5 space-y-2 text-[12px]"
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="font-semibold text-slate-100">
+                  <span className="ind-mono font-bold text-[var(--ind-ink)]">
                     {vol.mountPoint} {vol.name ? `(${vol.name})` : ""}
                   </span>
-                  <span className="text-[11px] text-slate-400">
+                  <span className="ind-mono text-[10.5px] text-[var(--ind-muted)]">
                     {vol.fileSystem} · {vol.kind}
                   </span>
                 </div>
-                <div className="h-2 rounded-full bg-slate-900 overflow-hidden">
-                  <div
-                    className={`h-full rounded-full ${
-                      vol.usedPercent >= 90
-                        ? "bg-rose-500"
-                        : vol.usedPercent >= 75
-                        ? "bg-amber-500"
-                        : "bg-cyan-500"
-                    }`}
-                    style={{ width: `${Math.min(100, vol.usedPercent)}%` }}
-                  />
-                </div>
-                <div className="flex justify-between text-[11px] text-slate-400 tabular-nums">
+                <SegmentedBar
+                  percent={vol.usedPercent}
+                  segments={20}
+                  height={8}
+                  tone={vol.usedPercent >= 90 ? "bad" : vol.usedPercent >= 75 ? "warn" : "neutral"}
+                  capAccent
+                />
+                <div className="flex justify-between ind-mono text-[11px] text-[var(--ind-muted)]">
                   <span>
                     {formatBytes(vol.usedSpace)} / {formatBytes(vol.totalSpace)}
                   </span>
@@ -1475,6 +1583,20 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
       r?.pressureLevel ?? (usedPct >= 85 ? "high" : usedPct >= 70 ? "moderate" : "normal");
     const hasWhea = (r?.wheaErrorCount ?? 0) > 0;
     const isOptimal = !hasWhea && pressure === "normal";
+    const verdictTone: "ok" | "warn" | "bad" =
+      hasWhea || pressure === "high" ? "bad" : pressure === "moderate" ? "warn" : "ok";
+    const verdictColorVar = toneToVar(verdictTone);
+    const verdictBadge = hasWhea
+      ? "WHEA ALERT"
+      : pressure === "high"
+      ? en
+        ? "HIGH"
+        : "TINGGI"
+      : pressure === "moderate"
+      ? en
+        ? "MODERATE"
+        : "SEDANG"
+      : "OPTIMAL";
 
     return (
       <div className="space-y-4">
@@ -1482,7 +1604,8 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
           <button
             onClick={handleTrimRamClick}
             disabled={trimmingRam}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 text-xs font-semibold text-white cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[6px] ind-mono text-[11px] font-semibold text-white hover:brightness-110 transition cursor-pointer disabled:opacity-50"
+            style={{ backgroundColor: "var(--accent-hex)" }}
           >
             {trimmingRam ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1494,15 +1617,15 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
           <button
             onClick={handleOpenMdsched}
             disabled={openingMdsched}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-xs font-medium text-slate-200 cursor-pointer"
+            className="ind-act-btn inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[6px] ind-mono text-[11px] font-semibold cursor-pointer disabled:opacity-50"
           >
-            <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+            <ShieldCheck className="w-3.5 h-3.5" style={{ color: "var(--ind-ok)" }} />
             {en ? "Memory Test (mdsched)" : "Tes Memori (mdsched)"}
           </button>
           <button
             onClick={() => loadRam(true, false)}
             disabled={refreshingRamStatic}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-xs font-medium text-slate-200 cursor-pointer"
+            className="ind-act-btn inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[6px] ind-mono text-[11px] font-semibold cursor-pointer disabled:opacity-50"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${refreshingRamStatic ? "animate-spin" : ""}`} />
             Refresh
@@ -1510,85 +1633,91 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
         </div>
 
         <div
-          className={`rounded-2xl border p-4 flex items-center gap-2.5 text-xs ${
-            hasWhea || pressure === "high"
-              ? "bg-rose-500/12 border-rose-500/35 text-rose-200"
-              : pressure === "moderate"
-              ? "bg-amber-500/12 border-amber-500/35 text-amber-200"
-              : "bg-emerald-500/12 border-emerald-500/35 text-emerald-200"
-          }`}
+          className="ind-mod p-3.5 border-l-[3px] flex flex-wrap items-center justify-between gap-3 text-[12px]"
+          style={{ borderLeftColor: verdictColorVar }}
         >
-          {isOptimal ? (
-            <CheckCircle2 className="w-5 h-5 shrink-0" />
-          ) : (
-            <AlertTriangle className="w-5 h-5 shrink-0" />
-          )}
-          <div>
-            <p className="font-bold">
-              {hasWhea
-                ? en
-                  ? `Detected ${r?.wheaErrorCount} WHEA memory hardware error(s) in the last 30 days`
-                  : `Terdeteksi ${r?.wheaErrorCount} error hardware memori (WHEA) dalam 30 hari terakhir`
-                : pressure === "high"
-                ? en
-                  ? "High Memory Pressure — Consider closing heavy apps or running Safe RAM Trim"
-                  : "Tekanan Memori Tinggi — Pertimbangkan tutup app berat atau jalankan Trim RAM Aman"
-                : pressure === "moderate"
-                ? en
-                  ? "Moderate Memory Usage — Hardware healthy with elevated RAM usage"
-                  : "Penggunaan Memori Sedang — Kondisi hardware aman namun pemakaian cukup tinggi"
-                : en
-                ? `RAM Optimal · ${r?.channelMode || "Active"} · 0 WHEA Hardware Errors (30d)`
-                : `Kondisi RAM Optimal · ${r?.channelMode || "Aktif"} · 0 Error Hardware WHEA (30 hari)`}
-            </p>
-            <p className="opacity-85 mt-0.5">
-              {en
-                ? "Native counters updated every 2 seconds without PowerShell overhead."
-                : "Counter memori native diperbarui setiap 2 detik tanpa membebani CPU."}
-            </p>
+          <div className="flex items-center gap-2.5 min-w-0">
+            {isOptimal ? (
+              <CheckCircle2 className="w-4 h-4 shrink-0" style={{ color: verdictColorVar }} />
+            ) : (
+              <AlertTriangle className="w-4 h-4 shrink-0" style={{ color: verdictColorVar }} />
+            )}
+            <div className="min-w-0">
+              <p className="font-semibold text-[var(--ind-ink)]">
+                {hasWhea
+                  ? en
+                    ? `Detected ${r?.wheaErrorCount} WHEA memory hardware error(s) in the last 30 days`
+                    : `Terdeteksi ${r?.wheaErrorCount} error hardware memori (WHEA) dalam 30 hari terakhir`
+                  : pressure === "high"
+                  ? en
+                    ? "High Memory Pressure — Consider closing heavy apps or running Safe RAM Trim"
+                    : "Tekanan Memori Tinggi — Pertimbangkan tutup app berat atau jalankan Trim RAM Aman"
+                  : pressure === "moderate"
+                  ? en
+                    ? "Moderate Memory Usage — Hardware healthy with elevated RAM usage"
+                    : "Penggunaan Memori Sedang — Kondisi hardware aman namun pemakaian cukup tinggi"
+                  : en
+                  ? `RAM Optimal · ${r?.channelMode || "Active"} · 0 WHEA Hardware Errors (30d)`
+                  : `Kondisi RAM Optimal · ${r?.channelMode || "Aktif"} · 0 Error Hardware WHEA (30 hari)`}
+              </p>
+              <p className="text-[11px] text-[var(--ind-muted)] mt-0.5">
+                {en
+                  ? "Native counters updated every 2 seconds without PowerShell overhead."
+                  : "Counter memori native diperbarui setiap 2 detik tanpa membebani CPU."}
+              </p>
+            </div>
           </div>
+          <span className="ind-led-badge shrink-0">
+            <LedDot color={verdictColorVar} />
+            {verdictBadge}
+          </span>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-          <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-4">
-            <p className="text-[11px] text-slate-400">{en ? "Installed RAM" : "Total Terpasang"}</p>
-            <p className="text-2xl font-bold text-slate-100 tabular-nums mt-1">
+          <div className="ind-mod p-4 space-y-1.5">
+            <p className="ind-head">{en ? "Installed RAM" : "Total Terpasang"}</p>
+            <p className="ind-mono text-[24px] font-bold tracking-tight text-[var(--ind-ink)] leading-none">
               {totalBytes > 0 ? formatBytes(totalBytes, 1) : "-"}
             </p>
-            <p className="text-[11px] text-slate-400 mt-1">
+            <p className="ind-mono text-[11px] text-[var(--ind-muted)] pt-1">
               {r ? `${r.memoryType} · ${r.channelMode}` : "-"}
             </p>
           </div>
-          <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-4">
-            <p className="text-[11px] text-slate-400">{en ? "In Use (Live)" : "Terpakai Live"}</p>
-            <p className="text-2xl font-bold text-cyan-300 tabular-nums mt-1">
+          <div className="ind-mod p-4 space-y-1.5">
+            <p className="ind-head">{en ? "In Use (Live)" : "Terpakai Live"}</p>
+            <p
+              className="ind-mono text-[24px] font-bold tracking-tight leading-none"
+              style={{ color: "var(--accent-hex)" }}
+            >
               {formatBytes(usedBytes, 1)}
             </p>
-            <p className="text-[11px] text-slate-400 mt-1 tabular-nums">
+            <p className="ind-mono text-[11px] text-[var(--ind-muted)] pt-1">
               {usedPct.toFixed(1)}% · {en ? "Free" : "Bebas"} {formatBytes(freeBytes, 1)}
             </p>
           </div>
-          <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-4">
-            <p className="text-[11px] text-slate-400">{en ? "Speed & Slots" : "Kecepatan & Slot"}</p>
-            <p className="text-2xl font-bold text-slate-100 tabular-nums mt-1">
+          <div className="ind-mod p-4 space-y-1.5">
+            <p className="ind-head">{en ? "Speed & Slots" : "Kecepatan & Slot"}</p>
+            <p className="ind-mono text-[24px] font-bold tracking-tight text-[var(--ind-ink)] leading-none">
               {r?.speedMhz ? `${r.speedMhz} MT/s` : "-"}
             </p>
-            <p className="text-[11px] text-slate-400 mt-1">
+            <p className="ind-mono text-[11px] text-[var(--ind-muted)] pt-1">
               {r
                 ? `${r.usedSlots}${r.totalSlots ? ` / ${r.totalSlots}` : ""} ${en ? "slots used" : "slot terisi"}`
                 : "-"}
             </p>
           </div>
-          <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-4">
-            <p className="text-[11px] text-slate-400">Memory Pressure</p>
+          <div className="ind-mod p-4 space-y-1.5">
+            <p className="ind-head">Memory Pressure</p>
             <p
-              className={`text-2xl font-bold mt-1 ${
-                pressure === "high"
-                  ? "text-rose-400"
-                  : pressure === "moderate"
-                  ? "text-amber-400"
-                  : "text-emerald-400"
-              }`}
+              className="ind-mono text-[24px] font-bold tracking-tight leading-none"
+              style={{
+                color:
+                  pressure === "high"
+                    ? "var(--ind-bad)"
+                    : pressure === "moderate"
+                    ? "var(--ind-warn)"
+                    : "var(--ind-ok)",
+              }}
             >
               {pressure === "high"
                 ? en
@@ -1600,94 +1729,104 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
                   : "Sedang"
                 : "Normal"}
             </p>
-            <p className="text-[11px] text-slate-400 mt-1 tabular-nums">
+            <p className="ind-mono text-[11px] text-[var(--ind-muted)] pt-1">
               WHEA: {r?.wheaErrorCount ?? 0}
             </p>
           </div>
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-5 space-y-3">
-            <h2 className="text-sm font-bold text-slate-100">
+          <div className="ind-mod p-4 space-y-3">
+            <h2 className="ind-head text-[var(--ind-ink)]">
               {en ? "Physical Memory Composition" : "Komposisi Memori Fisik"}
             </h2>
-            <div className="h-5 rounded-lg bg-slate-950 border border-slate-800 overflow-hidden flex">
+            <div className="h-3.5 rounded-[4px] bg-[var(--ind-rail)] border border-[var(--ind-line)] overflow-hidden flex">
               <div
                 className="h-full transition-all duration-300"
                 style={{ width: `${usedPct}%`, backgroundColor: "var(--accent-hex)" }}
               />
               <div
-                className="h-full bg-emerald-500/70 transition-all duration-300"
-                style={{ width: `${standbyPct}%` }}
+                className="h-full transition-all duration-300"
+                style={{ width: `${standbyPct}%`, backgroundColor: "var(--ind-ok)" }}
               />
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
-              <div className="rounded-xl bg-slate-950/70 border border-slate-800 p-2.5">
-                <span className="flex items-center gap-1.5 text-[11px] text-slate-400">
-                  <span className="w-2.5 h-2.5 rounded-sm" style={{ backgroundColor: "var(--accent-hex)" }} />
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[12px]">
+              <div className="rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] p-2.5">
+                <span className="flex items-center gap-1.5 ind-head text-[9.5px]">
+                  <span
+                    className="w-2 h-2 rounded-[1px]"
+                    style={{ backgroundColor: "var(--accent-hex)" }}
+                  />
                   In Use
                 </span>
-                <p className="font-mono font-semibold text-slate-100 mt-1 tabular-nums">
+                <p className="ind-mono font-semibold text-[var(--ind-ink)] mt-1">
                   {formatBytes(usedBytes, 1)}
                 </p>
               </div>
-              <div className="rounded-xl bg-slate-950/70 border border-slate-800 p-2.5">
-                <span className="flex items-center gap-1.5 text-[11px] text-slate-400">
-                  <span className="w-2.5 h-2.5 rounded-sm bg-emerald-500/70" />
-                  Standby Cache
+              <div className="rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] p-2.5">
+                <span className="flex items-center gap-1.5 ind-head text-[9.5px]">
+                  <span
+                    className="w-2 h-2 rounded-[1px]"
+                    style={{ backgroundColor: "var(--ind-ok)" }}
+                  />
+                  Standby
                 </span>
-                <p className="font-mono font-semibold text-slate-100 mt-1 tabular-nums">
+                <p className="ind-mono font-semibold text-[var(--ind-ink)] mt-1">
                   {formatBytes(standbyBytes, 1)}
                 </p>
               </div>
-              <div className="rounded-xl bg-slate-950/70 border border-slate-800 p-2.5">
-                <span className="flex items-center gap-1.5 text-[11px] text-slate-400">
-                  <span className="w-2.5 h-2.5 rounded-sm bg-slate-700" />
+              <div className="rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] p-2.5">
+                <span className="flex items-center gap-1.5 ind-head text-[9.5px]">
+                  <span
+                    className="w-2 h-2 rounded-[1px]"
+                    style={{ backgroundColor: "var(--ind-seg-off)" }}
+                  />
                   {en ? "Free" : "Bebas"}
                 </span>
-                <p className="font-mono font-semibold text-slate-100 mt-1 tabular-nums">
+                <p className="ind-mono font-semibold text-[var(--ind-ink)] mt-1">
                   {formatBytes(freeBytes, 1)}
                 </p>
               </div>
             </div>
           </div>
 
-          <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-5 space-y-3">
-            <h2 className="text-sm font-bold text-slate-100">
+          <div className="ind-mod p-4 space-y-3">
+            <h2 className="ind-head text-[var(--ind-ink)]">
               {en ? "Commit Charge & Kernel Pools" : "Commit Charge & Pool Kernel"}
             </h2>
-            <div className="space-y-1.5">
-              <div className="flex justify-between text-xs">
-                <span className="text-slate-400">Committed (RAM + Pagefile)</span>
-                <span className="font-mono font-semibold text-slate-200 tabular-nums">
+            <div className="space-y-2">
+              <div className="flex flex-wrap justify-between gap-2 text-[11px]">
+                <span className="text-[var(--ind-muted)]">Committed (RAM + Pagefile)</span>
+                <span className="ind-mono font-semibold text-[var(--ind-ink)]">
                   {r
                     ? `${formatBytes(r.commitTotalBytes, 1)} / ${formatBytes(r.commitLimitBytes, 1)} (${r.commitPercent.toFixed(1)}%)`
                     : "-"}
                 </span>
               </div>
-              <div className="h-3 rounded-full bg-slate-950 border border-slate-800 overflow-hidden">
-                <div
-                  className={`h-full rounded-full ${
-                    (r?.commitPercent ?? 0) >= 90
-                      ? "bg-rose-500"
-                      : (r?.commitPercent ?? 0) >= 75
-                      ? "bg-amber-500"
-                      : "bg-emerald-500"
-                  }`}
-                  style={{ width: `${Math.min(100, r?.commitPercent ?? 0)}%` }}
-                />
-              </div>
+              <SegmentedBar
+                percent={r?.commitPercent ?? 0}
+                segments={24}
+                height={10}
+                tone={
+                  (r?.commitPercent ?? 0) >= 90
+                    ? "bad"
+                    : (r?.commitPercent ?? 0) >= 75
+                    ? "warn"
+                    : "ok"
+                }
+                capAccent={false}
+              />
             </div>
-            <div className="grid grid-cols-2 gap-2 pt-1 text-xs">
-              <div className="rounded-xl bg-slate-950/70 border border-slate-800 p-2.5 flex justify-between">
-                <span className="text-slate-400">Paged Pool</span>
-                <span className="font-mono text-slate-200 tabular-nums">
+            <div className="grid grid-cols-2 gap-2 pt-1 text-[12px]">
+              <div className="rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] p-2.5 flex justify-between gap-2">
+                <span className="text-[var(--ind-muted)] text-[11px]">Paged Pool</span>
+                <span className="ind-mono font-semibold text-[var(--ind-ink)]">
                   {r ? formatBytes(r.kernelPagedBytes, 0) : "-"}
                 </span>
               </div>
-              <div className="rounded-xl bg-slate-950/70 border border-slate-800 p-2.5 flex justify-between">
-                <span className="text-slate-400">Non-Paged Pool</span>
-                <span className="font-mono text-slate-200 tabular-nums">
+              <div className="rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] p-2.5 flex justify-between gap-2">
+                <span className="text-[var(--ind-muted)] text-[11px]">Non-Paged</span>
+                <span className="ind-mono font-semibold text-[var(--ind-ink)]">
                   {r ? formatBytes(r.kernelNonpagedBytes, 0) : "-"}
                 </span>
               </div>
@@ -1696,16 +1835,16 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
         </div>
 
         <div className="space-y-2.5">
-          <h2 className="text-sm font-bold text-slate-100">
+          <h2 className="ind-head text-[var(--ind-ink)]">
             {en ? "Physical DIMM Slots (SMBIOS / WMI)" : "Detail Slot Fisik DIMM (SMBIOS / WMI)"}
           </h2>
           {loadingRam && !r ? (
-            <div className="rounded-2xl bg-slate-900/75 border border-slate-800 p-6 flex items-center justify-center gap-2 text-xs text-slate-400">
+            <div className="ind-mod p-6 flex items-center justify-center gap-2 ind-mono text-[11px] text-[var(--ind-muted)]">
               <Loader2 className="w-4 h-4 animate-spin" />
               {en ? "Reading physical RAM modules..." : "Membaca modul fisik RAM..."}
             </div>
           ) : !r || r.slots.length === 0 ? (
-            <div className="rounded-2xl bg-slate-900/75 border border-slate-800 p-5 text-xs text-slate-400">
+            <div className="ind-mod p-4 text-[12px] text-[var(--ind-muted)]">
               {en
                 ? "Detailed SMBIOS DIMM slot info unavailable on this system."
                 : "Info detail slot fisik SMBIOS tidak tersedia di perangkat ini."}
@@ -1713,42 +1852,42 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               {r.slots.map((slot, idx) => (
-                <div
-                  key={`${slot.deviceLocator}-${idx}`}
-                  className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-4 space-y-2.5 text-xs"
-                >
+                <div key={`${slot.deviceLocator}-${idx}`} className="ind-mod p-4 space-y-2.5 text-[12px]">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-bold text-sm text-slate-100">{slot.deviceLocator}</span>
-                    <span className="px-2 py-0.5 rounded-md font-semibold bg-cyan-500/15 text-cyan-300 border border-cyan-500/35">
+                    <span className="ind-mono font-bold text-[13px] text-[var(--ind-ink)]">
+                      {slot.deviceLocator}
+                    </span>
+                    <span className="ind-led-badge">
+                      <LedDot color="var(--accent-hex)" />
                       {formatBytes(slot.capacityBytes, 0)} {slot.memoryType}
                     </span>
                   </div>
-                  <div className="grid grid-cols-2 gap-2.5 pt-2 border-t border-slate-800/80">
+                  <div className="grid grid-cols-2 gap-2.5 pt-2.5 border-t border-[var(--ind-line)]">
                     <div>
-                      <span className="text-[11px] text-slate-400">
+                      <span className="ind-head text-[9.5px]">
                         {en ? "Manufacturer" : "Manufaktur"}
                       </span>
-                      <p className="font-semibold text-slate-200 mt-0.5 truncate">
+                      <p className="font-semibold text-[var(--ind-ink)] mt-0.5 truncate">
                         {slot.manufacturer}
                       </p>
                     </div>
                     <div>
-                      <span className="text-[11px] text-slate-400">{en ? "Speed" : "Kecepatan"}</span>
-                      <p className="font-semibold text-slate-200 mt-0.5 tabular-nums">
+                      <span className="ind-head text-[9.5px]">{en ? "Speed" : "Kecepatan"}</span>
+                      <p className="ind-mono font-semibold text-[var(--ind-ink)] mt-0.5">
                         {slot.speedMhz ? `${slot.speedMhz} MT/s` : "-"}
                       </p>
                     </div>
                     <div>
-                      <span className="text-[11px] text-slate-400">Part Number</span>
-                      <p className="font-mono font-semibold text-slate-200 mt-0.5 truncate">
+                      <span className="ind-head text-[9.5px]">Part Number</span>
+                      <p className="ind-mono font-semibold text-[var(--ind-ink)] mt-0.5 truncate">
                         {slot.partNumber}
                       </p>
                     </div>
                     <div>
-                      <span className="text-[11px] text-slate-400">
+                      <span className="ind-head text-[9.5px]">
                         {en ? "Voltage / Form" : "Voltase / Form"}
                       </span>
-                      <p className="font-semibold text-slate-200 mt-0.5">
+                      <p className="ind-mono font-semibold text-[var(--ind-ink)] mt-0.5">
                         {slot.voltageMv ? `${(slot.voltageMv / 1000).toFixed(2)} V · ` : ""}
                         {slot.formFactor}
                       </p>
@@ -1796,6 +1935,7 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
     const isThrottling =
       peakTemp >= 88 ||
       ((snapshot?.cpuUsage ?? 0) >= 60 && baseMhz > 0 && curMhz > 0 && curMhz < baseMhz * 0.78);
+    const verdictColorVar = isThrottling ? "var(--ind-warn)" : "var(--ind-ok)";
 
     return (
       <div className="space-y-4">
@@ -1803,7 +1943,7 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
           <button
             onClick={() => loadThermalGpu(true)}
             disabled={loadingThermalGpu}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-xs font-medium text-slate-200 cursor-pointer"
+            className="ind-act-btn inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[6px] ind-mono text-[11px] font-semibold cursor-pointer disabled:opacity-50"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loadingThermalGpu ? "animate-spin" : ""}`} />
             Refresh
@@ -1812,20 +1952,17 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
 
         {/* Throttling Verdict */}
         <div
-          className={`rounded-2xl border p-4 flex flex-wrap items-center justify-between gap-3 text-xs ${
-            isThrottling
-              ? "bg-amber-500/12 border-amber-500/35 text-amber-200"
-              : "bg-emerald-500/12 border-emerald-500/35 text-emerald-200"
-          }`}
+          className="ind-mod p-3.5 border-l-[3px] flex flex-wrap items-center justify-between gap-3 text-[12px]"
+          style={{ borderLeftColor: verdictColorVar }}
         >
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2.5 min-w-0">
             {isThrottling ? (
-              <AlertTriangle className="w-5 h-5 shrink-0" />
+              <AlertTriangle className="w-4 h-4 shrink-0" style={{ color: verdictColorVar }} />
             ) : (
-              <CheckCircle2 className="w-5 h-5 shrink-0" />
+              <CheckCircle2 className="w-4 h-4 shrink-0" style={{ color: verdictColorVar }} />
             )}
-            <div>
-              <p className="font-bold">
+            <div className="min-w-0">
+              <p className="font-semibold text-[var(--ind-ink)]">
                 {isThrottling
                   ? en
                     ? "High Temperature / Possible Thermal Throttling"
@@ -1834,7 +1971,7 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
                   ? "No Thermal Throttling Detected"
                   : "Tidak Ada Thermal Throttling Terdeteksi"}
               </p>
-              <p className="opacity-85 mt-0.5 tabular-nums">
+              <p className="ind-mono text-[11px] text-[var(--ind-muted)] mt-0.5">
                 {curMhz > 0
                   ? `CPU Clock: ${(curMhz / 1000).toFixed(2)} GHz${baseMhz > 0 ? ` / Base ${(baseMhz / 1000).toFixed(2)} GHz` : ""}`
                   : en
@@ -1844,19 +1981,20 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
             </div>
           </div>
           {peakTemp > 0 && (
-            <span className="px-2.5 py-0.5 rounded-md bg-slate-950/60 border border-slate-800 font-semibold text-slate-100 tabular-nums">
-              {en ? "Peak" : "Puncak"}: {formatTemp(peakTemp, tempUnit)}
+            <span className="ind-led-badge shrink-0">
+              <LedDot color={verdictColorVar} />
+              {(en ? "Peak" : "Puncak").toUpperCase()}: {formatTemp(peakTemp, tempUnit)}
             </span>
           )}
         </div>
 
         {/* All Thermal Sensors */}
         <div className="space-y-2.5">
-          <h2 className="text-sm font-bold text-slate-100">
+          <h2 className="ind-head text-[var(--ind-ink)]">
             {en ? "Thermal Sensors" : "Sensor Suhu Terpadu"}
           </h2>
           {sensors.length === 0 ? (
-            <div className="rounded-2xl bg-slate-900/75 border border-slate-800 p-5 text-xs text-slate-400">
+            <div className="ind-mod p-4 text-[12px] text-[var(--ind-muted)]">
               {en
                 ? "No thermal zone sensors reported on this hardware."
                 : "Tidak ada sensor suhu yang dilaporkan oleh hardware ini."}
@@ -1865,26 +2003,28 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               {sensors.map((s) => {
                 const pct = Math.min(100, Math.round((s.temp / s.max) * 100));
-                const col =
-                  s.temp >= 80
-                    ? "text-rose-400"
-                    : s.temp >= 65
-                    ? "text-amber-400"
-                    : "text-emerald-400";
-                const barBg =
-                  s.temp >= 80 ? "bg-rose-500" : s.temp >= 65 ? "bg-amber-500" : "bg-emerald-500";
+                const tone: "ok" | "warn" | "bad" =
+                  s.temp >= 80 ? "bad" : s.temp >= 65 ? "warn" : "ok";
                 return (
-                  <div
-                    key={s.label}
-                    className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-4 space-y-2 text-xs"
-                  >
+                  <div key={s.label} className="ind-mod p-4 space-y-2.5 text-[12px]">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-semibold text-slate-200 truncate">{s.label}</span>
-                      <span className={`text-base font-bold tabular-nums ${col}`}>{formatTemp(s.temp, tempUnit)}</span>
+                      <span className="font-semibold text-[var(--ind-ink)] truncate">
+                        {s.label}
+                      </span>
+                      <span
+                        className="ind-mono text-[18px] font-bold leading-none shrink-0"
+                        style={{ color: toneToVar(tone) }}
+                      >
+                        {formatTemp(s.temp, tempUnit)}
+                      </span>
                     </div>
-                    <div className="h-2 rounded-full bg-slate-950 overflow-hidden">
-                      <div className={`h-full rounded-full ${barBg}`} style={{ width: `${pct}%` }} />
-                    </div>
+                    <SegmentedBar
+                      percent={pct}
+                      segments={20}
+                      height={8}
+                      tone={tone}
+                      capAccent={false}
+                    />
                   </div>
                 );
               })}
@@ -1894,48 +2034,43 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
 
         {/* GPU Drivers + Display Refresh Rate */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-5 space-y-3">
-            <h2 className="text-sm font-bold text-slate-100">
+          <div className="ind-mod p-4 space-y-3">
+            <h2 className="ind-head text-[var(--ind-ink)]">
               {en ? "GPU Driver Health" : "Kesehatan Driver GPU"}
             </h2>
             {loadingThermalGpu && !thermalGpu ? (
-              <div className="text-xs text-slate-400 flex items-center gap-2">
-                <Loader2 className="w-4 h-4 animate-spin" />
+              <div className="ind-mono text-[11px] text-[var(--ind-muted)] flex items-center gap-2">
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
                 {en ? "Checking GPU drivers..." : "Memeriksa driver GPU..."}
               </div>
             ) : !thermalGpu || thermalGpu.gpus.length === 0 ? (
-              <p className="text-xs text-slate-500">
+              <p className="text-[12px] text-[var(--ind-muted)]">
                 {en ? "No physical GPU adapters found." : "Adapter GPU fisik tidak ditemukan."}
               </p>
             ) : (
-              <div className="space-y-3">
+              <div className="space-y-2.5">
                 {thermalGpu.gpus.map((gpu) => (
                   <div
                     key={`${gpu.name}-${gpu.driverVersion}`}
-                    className="rounded-xl bg-slate-950/70 border border-slate-800 p-3.5 space-y-2 text-xs"
+                    className="rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] p-3.5 space-y-2 text-[12px]"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="font-bold text-slate-100">{gpu.name}</span>
+                      <span className="font-bold text-[var(--ind-ink)]">{gpu.name}</span>
                       {gpu.driverAgeDays != null && (
-                        <span
-                          className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border tabular-nums ${
-                            gpu.isOutdated
-                              ? "bg-amber-500/15 text-amber-300 border-amber-500/35"
-                              : "bg-emerald-500/15 text-emerald-400 border-emerald-500/35"
-                          }`}
-                        >
+                        <span className="ind-led-badge">
+                          <LedDot color={gpu.isOutdated ? "var(--ind-warn)" : "var(--ind-ok)"} />
                           {gpu.isOutdated
                             ? en
-                              ? `${Math.floor(gpu.driverAgeDays / 30)} mo old`
-                              : `Usang (${Math.floor(gpu.driverAgeDays / 30)} bln)`
+                              ? `${Math.floor(gpu.driverAgeDays / 30)} MO OLD`
+                              : `USANG (${Math.floor(gpu.driverAgeDays / 30)} BLN)`
                             : en
-                            ? `${Math.max(0, Math.floor(gpu.driverAgeDays / 30))} mo ago`
-                            : `${Math.max(0, Math.floor(gpu.driverAgeDays / 30))} bln lalu`}
+                            ? `${Math.max(0, Math.floor(gpu.driverAgeDays / 30))} MO AGO`
+                            : `${Math.max(0, Math.floor(gpu.driverAgeDays / 30))} BLN LALU`}
                         </span>
                       )}
                     </div>
-                    <div className="flex flex-wrap justify-between gap-2 text-[11px] text-slate-400">
-                      <span className="font-mono">v{gpu.driverVersion}</span>
+                    <div className="flex flex-wrap justify-between gap-2 ind-mono text-[11px] text-[var(--ind-muted)]">
+                      <span>v{gpu.driverVersion}</span>
                       <span>{gpu.driverDate || "-"}</span>
                     </div>
                   </div>
@@ -1944,50 +2079,48 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
             )}
           </div>
 
-          <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-5 space-y-3">
+          <div className="ind-mod p-4 space-y-3">
             <div className="flex items-center justify-between gap-2">
-              <h2 className="text-sm font-bold text-slate-100">
+              <h2 className="ind-head text-[var(--ind-ink)]">
                 {en ? "Display & Refresh Rate" : "Layar & Refresh Rate Aktif"}
               </h2>
               <button
                 onClick={handleOpenDisplaySettings}
-                className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] font-medium text-slate-200 cursor-pointer"
+                className="ind-act-btn inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[6px] ind-mono text-[11px] font-semibold cursor-pointer"
               >
                 {en ? "Display Settings" : "Pengaturan Layar"}
               </button>
             </div>
             {!thermalGpu || thermalGpu.displays.length === 0 ? (
-              <p className="text-xs text-slate-500">
+              <p className="text-[12px] text-[var(--ind-muted)]">
                 {en
                   ? "No active display refresh rate reported."
                   : "Info refresh rate layar aktif tidak tersedia."}
               </p>
             ) : (
-              <div className="space-y-3">
+              <div className="space-y-2.5">
                 {thermalGpu.displays.map((disp) => (
                   <div
                     key={`${disp.adapterName}-${disp.width}x${disp.height}`}
-                    className="rounded-xl bg-slate-950/70 border border-slate-800 p-3.5 space-y-2 text-xs"
+                    className="rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] p-3.5 space-y-2 text-[12px]"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-semibold text-slate-100 truncate">
+                      <span className="ind-mono font-bold text-[var(--ind-ink)] truncate">
                         {disp.width} × {disp.height}
                       </span>
-                      <span
-                        className={`px-2 py-0.5 rounded-full text-[11px] font-semibold border tabular-nums ${
-                          disp.canIncreaseHz
-                            ? "bg-amber-500/15 text-amber-300 border-amber-500/35"
-                            : "bg-emerald-500/15 text-emerald-400 border-emerald-500/35"
-                        }`}
-                      >
-                        {disp.currentRefreshHz} Hz
+                      <span className="ind-led-badge shrink-0">
+                        <LedDot color={disp.canIncreaseHz ? "var(--ind-warn)" : "var(--ind-ok)"} />
+                        {disp.currentRefreshHz} HZ
                       </span>
                     </div>
-                    <p className="text-[11px] text-slate-400 truncate">
+                    <p className="ind-mono text-[11px] text-[var(--ind-muted)] truncate">
                       {disp.adapterName} · Max {disp.maxRefreshHz} Hz
                     </p>
                     {disp.canIncreaseHz && (
-                      <div className="rounded-lg bg-amber-500/10 border border-amber-500/30 p-2 text-[11px] text-amber-300">
+                      <div
+                        className="rounded-[6px] bg-[var(--ind-mod-2)] border border-[var(--ind-line)] border-l-[3px] p-2.5 text-[11px] text-[var(--ind-ink-2)]"
+                        style={{ borderLeftColor: "var(--ind-warn)" }}
+                      >
                         {en
                           ? `Panel supports ${disp.maxRefreshHz} Hz but is running at ${disp.currentRefreshHz} Hz. Open Display Settings to switch!`
                           : `Layar mendukung ${disp.maxRefreshHz} Hz tetapi saat ini berjalan di ${disp.currentRefreshHz} Hz!`}
@@ -2001,36 +2134,38 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
         </div>
 
         {/* Session Peak Thermal & Throttling Tracker */}
-        <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+        <div className="ind-mod p-4 flex flex-wrap items-center justify-between gap-3 text-[12px]">
           <div>
-            <h3 className="font-bold text-slate-100">
+            <h3 className="ind-head text-[var(--ind-ink)]">
               {en ? "Session Thermal Peak & Throttling" : "Puncak Suhu & Throttling Sesi Ini"}
             </h3>
-            <p className="text-[11px] text-slate-400 mt-0.5">
+            <p className="text-[11px] text-[var(--ind-muted)] mt-0.5">
               {en
                 ? "Tracks maximum CPU/GPU temperatures observed while MyDevice is running."
                 : "Mencatat suhu tertinggi CPU/GPU selama MyDevice berjalan di sesi ini."}
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
-            <div className="px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800">
-              <span className="text-[10px] text-slate-400 block">Peak CPU</span>
-              <span className="font-bold text-cyan-300 tabular-nums">
+            <div className="px-3 py-2 rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] min-w-[92px]">
+              <span className="ind-head text-[9.5px] block">Peak CPU</span>
+              <span
+                className="ind-mono font-bold text-[13px]"
+                style={{ color: "var(--accent-hex)" }}
+              >
                 {peakCpuTempC != null ? formatTemp(peakCpuTempC, tempUnit) : "-"}
               </span>
             </div>
-            <div className="px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800">
-              <span className="text-[10px] text-slate-400 block">Peak GPU</span>
-              <span className="font-bold text-indigo-300 tabular-nums">
+            <div className="px-3 py-2 rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] min-w-[92px]">
+              <span className="ind-head text-[9.5px] block">Peak GPU</span>
+              <span className="ind-mono font-bold text-[13px] text-[var(--ind-ink)]">
                 {peakGpuTempC != null ? formatTemp(peakGpuTempC, tempUnit) : "-"}
               </span>
             </div>
-            <div className="px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800">
-              <span className="text-[10px] text-slate-400 block">Throttle (&ge;92&deg;C)</span>
+            <div className="px-3 py-2 rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] min-w-[126px]">
+              <span className="ind-head text-[9.5px] block">Throttle (&ge;92&deg;C)</span>
               <span
-                className={`font-bold tabular-nums ${
-                  throttleHits === 0 ? "text-emerald-400" : "text-amber-300"
-                }`}
+                className="ind-mono font-bold text-[13px]"
+                style={{ color: throttleHits === 0 ? "var(--ind-ok)" : "var(--ind-warn)" }}
               >
                 {throttleHits} {en ? "event(s)" : "kejadian"}
               </span>
@@ -2044,13 +2179,14 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
   // ==================== 5. STABILITY / CRASH (NEW) ====================
   const renderStabilityTab = () => {
     const s = stability;
-    const scoreColor = !s
-      ? "text-slate-300"
+    const scoreTone: "ok" | "warn" | "bad" | "neutral" = !s
+      ? "neutral"
       : s.score >= 85
-      ? "text-emerald-400"
+      ? "ok"
       : s.score >= 65
-      ? "text-amber-400"
-      : "text-rose-400";
+      ? "warn"
+      : "bad";
+    const scoreColorVar = !s ? "var(--ind-ink)" : toneToVar(scoreTone);
     const scoreLabel = !s
       ? "-"
       : s.score >= 90
@@ -2072,7 +2208,7 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
     return (
       <div className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <p className="text-xs text-slate-400">
+          <p className="text-[12px] text-[var(--ind-muted)]">
             {en
               ? "Windows Event Log summary over the last 30 days (BSOD, unexpected shutdowns, app crashes & hangs)."
               : "Ringkasan Windows Event Log 30 hari terakhir (BSOD, mati mendadak, crash & hang aplikasi)."}
@@ -2080,7 +2216,7 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
           <button
             onClick={loadStability}
             disabled={loadingStability}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-xs font-medium text-slate-200 cursor-pointer"
+            className="ind-act-btn inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[6px] ind-mono text-[11px] font-semibold cursor-pointer disabled:opacity-50"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loadingStability ? "animate-spin" : ""}`} />
             Refresh
@@ -2088,72 +2224,84 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-          <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-4">
-            <p className="text-[11px] text-slate-400">
-              {en ? "Stability Score" : "Skor Stabilitas"}
-            </p>
-            <p className={`text-2xl font-bold tabular-nums mt-1 ${scoreColor}`}>
+          <div className="ind-mod p-4 space-y-2">
+            <p className="ind-head">{en ? "Stability Score" : "Skor Stabilitas"}</p>
+            <p
+              className="ind-mono text-[24px] font-bold tracking-tight leading-none"
+              style={{ color: scoreColorVar }}
+            >
               {s ? `${s.score} / 100` : "-"}
             </p>
-            <p className="text-[11px] text-slate-400 mt-1">{scoreLabel}</p>
+            <SegmentedBar
+              percent={s?.score ?? 0}
+              segments={16}
+              height={6}
+              tone={scoreTone}
+              capAccent={false}
+            />
+            <p className="ind-mono text-[11px] text-[var(--ind-muted)]">{scoreLabel}</p>
           </div>
-          <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-4">
-            <p className="text-[11px] text-slate-400">BSOD (BugCheck 1001)</p>
+          <div className="ind-mod p-4 space-y-1.5">
+            <p className="ind-head">BSOD (BugCheck 1001)</p>
             <p
-              className={`text-2xl font-bold tabular-nums mt-1 ${
-                (s?.bsodCount ?? 0) > 0 ? "text-rose-400" : "text-emerald-400"
-              }`}
+              className="ind-mono text-[24px] font-bold tracking-tight leading-none"
+              style={{ color: (s?.bsodCount ?? 0) > 0 ? "var(--ind-bad)" : "var(--ind-ok)" }}
             >
               {s ? s.bsodCount : "-"}
             </p>
-            <p className="text-[11px] text-slate-400 mt-1">
+            <p className="ind-mono text-[11px] text-[var(--ind-muted)] pt-1">
               {en ? "Last 30 days" : "30 hari terakhir"}
             </p>
           </div>
-          <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-4">
-            <p className="text-[11px] text-slate-400">
-              {en ? "Unexpected Shutdown" : "Mati Mendadak"}
-            </p>
+          <div className="ind-mod p-4 space-y-1.5">
+            <p className="ind-head">{en ? "Unexpected Shutdown" : "Mati Mendadak"}</p>
             <p
-              className={`text-2xl font-bold tabular-nums mt-1 ${
-                (s?.unexpectedShutdownCount ?? 0) > 0 ? "text-amber-400" : "text-emerald-400"
-              }`}
+              className="ind-mono text-[24px] font-bold tracking-tight leading-none"
+              style={{
+                color:
+                  (s?.unexpectedShutdownCount ?? 0) > 0 ? "var(--ind-warn)" : "var(--ind-ok)",
+              }}
             >
               {s ? s.unexpectedShutdownCount : "-"}
             </p>
-            <p className="text-[11px] text-slate-400 mt-1">Kernel-Power 41</p>
+            <p className="ind-mono text-[11px] text-[var(--ind-muted)] pt-1">Kernel-Power 41</p>
           </div>
-          <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-4">
-            <p className="text-[11px] text-slate-400">App Crash / Hang</p>
+          <div className="ind-mod p-4 space-y-1.5">
+            <p className="ind-head">App Crash / Hang</p>
             <p
-              className={`text-2xl font-bold tabular-nums mt-1 ${
-                (s?.appCrashCount ?? 0) + (s?.appHangCount ?? 0) > 0
-                  ? "text-amber-400"
-                  : "text-emerald-400"
-              }`}
+              className="ind-mono text-[24px] font-bold tracking-tight leading-none"
+              style={{
+                color:
+                  (s?.appCrashCount ?? 0) + (s?.appHangCount ?? 0) > 0
+                    ? "var(--ind-warn)"
+                    : "var(--ind-ok)",
+              }}
             >
               {s ? s.appCrashCount + s.appHangCount : "-"}
             </p>
-            <p className="text-[11px] text-slate-400 mt-1 tabular-nums">
+            <p className="ind-mono text-[11px] text-[var(--ind-muted)] pt-1">
               {s ? `${s.appCrashCount} crash · ${s.appHangCount} hang` : "-"}
             </p>
           </div>
         </div>
 
         {loadingStability && !s ? (
-          <div className="rounded-2xl bg-slate-900/75 border border-slate-800 p-8 flex items-center justify-center gap-2 text-xs text-slate-400">
+          <div className="ind-mod p-8 flex items-center justify-center gap-2 ind-mono text-[11px] text-[var(--ind-muted)]">
             <Loader2 className="w-4 h-4 animate-spin" />
             {en ? "Scanning Windows Event Logs..." : "Membaca Windows Event Log..."}
           </div>
         ) : (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-5 space-y-3">
-              <h2 className="text-sm font-bold text-slate-100">
+            <div className="ind-mod p-4 space-y-3">
+              <h2 className="ind-head text-[var(--ind-ink)]">
                 {en ? "Top Crashing / Hanging Apps" : "Aplikasi Paling Sering Bermasalah"}
               </h2>
               {!s || s.topApps.length === 0 ? (
-                <div className="rounded-xl p-3 bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-300 flex items-center gap-2">
-                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <div
+                  className="rounded-[6px] p-3 bg-[var(--ind-rail)] border border-[var(--ind-line)] border-l-[3px] text-[12px] text-[var(--ind-ink-2)] flex items-center gap-2"
+                  style={{ borderLeftColor: "var(--ind-ok)" }}
+                >
+                  <CheckCircle2 className="w-4 h-4 shrink-0" style={{ color: "var(--ind-ok)" }} />
                   <span>
                     {en
                       ? "No application crashes or hangs recorded in the last 30 days!"
@@ -2161,21 +2309,22 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
                   </span>
                 </div>
               ) : (
-                <div className="space-y-2 text-xs">
+                <div className="space-y-2 text-[12px]">
                   {s.topApps.map((a) => (
                     <div
                       key={a.appName}
-                      className="rounded-xl bg-slate-950/70 border border-slate-800 p-3 flex items-center justify-between gap-2"
+                      className="rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] p-3 flex items-center justify-between gap-2"
                     >
                       <div className="min-w-0">
-                        <p className="font-mono font-semibold text-slate-100 truncate">
+                        <p className="ind-mono font-semibold text-[var(--ind-ink)] truncate">
                           {a.appName}
                         </p>
-                        <p className="text-[11px] text-slate-400 mt-0.5 tabular-nums">
+                        <p className="ind-mono text-[11px] text-[var(--ind-muted)] mt-0.5">
                           {a.crashCount} crash · {a.hangCount} hang · {a.lastSeen}
                         </p>
                       </div>
-                      <span className="px-2 py-0.5 rounded-md font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30 tabular-nums shrink-0">
+                      <span className="ind-led-badge shrink-0">
+                        <LedDot color="var(--ind-warn)" />
                         {a.totalCount}×
                       </span>
                     </div>
@@ -2184,41 +2333,61 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
               )}
             </div>
 
-            <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-5 space-y-3">
-              <h2 className="text-sm font-bold text-slate-100">
+            <div className="ind-mod p-4 space-y-3">
+              <h2 className="ind-head text-[var(--ind-ink)]">
                 {en ? "Recent Stability Events" : "Riwayat Event Terkini"}
               </h2>
               {!s || s.recentEvents.length === 0 ? (
-                <div className="rounded-xl p-3 bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-300 flex items-center gap-2">
-                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <div
+                  className="rounded-[6px] p-3 bg-[var(--ind-rail)] border border-[var(--ind-line)] border-l-[3px] text-[12px] text-[var(--ind-ink-2)] flex items-center gap-2"
+                  style={{ borderLeftColor: "var(--ind-ok)" }}
+                >
+                  <CheckCircle2 className="w-4 h-4 shrink-0" style={{ color: "var(--ind-ok)" }} />
                   <span>
-                    {en ? "Clean system log — zero critical events." : "Log sistem bersih — tidak ada event kritis."}
+                    {en
+                      ? "Clean system log — zero critical events."
+                      : "Log sistem bersih — tidak ada event kritis."}
                   </span>
                 </div>
               ) : (
-                <div className="space-y-2 max-h-72 overflow-y-auto pr-1 text-xs">
-                  {s.recentEvents.map((ev, idx) => (
-                    <div
-                      key={`${ev.time}-${ev.source}-${idx}`}
-                      className="rounded-xl bg-slate-950/70 border border-slate-800 p-3 space-y-1"
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span
-                          className={`font-semibold ${
-                            ev.kind === "bsod"
-                              ? "text-rose-400"
-                              : ev.kind === "shutdown"
-                              ? "text-amber-300"
-                              : "text-slate-100"
-                          }`}
-                        >
-                          {ev.source} · {ev.appName}
-                        </span>
-                        <span className="text-[11px] text-slate-500 tabular-nums">{ev.time}</span>
+                <div className="space-y-2 max-h-72 overflow-y-auto pr-1 text-[12px]">
+                  {s.recentEvents.map((ev, idx) => {
+                    const evColor =
+                      ev.kind === "bsod"
+                        ? "var(--ind-bad)"
+                        : ev.kind === "shutdown"
+                        ? "var(--ind-warn)"
+                        : "var(--ind-line-strong)";
+                    return (
+                      <div
+                        key={`${ev.time}-${ev.source}-${idx}`}
+                        className="rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] border-l-[3px] p-3 space-y-1"
+                        style={{ borderLeftColor: evColor }}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span
+                            className="ind-mono font-semibold text-[11.5px]"
+                            style={{
+                              color:
+                                ev.kind === "bsod"
+                                  ? "var(--ind-bad)"
+                                  : ev.kind === "shutdown"
+                                  ? "var(--ind-warn)"
+                                  : "var(--ind-ink)",
+                            }}
+                          >
+                            {ev.source} · {ev.appName}
+                          </span>
+                          <span className="ind-mono text-[10.5px] text-[var(--ind-muted)]">
+                            {ev.time}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-[var(--ind-muted)] leading-relaxed">
+                          {ev.message}
+                        </p>
                       </div>
-                      <p className="text-[11px] text-slate-400 leading-relaxed">{ev.message}</p>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -2226,13 +2395,15 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
         )}
 
         {/* Device Manager Driver Error Checker */}
-        <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-5 space-y-3">
+        <div className="ind-mod p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h2 className="text-sm font-bold text-slate-100">
-                {en ? "Device Manager Driver Checker" : "Pengecekan Driver Perangkat (Device Manager)"}
+              <h2 className="ind-head text-[var(--ind-ink)]">
+                {en
+                  ? "Device Manager Driver Checker"
+                  : "Pengecekan Driver Perangkat (Device Manager)"}
               </h2>
-              <p className="text-[11px] text-slate-400 mt-0.5">
+              <p className="text-[11px] text-[var(--ind-muted)] mt-0.5">
                 {en
                   ? "Detects hardware reporting Windows ConfigManagerErrorCode != 0."
                   : "Mendeteksi perangkat bermasalah atau driver error (ConfigManagerErrorCode != 0)."}
@@ -2242,14 +2413,14 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
               type="button"
               onClick={() => loadDrivers(true)}
               disabled={loadingDrivers}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 cursor-pointer disabled:opacity-50"
+              className="ind-act-btn inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[6px] ind-mono text-[11px] font-semibold cursor-pointer disabled:opacity-50"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loadingDrivers ? "animate-spin" : ""}`} />
               Refresh
             </button>
           </div>
           {!driverHealth ? (
-            <div className="text-xs text-slate-500 flex items-center gap-2">
+            <div className="ind-mono text-[11px] text-[var(--ind-muted)] flex items-center gap-2">
               {loadingDrivers && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
               {loadingDrivers
                 ? en
@@ -2258,8 +2429,11 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
                 : "-"}
             </div>
           ) : driverHealth.errorCount === 0 ? (
-            <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/30 p-3 text-xs text-emerald-400 flex items-center gap-2">
-              <CheckCircle2 className="w-4 h-4 shrink-0" />
+            <div
+              className="rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] border-l-[3px] p-3 text-[12px] text-[var(--ind-ink-2)] flex items-center gap-2"
+              style={{ borderLeftColor: "var(--ind-ok)" }}
+            >
+              <CheckCircle2 className="w-4 h-4 shrink-0" style={{ color: "var(--ind-ok)" }} />
               {en
                 ? `All ${driverHealth.totalDevices} PnP devices are running normally with zero driver errors.`
                 : `Semua ${driverHealth.totalDevices} perangkat berjalan normal tanpa error driver.`}
@@ -2269,16 +2443,18 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
               {driverHealth.issues.map((it, idx) => (
                 <div
                   key={`${it.name}-${idx}`}
-                  className="rounded-xl bg-amber-500/8 border border-amber-500/35 p-3 flex flex-wrap items-center justify-between gap-2 text-xs"
+                  className="rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] border-l-[3px] p-3 flex flex-wrap items-center justify-between gap-2 text-[12px]"
+                  style={{ borderLeftColor: "var(--ind-warn)" }}
                 >
                   <div className="min-w-0">
-                    <div className="font-semibold text-slate-100">{it.name}</div>
-                    <div className="text-[11px] text-slate-400 mt-0.5">
+                    <div className="font-semibold text-[var(--ind-ink)]">{it.name}</div>
+                    <div className="text-[11px] text-[var(--ind-muted)] mt-0.5">
                       {it.deviceClass} · {it.manufacturer} — {it.errorSummary}
                     </div>
                   </div>
-                  <span className="px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/35 text-amber-300 font-mono text-[10.5px] font-bold shrink-0">
-                    Code {it.errorCode}
+                  <span className="ind-led-badge shrink-0">
+                    <LedDot color="var(--ind-warn)" />
+                    CODE {it.errorCode}
                   </span>
                 </div>
               ))}
@@ -2307,11 +2483,11 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
       : "";
 
     const renderRow = (label: string, value: React.ReactNode, mono = false) => (
-      <div className="flex items-start justify-between gap-3 py-2 border-b border-slate-800/60 last:border-b-0 text-xs">
-        <span className="text-slate-400 shrink-0">{label}</span>
+      <div className="flex items-start justify-between gap-3 py-2 border-b border-[var(--ind-line)] last:border-b-0 text-[12px]">
+        <span className="text-[var(--ind-muted)] shrink-0">{label}</span>
         <span
-          className={`text-right text-slate-100 font-medium break-words min-w-0 ${
-            mono ? "font-mono" : ""
+          className={`text-right text-[var(--ind-ink)] font-medium break-words min-w-0 ${
+            mono ? "ind-mono" : ""
           }`}
         >
           {value}
@@ -2319,21 +2495,12 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
       </div>
     );
 
-    const specBadge = (text: string, tone: "cyan" | "emerald" | "amber" | "slate" = "slate") => {
-      const cls =
-        tone === "emerald"
-          ? "bg-emerald-500/12 text-emerald-400 border-emerald-500/30"
-          : tone === "cyan"
-          ? "bg-cyan-500/12 text-cyan-300 border-cyan-500/30"
-          : tone === "amber"
-          ? "bg-amber-500/12 text-amber-400 border-amber-500/30"
-          : "bg-slate-950/70 text-slate-300 border-slate-800";
-      return (
-        <span className={`px-2 py-0.5 rounded-md border text-[10px] font-semibold ${cls}`}>
-          {text}
-        </span>
-      );
-    };
+    const specBadge = (text: string, tone: "cyan" | "emerald" | "amber" | "slate" = "slate") => (
+      <span className="ind-led-badge">
+        <LedDot color={toneToVar(tone)} />
+        {text.toUpperCase()}
+      </span>
+    );
 
     const gpus =
       thermalGpu && thermalGpu.gpus.length > 0
@@ -2350,23 +2517,31 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
     return (
       <div className="space-y-4">
         {/* Hero Device Identity Banner */}
-        <div className="rounded-2xl bg-gradient-to-br from-slate-900 via-slate-900/95 to-slate-950 border border-slate-800/90 p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+        <div
+          className="ind-mod p-4 border-l-[3px] flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4"
+          style={{ borderLeftColor: "var(--accent-hex)" }}
+        >
           <div className="flex items-start gap-3.5 min-w-0">
             <div
-              className="w-12 h-12 rounded-xl flex items-center justify-center shrink-0 border border-slate-700/80 bg-slate-950/80"
+              className="w-11 h-11 rounded-[6px] flex items-center justify-center shrink-0 border border-[var(--ind-line-strong)] bg-[var(--ind-rail)]"
               style={{ color: "var(--accent-hex)" }}
             >
-              <Laptop className="w-6 h-6" />
+              <Laptop className="w-5 h-5" />
             </div>
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
-                <h2 className="text-lg font-bold text-slate-50 truncate">
-                  {hw ? `${hw.manufacturer} ${hw.model}`.trim() || hw.computerName : en ? "Loading device..." : "Memuat perangkat..."}
+                <h2 className="text-[17px] font-bold text-[var(--ind-ink)] truncate">
+                  {hw
+                    ? `${hw.manufacturer} ${hw.model}`.trim() || hw.computerName
+                    : en
+                    ? "Loading device..."
+                    : "Memuat perangkat..."}
                 </h2>
                 {hw?.computerName && specBadge(hw.computerName, "cyan")}
               </div>
-              <p className="text-xs text-slate-400 mt-0.5 break-words">
-                {osFullLine || (en ? "Reading Windows & SMBIOS identity..." : "Membaca identitas Windows & SMBIOS...")}
+              <p className="text-[12px] text-[var(--ind-muted)] mt-0.5 break-words">
+                {osFullLine ||
+                  (en ? "Reading Windows & SMBIOS identity..." : "Membaca identitas Windows & SMBIOS...")}
               </p>
               <div className="flex flex-wrap items-center gap-1.5 mt-2.5">
                 {specBadge("64-bit", "slate")}
@@ -2392,11 +2567,14 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
                   ? "Mask Serial Number, IPv4, and MAC address for safe screenshots"
                   : "Sensor Serial Number, IPv4, dan MAC agar aman saat screenshot"
               }
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-semibold transition cursor-pointer ${
-                privacyMask
-                  ? "bg-amber-500/15 text-amber-300 border-amber-500/40"
-                  : "bg-slate-950/70 hover:bg-slate-800 text-slate-200 border-slate-700/80"
+              className={`ind-act-btn inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[6px] ind-mono text-[11px] font-semibold cursor-pointer ${
+                privacyMask ? "bg-[var(--ind-mod-2)]" : ""
               }`}
+              style={
+                privacyMask
+                  ? { borderColor: "var(--accent-hex)", color: "var(--accent-hex)" }
+                  : undefined
+              }
             >
               {privacyMask ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
               {en ? "Screenshot Mode" : "Mode Screenshot"}
@@ -2405,7 +2583,7 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
               type="button"
               onClick={() => loadSpecs(true)}
               disabled={loadingSpecs}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-950/70 hover:bg-slate-800 border border-slate-700/80 text-xs font-medium text-slate-200 cursor-pointer"
+              className="ind-act-btn inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[6px] ind-mono text-[11px] font-semibold cursor-pointer disabled:opacity-50"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loadingSpecs ? "animate-spin" : ""}`} />
               Refresh
@@ -2414,7 +2592,7 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
               type="button"
               onClick={handleCopySpecs}
               disabled={!hw}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-950/70 hover:bg-slate-800 disabled:opacity-50 border border-slate-700/80 text-xs font-medium text-slate-200 cursor-pointer"
+              className="ind-act-btn inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[6px] ind-mono text-[11px] font-semibold cursor-pointer disabled:opacity-50"
             >
               <Copy className="w-3.5 h-3.5" />
               {en ? "Copy Spec" : "Salin Spec"}
@@ -2423,34 +2601,38 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
               type="button"
               onClick={handleExportReport}
               disabled={exporting}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold text-white cursor-pointer disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[6px] ind-mono text-[11px] font-semibold text-white hover:brightness-110 transition cursor-pointer disabled:opacity-50"
               style={{ backgroundColor: "var(--accent-hex)" }}
             >
-              {exporting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileDown className="w-3.5 h-3.5" />}
+              {exporting ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <FileDown className="w-3.5 h-3.5" />
+              )}
               {en ? "Export HTML" : "Export HTML"}
             </button>
           </div>
         </div>
 
         {loadingSpecs && !hw ? (
-          <div className="rounded-2xl bg-slate-900/75 border border-slate-800 p-10 flex items-center justify-center gap-2 text-xs text-slate-400">
+          <div className="ind-mod p-10 flex items-center justify-center gap-2 ind-mono text-[11px] text-[var(--ind-muted)]">
             <Loader2 className="w-4 h-4 animate-spin" />
             {en ? "Loading full hardware specifications..." : "Memuat spesifikasi lengkap perangkat..."}
           </div>
         ) : (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             {/* 1. CPU */}
-            <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-5 space-y-2">
+            <div className="ind-mod p-4 space-y-2.5">
               <div className="flex items-center gap-2 pb-1">
-                <Cpu className="w-4 h-4 text-cyan-400" />
-                <h3 className="text-sm font-bold text-slate-100">
+                <Cpu className="w-3.5 h-3.5" style={{ color: "var(--accent-hex)" }} />
+                <h3 className="ind-head text-[var(--ind-ink)]">
                   {en ? "Processor (CPU)" : "Prosesor (CPU)"}
                 </h3>
               </div>
-              <p className="text-xs font-semibold text-slate-100 bg-slate-950/70 border border-slate-800 rounded-xl px-3 py-2">
+              <p className="ind-mono text-[12px] font-semibold text-[var(--ind-ink)] bg-[var(--ind-rail)] border border-[var(--ind-line)] rounded-[6px] px-3 py-2">
                 {hw?.cpu || "-"}
               </p>
-              <div className="pt-1">
+              <div className="pt-0.5">
                 {renderRow(
                   en ? "Cores / Threads" : "Core / Thread",
                   hw?.cpuCores && hw?.cpuThreads
@@ -2489,29 +2671,36 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
             </div>
 
             {/* 2. Graphics & Display */}
-            <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-5 space-y-3">
+            <div className="ind-mod p-4 space-y-3">
               <div className="flex items-center gap-2">
-                <Monitor className="w-4 h-4 text-violet-400" />
-                <h3 className="text-sm font-bold text-slate-100">
+                <Monitor className="w-3.5 h-3.5" style={{ color: "var(--accent-hex)" }} />
+                <h3 className="ind-head text-[var(--ind-ink)]">
                   {en ? "Graphics & Display" : "Grafis & Layar"}
                 </h3>
               </div>
               <div className="space-y-2">
                 {gpus.length === 0 ? (
-                  <p className="text-xs text-slate-500">-</p>
+                  <p className="text-[12px] text-[var(--ind-muted)]">-</p>
                 ) : (
                   gpus.map((g, idx) => {
-                    const isIntegrated = /intel.*uhd|intel.*iris|radeon\(tm\) graphics|basic display/i.test(g.name);
+                    const isIntegrated = /intel.*uhd|intel.*iris|radeon\(tm\) graphics|basic display/i.test(
+                      g.name
+                    );
                     return (
                       <div
                         key={`${g.name}-${idx}`}
-                        className="rounded-xl bg-slate-950/70 border border-slate-800 p-3 space-y-1.5 text-xs"
+                        className="rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] p-3 space-y-1.5 text-[12px]"
                       >
                         <div className="flex items-start justify-between gap-2">
-                          <span className="font-semibold text-slate-100 leading-snug">{g.name}</span>
-                          {specBadge(isIntegrated ? "iGPU" : "dGPU / Adapter", isIntegrated ? "slate" : "cyan")}
+                          <span className="font-semibold text-[var(--ind-ink)] leading-snug">
+                            {g.name}
+                          </span>
+                          {specBadge(
+                            isIntegrated ? "iGPU" : "dGPU / Adapter",
+                            isIntegrated ? "slate" : "cyan"
+                          )}
                         </div>
-                        <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-slate-400 font-mono">
+                        <div className="flex flex-wrap gap-x-3 gap-y-0.5 ind-mono text-[11px] text-[var(--ind-muted)]">
                           {g.vramMb != null && g.vramMb > 0 && (
                             <span>VRAM {(g.vramMb / 1024).toFixed(1)} GB</span>
                           )}
@@ -2524,17 +2713,18 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
                 )}
               </div>
               {thermalGpu && thermalGpu.displays.length > 0 && (
-                <div className="pt-1 border-t border-slate-800/70 space-y-1.5">
-                  <p className="text-[11px] font-semibold text-slate-400">
-                    {en ? "Active Displays" : "Layar Aktif"}
-                  </p>
+                <div className="pt-2.5 border-t border-[var(--ind-line)] space-y-1.5">
+                  <p className="ind-head text-[9.5px]">{en ? "Active Displays" : "Layar Aktif"}</p>
                   {thermalGpu.displays.map((disp, idx) => (
                     <div
                       key={`${disp.adapterName}-${idx}`}
-                      className="flex items-center justify-between gap-2 text-xs"
+                      className="flex items-center justify-between gap-2 text-[12px]"
                     >
-                      <span className="text-slate-300 truncate">{disp.adapterName}</span>
-                      <span className="font-mono font-semibold text-cyan-300 shrink-0 tabular-nums">
+                      <span className="text-[var(--ind-ink-2)] truncate">{disp.adapterName}</span>
+                      <span
+                        className="ind-mono font-semibold shrink-0"
+                        style={{ color: "var(--accent-hex)" }}
+                      >
                         {disp.width}×{disp.height} @ {disp.currentRefreshHz} Hz
                       </span>
                     </div>
@@ -2544,11 +2734,11 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
             </div>
 
             {/* 3. Memory & Upgrade Capacity */}
-            <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-5 space-y-3">
+            <div className="ind-mod p-4 space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <MemoryStick className="w-4 h-4 text-emerald-400" />
-                  <h3 className="text-sm font-bold text-slate-100">
+                  <MemoryStick className="w-3.5 h-3.5" style={{ color: "var(--ind-ok)" }} />
+                  <h3 className="ind-head text-[var(--ind-ink)]">
                     {en ? "Memory (RAM) & Upgrade Capacity" : "Memori (RAM) & Kapasitas Upgrade"}
                   </h3>
                 </div>
@@ -2568,22 +2758,23 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
                 )}
               </div>
               {maxRamGb != null && maxRamGb > 0 && (
-                <div className="rounded-xl bg-slate-950/70 border border-slate-800 p-3 space-y-1.5">
-                  <div className="flex justify-between text-[11px]">
-                    <span className="text-slate-400">
+                <div className="rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] p-3 space-y-2">
+                  <div className="flex justify-between gap-2 text-[11px]">
+                    <span className="text-[var(--ind-muted)]">
                       {en ? "Upgrade headroom" : "Ruang upgrade RAM"}
                     </span>
-                    <span className="font-mono text-slate-200 tabular-nums">
+                    <span className="ind-mono font-semibold text-[var(--ind-ink)]">
                       {installedRamGb.toFixed(0)} / {maxRamGb} GB
                     </span>
                   </div>
-                  <div className="h-2 rounded-full bg-slate-900 overflow-hidden">
-                    <div
-                      className="h-full rounded-full"
-                      style={{ width: `${ramHeadroomPct}%`, backgroundColor: "var(--accent-hex)" }}
-                    />
-                  </div>
-                  <p className="text-[11px] text-slate-400">
+                  <SegmentedBar
+                    percent={ramHeadroomPct}
+                    segments={20}
+                    height={8}
+                    tone="neutral"
+                    capAccent
+                  />
+                  <p className="text-[11px] text-[var(--ind-muted)]">
                     {canUpgradeRam
                       ? en
                         ? `Up to ~${Math.max(0, Math.round(maxRamGb - installedRamGb))} GB additional RAM supported by chipset.`
@@ -2599,7 +2790,7 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
                   {ramReport.slots.map((slot, idx) => (
                     <span
                       key={`${slot.deviceLocator}-${idx}`}
-                      className="px-2.5 py-1 rounded-lg bg-slate-950/70 border border-slate-800 text-[11px] font-mono text-slate-300"
+                      className="px-2.5 py-1 rounded-[4px] bg-[var(--ind-rail)] border border-[var(--ind-line)] ind-mono text-[11px] text-[var(--ind-ink-2)]"
                     >
                       {slot.deviceLocator}: {(slot.capacityBytes / 1_073_741_824).toFixed(0)} GB{" "}
                       {slot.memoryType}
@@ -2611,15 +2802,15 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
             </div>
 
             {/* 4. Storage Drives */}
-            <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-5 space-y-3">
+            <div className="ind-mod p-4 space-y-3">
               <div className="flex items-center gap-2">
-                <HardDrive className="w-4 h-4 text-amber-400" />
-                <h3 className="text-sm font-bold text-slate-100">
+                <HardDrive className="w-3.5 h-3.5" style={{ color: "var(--ind-warn)" }} />
+                <h3 className="ind-head text-[var(--ind-ink)]">
                   {en ? "Storage Drives" : "Penyimpanan (Storage)"}
                 </h3>
               </div>
               {disksHealth.length === 0 ? (
-                <p className="text-xs text-slate-500">
+                <p className="text-[12px] text-[var(--ind-muted)]">
                   {en ? "No physical disk data available." : "Data disk fisik belum tersedia."}
                 </p>
               ) : (
@@ -2627,11 +2818,13 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
                   {disksHealth.map((d, idx) => (
                     <div
                       key={`${d.friendlyName}-${idx}`}
-                      className="rounded-xl bg-slate-950/70 border border-slate-800 p-3 flex items-center justify-between gap-3 text-xs"
+                      className="rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] p-3 flex items-center justify-between gap-3 text-[12px]"
                     >
                       <div className="min-w-0">
-                        <p className="font-semibold text-slate-100 truncate">{d.friendlyName}</p>
-                        <p className="text-[11px] text-slate-400 font-mono mt-0.5">
+                        <p className="font-semibold text-[var(--ind-ink)] truncate">
+                          {d.friendlyName}
+                        </p>
+                        <p className="ind-mono text-[11px] text-[var(--ind-muted)] mt-0.5">
                           {d.mediaType} · {d.busType} · {d.sizeGb.toFixed(1)} GB
                           {d.temperatureC != null ? ` · ${formatTemp(d.temperatureC, tempUnit)}` : ""}
                         </p>
@@ -2645,16 +2838,16 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
                 </div>
               )}
               {snapshot && snapshot.disks.length > 0 && (
-                <div className="pt-1 border-t border-slate-800/70 space-y-1.5">
-                  <p className="text-[11px] font-semibold text-slate-400">
+                <div className="pt-2.5 border-t border-[var(--ind-line)] space-y-1.5">
+                  <p className="ind-head text-[9.5px]">
                     {en ? "Mounted Volumes" : "Partisi Terpasang"}
                   </p>
                   {snapshot.disks.map((vol) => (
-                    <div key={vol.mountPoint} className="flex items-center justify-between text-xs">
-                      <span className="text-slate-300 font-mono">
+                    <div key={vol.mountPoint} className="flex items-center justify-between text-[12px]">
+                      <span className="ind-mono text-[var(--ind-ink-2)]">
                         {vol.mountPoint} {vol.fileSystem ? `(${vol.fileSystem})` : ""}
                       </span>
-                      <span className="font-mono text-slate-200 tabular-nums">
+                      <span className="ind-mono font-medium text-[var(--ind-ink)]">
                         {formatBytes(vol.availableSpace)} {en ? "free" : "kosong"} /{" "}
                         {formatBytes(vol.totalSpace)}
                       </span>
@@ -2665,12 +2858,10 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
             </div>
 
             {/* 5. Motherboard & BIOS */}
-            <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-5 space-y-2">
+            <div className="ind-mod p-4 space-y-2">
               <div className="flex items-center gap-2 pb-1">
-                <ShieldCheck className="w-4 h-4 text-sky-400" />
-                <h3 className="text-sm font-bold text-slate-100">
-                  {en ? "Motherboard & BIOS" : "Motherboard & BIOS"}
-                </h3>
+                <ShieldCheck className="w-3.5 h-3.5" style={{ color: "var(--accent-hex)" }} />
+                <h3 className="ind-head text-[var(--ind-ink)]">Motherboard & BIOS</h3>
               </div>
               <div>
                 {renderRow("Motherboard", hw?.motherboard || "-")}
@@ -2691,7 +2882,10 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
                 {renderRow(
                   en ? "Serial Number" : "Nomor Seri",
                   hw?.serialNumber ? (
-                    <span className={privacyMask ? "text-amber-300 tracking-wider" : ""}>
+                    <span
+                      className={privacyMask ? "tracking-wider font-semibold" : ""}
+                      style={privacyMask ? { color: "var(--ind-warn)" } : undefined}
+                    >
                       {maskSensitive(hw.serialNumber)}
                     </span>
                   ) : (
@@ -2703,10 +2897,10 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
             </div>
 
             {/* 6. OS, Network & Audio */}
-            <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-5 space-y-2">
+            <div className="ind-mod p-4 space-y-2">
               <div className="flex items-center gap-2 pb-1">
-                <Wifi className="w-4 h-4 text-teal-400" />
-                <h3 className="text-sm font-bold text-slate-100">
+                <Wifi className="w-3.5 h-3.5" style={{ color: "var(--ind-ok)" }} />
+                <h3 className="ind-head text-[var(--ind-ink)]">
                   {en ? "OS, Network & Audio" : "OS, Jaringan & Audio"}
                 </h3>
               </div>
@@ -2730,7 +2924,10 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
                 {renderRow(
                   en ? "Local IPv4" : "IPv4 Lokal",
                   hw && hw.ipv4Addresses.length > 0 ? (
-                    <span className={privacyMask ? "text-amber-300 tracking-wider" : ""}>
+                    <span
+                      className={privacyMask ? "tracking-wider font-semibold" : ""}
+                      style={privacyMask ? { color: "var(--ind-warn)" } : undefined}
+                    >
                       {maskSensitive(hw.ipv4Addresses.join(", "))}
                     </span>
                   ) : (
@@ -2741,7 +2938,10 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
                 {renderRow(
                   en ? "Active MAC" : "MAC Aktif",
                   hw?.macAddresses && hw.macAddresses.length > 0 ? (
-                    <span className={privacyMask ? "text-amber-300 tracking-wider" : ""}>
+                    <span
+                      className={privacyMask ? "tracking-wider font-semibold" : ""}
+                      style={privacyMask ? { color: "var(--ind-warn)" } : undefined}
+                    >
                       {maskSensitive(hw.macAddresses.join(", "))}
                     </span>
                   ) : (
@@ -2751,12 +2951,12 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
                 )}
               </div>
               {hw?.audioDevices && hw.audioDevices.length > 0 && (
-                <div className="pt-2 border-t border-slate-800/70 space-y-1">
-                  <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-400">
-                    <Volume2 className="w-3.5 h-3.5" />
+                <div className="pt-2.5 border-t border-[var(--ind-line)] space-y-1">
+                  <div className="flex items-center gap-1.5 ind-head text-[9.5px]">
+                    <Volume2 className="w-3 h-3" />
                     {en ? "Audio Devices" : "Perangkat Audio"}
                   </div>
-                  <p className="text-xs text-slate-200 leading-relaxed">
+                  <p className="text-[12px] text-[var(--ind-ink-2)] leading-relaxed">
                     {hw.audioDevices.join(" · ")}
                   </p>
                 </div>

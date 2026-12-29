@@ -43,30 +43,32 @@ export const ActiveShieldWhitelist: React.FC<ActiveShieldWhitelistProps> = ({
   };
 
   return (
-    <div className="pt-3 border-t border-slate-800 space-y-2.5">
+    <div className="ind-mod p-4 space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-          <span className="text-xs font-bold text-slate-200">
-            {en ? "Trusted Whitelist" : "Daftar Whitelist Pengecualian"}
-          </span>
-          <span className="px-1.5 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-[10px] font-mono text-slate-300">
-            {whitelist.length}
+          <ShieldCheck className="w-3.5 h-3.5 shrink-0" style={{ color: "var(--ind-ok)" }} />
+          <span className="ind-head text-[var(--ind-ink)]">
+            {en ? "Trusted Whitelist" : "Whitelist Pengecualian"}
           </span>
         </div>
-        {whitelist.length > 0 && (
-          <button
-            type="button"
-            onClick={() => onChange([])}
-            className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-rose-400 cursor-pointer transition"
-          >
-            <Trash2 className="w-3 h-3" />
-            {en ? "Clear All" : "Hapus Semua"}
-          </button>
-        )}
+        <div className="flex items-center gap-2">
+          <span className="ind-led-badge">
+            {whitelist.length} {en ? "ITEMS" : "ITEM"}
+          </span>
+          {whitelist.length > 0 && (
+            <button
+              type="button"
+              onClick={() => onChange([])}
+              className="ind-act-danger inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] ind-mono text-[10px] font-semibold cursor-pointer"
+            >
+              <Trash2 className="w-3 h-3" />
+              {en ? "Clear" : "Hapus"}
+            </button>
+          )}
+        </div>
       </div>
 
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex items-center gap-2">
         <input
           type="text"
           value={newEntry}
@@ -74,43 +76,43 @@ export const ActiveShieldWhitelist: React.FC<ActiveShieldWhitelistProps> = ({
           onKeyDown={(e) => e.key === "Enter" && handleAdd()}
           placeholder={
             en
-              ? "Add trusted process name or path (e.g. dev-server.exe)"
-              : "Tambah nama proses atau path terpercaya (mis. dev-server.exe)"
+              ? "Add process name or path..."
+              : "Tambah nama proses atau path..."
           }
-          className="flex-1 min-w-[200px] rounded-lg bg-slate-950 border border-slate-800 focus:border-emerald-500 outline-none px-3 py-1.5 text-[11.5px] font-mono text-slate-100"
+          className="flex-1 min-w-0 rounded-[5px] bg-[var(--ind-rail)] border border-[var(--ind-line-strong)] focus:border-[var(--accent-hex)] outline-none px-3 py-1.5 ind-mono text-[11px] text-[var(--ind-ink)] placeholder:text-[var(--ind-muted)]"
         />
         <button
           type="button"
           onClick={handleAdd}
           disabled={!newEntry.trim()}
-          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 disabled:opacity-40 border border-emerald-500/35 text-[11.5px] font-semibold text-emerald-300 cursor-pointer transition"
+          className="ind-act-btn inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[5px] ind-mono text-[10.5px] font-semibold disabled:opacity-40 cursor-pointer shrink-0"
         >
-          <Plus className="w-3.5 h-3.5" />
+          <Plus className="w-3 h-3" />
           {en ? "Add" : "Tambah"}
         </button>
       </div>
 
       {whitelist.length === 0 ? (
-        <p className="text-[11px] text-slate-500">
+        <p className="text-[11px] text-[var(--ind-muted)] leading-snug">
           {en
-            ? "No excluded apps yet. Click '+ Trust (Whitelist)' on any alert card or add a process name above."
-            : "Belum ada pengecualian. Klik '+ Percayai (Whitelist)' pada kartu peringatan atau tambahkan nama proses di atas."}
+            ? "No excluded apps yet. Click '+ Trust' on any alert card or add a process name above."
+            : "Belum ada pengecualian. Klik '+ Percayai' pada kartu alert atau tambah nama proses di atas."}
         </p>
       ) : (
         <div className="flex flex-wrap gap-1.5">
           {whitelist.map((entry) => (
             <span
               key={entry}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-800 text-[11px] font-mono text-slate-200"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[4px] bg-[var(--ind-rail)] border border-[var(--ind-line)] ind-mono text-[10.5px] text-[var(--ind-ink-2)]"
             >
-              <span className="truncate max-w-[220px]" title={entry}>
+              <span className="truncate max-w-[190px]" title={entry}>
                 {entry}
               </span>
               <button
                 type="button"
                 onClick={() => handleRemove(entry)}
                 title={en ? "Remove from whitelist" : "Hapus dari whitelist"}
-                className="text-slate-500 hover:text-rose-400 cursor-pointer"
+                className="text-[var(--ind-muted)] hover:text-[var(--ind-bad)] cursor-pointer transition"
               >
                 <X className="w-3 h-3" />
               </button>

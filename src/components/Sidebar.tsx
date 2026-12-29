@@ -1,16 +1,13 @@
 import React from "react";
 import {
-  Activity,
   Cpu,
   HardDrive,
-  HeartPulse,
   HelpCircle,
-  Minimize2,
-  PictureInPicture2,
-  Settings,
-  ShieldAlert,
+  LayoutGrid,
+  Activity,
   ShieldCheck,
   Wrench,
+  type LucideIcon,
 } from "lucide-react";
 import type { AppLanguage, NavTab } from "../types";
 import { t } from "../utils/i18n";
@@ -23,49 +20,94 @@ interface SidebarProps {
   username?: string;
   isAdmin?: boolean;
   watchdogCount: number;
+  appVersion?: string;
   onRestartAdmin: () => void;
   onHideToTray: () => void;
   onToggleWidget: () => void;
   onOpenSettings: () => void;
+  compact?: boolean;
 }
 
-export const Sidebar: React.FC<SidebarProps> = React.memo(({
-  activeTab,
-  onSelect,
-  language,
-  hostname,
-  username,
-  isAdmin,
-  watchdogCount,
-  onRestartAdmin,
-  onHideToTray,
-  onToggleWidget,
-  onOpenSettings,
-}) => {
-  const navItems: {
-    id: NavTab;
-    label: string;
-    icon: React.ComponentType<{ className?: string; style?: React.CSSProperties }>;
-    badge?: number;
-  }[] = [
-    { id: "dashboard", label: t(language, "navOverview"), icon: Activity },
-    { id: "processes", label: t(language, "navProcesses"), icon: Cpu },
-    { id: "health", label: t(language, "navHardwareHealth"), icon: HeartPulse },
-    { id: "storage", label: t(language, "navStorage"), icon: HardDrive },
-    {
-      id: "security",
-      label: t(language, "navSecurity"),
-      icon: ShieldCheck,
-      badge: watchdogCount > 0 ? watchdogCount : undefined,
-    },
-    { id: "tools", label: t(language, "navTools"), icon: Wrench },
-    { id: "help", label: t(language, "navHelp"), icon: HelpCircle },
-  ];
+export const Sidebar: React.FC<SidebarProps> = React.memo(
+  ({
+    activeTab,
+    onSelect,
+    language,
+    hostname,
+    username,
+    isAdmin,
+    watchdogCount,
+    appVersion = "3.4.0",
+    onRestartAdmin,
+    onHideToTray,
+    onToggleWidget,
+    onOpenSettings,
+    compact = false,
+  }) => {
+    const en = language === "en";
+    const navItems: {
+      id: NavTab;
+      shortLabel: string;
+      fullLabel: string;
+      icon: LucideIcon;
+      badge?: number;
+    }[] = [
+      {
+        id: "dashboard",
+        shortLabel: t(language, "railOverview"),
+        fullLabel: t(language, "navOverview"),
+        icon: LayoutGrid,
+      },
+      {
+        id: "processes",
+        shortLabel: t(language, "railProcesses"),
+        fullLabel: t(language, "navProcesses"),
+        icon: Activity,
+      },
+      {
+        id: "health",
+        shortLabel: t(language, "railHardware"),
+        fullLabel: t(language, "navHardwareHealth"),
+        icon: Cpu,
+      },
+      {
+        id: "storage",
+        shortLabel: t(language, "railStorage"),
+        fullLabel: t(language, "navStorage"),
+        icon: HardDrive,
+      },
+      {
+        id: "security",
+        shortLabel: t(language, "railSecurity"),
+        fullLabel: t(language, "navSecurity"),
+        icon: ShieldCheck,
+        badge: watchdogCount > 0 ? watchdogCount : undefined,
+      },
+      {
+        id: "tools",
+        shortLabel: t(language, "railTools"),
+        fullLabel: t(language, "navTools"),
+        icon: Wrench,
+      },
+      {
+        id: "help",
+        shortLabel: t(language, "railHelp"),
+        fullLabel: t(language, "navHelp"),
+        icon: HelpCircle,
+      },
+    ];
 
-  return (
-    <aside className="w-56 shrink-0 bg-slate-900 border-r border-slate-800 flex flex-col justify-between select-none">
-      <div>
-        <nav className="p-2.5 space-y-0.5">
+    const hostTooltip = `${hostname || "MyDevice"} · ${username || "-"} · ${
+      isAdmin ? "Admin" : "User"
+    }`;
+
+    return (
+      <aside
+        className={`${
+          compact ? "w-[60px]" : "w-[104px]"
+        } shrink-0 bg-[var(--ind-rail)] border-r border-[var(--ind-line)] flex flex-col justify-between py-3 select-none transition-[width] duration-150`}
+      >
+        <nav className="flex flex-col gap-0.5">
           {navItems.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
@@ -74,106 +116,106 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                 key={item.id}
                 type="button"
                 onClick={() => onSelect(item.id)}
-                className={`relative w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-left text-[13px] font-medium transition cursor-pointer ${
+                title={item.fullLabel}
+                className={`relative w-full flex flex-col items-center justify-center ${
+                  compact ? "py-2.5 px-1" : "gap-1.5 py-3 px-1.5"
+                } text-[9.5px] font-bold uppercase tracking-[0.09em] transition cursor-pointer ${
                   active
-                    ? "bg-slate-800/85 text-slate-50 font-semibold"
-                    : "text-slate-400 hover:text-slate-100 hover:bg-slate-800/45"
+                    ? "bg-[var(--ind-mod)] text-[var(--ind-ink)]"
+                    : "text-[var(--ind-muted)] hover:text-[var(--ind-ink-2)] hover:bg-[var(--ind-mod)]/60"
                 }`}
               >
                 {active && (
                   <span
-                    className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r-full"
+                    className="absolute left-0 top-2 bottom-2 w-[3.5px]"
                     style={{ backgroundColor: "var(--accent-hex)" }}
                   />
                 )}
-                <span className="flex items-center gap-2.5 min-w-0">
-                  <Icon
-                    className="w-4 h-4 shrink-0"
-                    style={active ? { color: "var(--accent-hex)" } : undefined}
-                  />
-                  <span className="truncate">{item.label}</span>
-                </span>
+                <Icon
+                  className="w-[19px] h-[19px] shrink-0"
+                  strokeWidth={active ? 2 : 1.75}
+                  style={active ? { color: "var(--accent-hex)" } : undefined}
+                />
+                {!compact && <span className="truncate max-w-full">{item.shortLabel}</span>}
                 {item.badge && (
-                  <span className="px-1.5 py-0.5 rounded-full bg-amber-500/20 text-amber-400 text-[10px] font-bold">
-                    {item.badge}
+                  <span
+                    className={`absolute ${
+                      compact ? "top-1 right-1.5" : "top-2 right-3"
+                    } min-w-[16px] h-4 px-1 rounded-[3px] text-[9px] font-bold text-white flex items-center justify-center leading-none ind-mono`}
+                    style={{ backgroundColor: "var(--ind-bad)" }}
+                  >
+                    {item.badge > 99 ? "99+" : item.badge}
                   </span>
                 )}
               </button>
             );
           })}
         </nav>
-      </div>
 
-      {/* Bottom Controls */}
-      <div className="p-3 border-t border-slate-800 space-y-2">
-        <div className="rounded-lg bg-slate-950 border border-slate-800 px-3 py-2.5">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-semibold text-slate-100 truncate">
-              {hostname || (language === "en" ? "Loading..." : "Memuat...")}
-            </span>
-            <span
-              className={`text-[10px] font-semibold px-1.5 py-0.5 rounded border ${
-                isAdmin
-                  ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/30"
-                  : "bg-slate-800 text-slate-400 border-slate-700"
-              }`}
-            >
-              {isAdmin ? "Admin" : "User"}
-            </span>
-          </div>
-          <p className="text-[11px] text-slate-500 mt-0.5 truncate">{username || "-"}</p>
-        </div>
-
-        <div className="grid grid-cols-2 gap-1.5">
+        {/* Rail Footer Hardware Chips */}
+        <div
+          className={`border-t border-[var(--ind-line)] pt-2.5 ${
+            compact ? "px-1.5" : "px-2.5"
+          } flex flex-col gap-1.5 items-center`}
+          title={hostTooltip}
+        >
           <button
+            type="button"
             onClick={onToggleWidget}
-            title="Toggle Mini HUD Widget"
-            className="flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-medium bg-slate-950 hover:bg-slate-800 text-slate-200 border border-slate-800 transition cursor-pointer"
+            title={en ? "Toggle Mini HUD Widget" : "Tampilkan / Sembunyikan Mini HUD Widget"}
+            className="w-full py-[5px] rounded-[4px] border border-[var(--ind-line)] bg-[var(--ind-mod)] hover:bg-[var(--ind-mod-2)] hover:border-[var(--ind-line-strong)] ind-mono text-[9.5px] font-bold tracking-[0.08em] text-[var(--ind-ink-2)] transition cursor-pointer"
           >
-            <PictureInPicture2 className="w-3.5 h-3.5 text-slate-400" />
-            {t(language, "widget")}
+            HUD
           </button>
           <button
+            type="button"
             onClick={onHideToTray}
             title="Ctrl+Shift+M"
-            className="flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-medium bg-slate-950 hover:bg-slate-800 text-slate-200 border border-slate-800 transition cursor-pointer"
+            className="w-full py-[5px] rounded-[4px] border border-[var(--ind-line)] bg-[var(--ind-mod)] hover:bg-[var(--ind-mod-2)] hover:border-[var(--ind-line-strong)] ind-mono text-[9.5px] font-bold tracking-[0.08em] text-[var(--ind-ink-2)] transition cursor-pointer"
           >
-            <Minimize2 className="w-3.5 h-3.5 text-slate-400" />
-            {t(language, "toTray")}
+            {compact ? "TRY" : en ? "TO TRAY" : "KE TRAY"}
           </button>
-        </div>
-
-        <button
-          onClick={onOpenSettings}
-          className={`relative w-full flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-medium border transition cursor-pointer ${
-            activeTab === "settings"
-              ? "bg-slate-800 text-slate-50 border-slate-600 font-semibold"
-              : "bg-slate-950 hover:bg-slate-800 text-slate-300 border-slate-800"
-          }`}
-        >
-          {activeTab === "settings" && (
-            <span
-              className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r-full"
-              style={{ backgroundColor: "var(--accent-hex)" }}
-            />
-          )}
-          <Settings
-            className="w-3.5 h-3.5"
-            style={activeTab === "settings" ? { color: "var(--accent-hex)" } : undefined}
-          />
-          {t(language, "settingsTitle")}
-        </button>
-
-        {!isAdmin && (
           <button
-            onClick={onRestartAdmin}
-            className="w-full flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-medium bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 border border-amber-500/30 transition cursor-pointer"
+            type="button"
+            onClick={onOpenSettings}
+            title={t(language, "settingsTitle")}
+            className="w-full py-[5px] rounded-[4px] border ind-mono text-[9.5px] font-bold tracking-[0.08em] transition cursor-pointer"
+            style={
+              activeTab === "settings"
+                ? {
+                    borderColor: "var(--accent-hex)",
+                    backgroundColor: "var(--accent-soft)",
+                    color: "var(--accent-hex)",
+                  }
+                : {
+                    borderColor: "var(--ind-line)",
+                    backgroundColor: "var(--ind-mod)",
+                    color: "var(--ind-ink-2)",
+                  }
+            }
           >
-            <ShieldAlert className="w-3.5 h-3.5" />
-            {t(language, "runAdmin")}
+            {compact ? "CFG" : "CONFIG"}
           </button>
-        )}
-      </div>
-    </aside>
-  );
-});
+          {!isAdmin && (
+            <button
+              type="button"
+              onClick={onRestartAdmin}
+              title={t(language, "runAdmin")}
+              className="w-full py-[5px] rounded-[4px] border ind-mono text-[9.5px] font-bold tracking-[0.08em] transition cursor-pointer"
+              style={{
+                borderColor: "rgba(245, 158, 11, 0.45)",
+                backgroundColor: "rgba(245, 158, 11, 0.12)",
+                color: "var(--ind-warn)",
+              }}
+            >
+              {compact ? "ADM" : "ADMIN"}
+            </button>
+          )}
+          <div className="ind-mono text-[9px] text-[var(--ind-muted)] tracking-[0.08em] mt-1">
+            {compact ? appVersion : `REV ${appVersion}`}
+          </div>
+        </div>
+      </aside>
+    );
+  }
+);

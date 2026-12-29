@@ -1,10 +1,14 @@
 import type { AccentTheme, AppLanguage } from "../types";
 
 export const ACCENT_HEX_MAP: Record<AccentTheme, string> = {
+  orange: "#ea580c",
   cyan: "#3b82f6",
   emerald: "#10b981",
   amber: "#f59e0b",
   violet: "#6366f1",
+  rose: "#e11d48",
+  teal: "#0d9488",
+  lime: "#84cc16",
 };
 
 const STRINGS = {
@@ -16,6 +20,13 @@ const STRINGS = {
     navSecurity: "Security",
     navTools: "System Tools",
     navHelp: "Bantuan & Panduan",
+    railOverview: "Overview",
+    railProcesses: "Processes",
+    railHardware: "Hardware",
+    railStorage: "Storage",
+    railSecurity: "Security",
+    railTools: "Tools",
+    railHelp: "Bantuan",
     grpMonitoring: "Pemantauan",
     grpHardware: "Kesehatan Hardware",
     grpStorage: "Storage & Clean",
@@ -60,6 +71,13 @@ const STRINGS = {
     navSecurity: "Security",
     navTools: "System Tools",
     navHelp: "Help & Guide",
+    railOverview: "Overview",
+    railProcesses: "Processes",
+    railHardware: "Hardware",
+    railStorage: "Storage",
+    railSecurity: "Security",
+    railTools: "Tools",
+    railHelp: "Help",
     grpMonitoring: "Monitoring",
     grpHardware: "Hardware Health",
     grpStorage: "Storage & Clean",

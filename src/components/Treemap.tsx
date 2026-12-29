@@ -10,15 +10,15 @@ interface TreemapProps {
   onDrillDown: (path: string) => void;
 }
 
-const PALETTE = [
-  "bg-blue-700/85 border-blue-500/50",
-  "bg-[#334155]/90 border-[#64748b]/50",
-  "bg-teal-700/85 border-teal-500/50",
-  "bg-indigo-700/85 border-indigo-500/50",
-  "bg-amber-700/85 border-amber-500/50",
-  "bg-sky-700/85 border-sky-500/50",
-  "bg-emerald-700/85 border-emerald-500/50",
-  "bg-rose-700/85 border-rose-500/50",
+const STRIPE_COLORS = [
+  "var(--accent-hex)",
+  "var(--ind-ink-2)",
+  "var(--ind-warn)",
+  "var(--ind-ok)",
+  "#64748b",
+  "var(--ind-bad)",
+  "#94a3b8",
+  "var(--ind-muted)",
 ];
 
 export const StorageTreemap: React.FC<TreemapProps> = ({
@@ -49,7 +49,7 @@ export const StorageTreemap: React.FC<TreemapProps> = ({
       <div className={`flex w-full gap-1.5 ${heightClass}`}>
         {row.map((item, idx) => {
           const widthPct = Math.max(6, (item.sizeBytes / rowSum) * 100);
-          const color = PALETTE[(idx + offset) % PALETTE.length];
+          const stripe = STRIPE_COLORS[(idx + offset) % STRIPE_COLORS.length];
           return (
             <button
               key={item.path}
@@ -57,24 +57,28 @@ export const StorageTreemap: React.FC<TreemapProps> = ({
               disabled={disabled}
               onClick={() => !disabled && item.isDir && onDrillDown(item.path)}
               title={`${item.name} — ${formatBytes(item.sizeBytes)} (${item.percent.toFixed(1)}%)`}
-              style={{ flexGrow: widthPct, flexBasis: `${Math.min(widthPct, 40)}%` }}
-              className={`min-w-[58px] rounded-lg border p-2.5 text-left overflow-hidden flex flex-col justify-between transition hover:brightness-110 disabled:opacity-60 ${color} ${
+              style={{
+                flexGrow: widthPct,
+                flexBasis: `${Math.min(widthPct, 40)}%`,
+                borderTopColor: stripe,
+              }}
+              className={`min-w-[58px] rounded-[5px] bg-[var(--ind-mod)] hover:bg-[var(--ind-mod-2)] border border-[var(--ind-line-strong)] hover:border-[var(--accent-hex)] border-t-[3px] p-2.5 text-left overflow-hidden flex flex-col justify-between transition disabled:opacity-60 ${
                 item.isDir && !disabled ? "cursor-pointer" : "cursor-default"
               }`}
             >
-              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-white truncate">
+              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[var(--ind-ink)] truncate">
                 {item.isDir ? (
-                  <Folder className="w-3.5 h-3.5 shrink-0 opacity-90" />
+                  <Folder className="w-3.5 h-3.5 shrink-0" style={{ color: stripe }} />
                 ) : (
-                  <File className="w-3.5 h-3.5 shrink-0 opacity-80" />
+                  <File className="w-3.5 h-3.5 shrink-0" style={{ color: "var(--ind-muted)" }} />
                 )}
                 <span className="truncate">{item.name}</span>
               </div>
               <div>
-                <div className="text-xs font-bold text-white tabular-nums truncate">
+                <div className="ind-mono text-[12px] font-bold text-[var(--ind-ink)] truncate">
                   {formatBytes(item.sizeBytes)}
                 </div>
-                <div className="text-[10px] text-white/75 tabular-nums">
+                <div className="ind-mono text-[10px] text-[var(--ind-muted)]">
                   {item.percent.toFixed(1)}%
                 </div>
               </div>
@@ -86,14 +90,14 @@ export const StorageTreemap: React.FC<TreemapProps> = ({
   };
 
   return (
-    <div className="rounded-xl bg-slate-900 border border-slate-800 p-4 space-y-2.5">
-      <div className="flex items-center justify-between text-xs">
-        <span className="font-semibold text-slate-100">Visual Storage Treemap</span>
-        <span className="text-[11px] text-slate-500">
+    <div className="ind-mod p-4 space-y-2.5">
+      <div className="flex items-center justify-between gap-2">
+        <span className="ind-head text-[var(--ind-ink)]">Visual Storage Treemap</span>
+        <span className="ind-mono text-[10.5px] text-[var(--ind-muted)]">
           {language === "en" ? "Click a folder to drill down" : "Klik folder untuk masuk ke dalamnya"}
         </span>
       </div>
-      <div className="space-y-1.5">
+      <div className="rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] p-1.5 space-y-1.5">
         {renderRow(row1, 0, "h-26")}
         {row2.length > 0 && renderRow(row2, row1.length, "h-20")}
       </div>
