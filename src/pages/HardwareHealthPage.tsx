@@ -4,6 +4,8 @@ import {
   AlertTriangle,
   BatteryCharging,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Copy,
   Cpu,
   Eye,
@@ -34,6 +36,7 @@ import type {
   HardwareSpec,
   PowerPlanInfo,
   RamHealthReport,
+  StabilityEventItem,
   StabilityHealthReport,
   SystemSnapshot,
   TempUnit,
@@ -79,6 +82,39 @@ const LedDot: React.FC<{ color: string }> = ({ color }) => (
     style={{ backgroundColor: color }}
   />
 );
+
+function explainStabilityEvent(ev: StabilityEventItem, en: boolean): string {
+  const src = ev.source.toLowerCase();
+  const msg = ev.message.toLowerCase();
+  if (ev.eventId === 41 || src.includes("kernel-power")) {
+    return en
+      ? "PC turned off unexpectedly without a clean shutdown (power button held, battery drained, or power cut). Usually safe if rare."
+      : "Perangkat mati mendadak tanpa shutdown normal (tombol power ditahan, baterai habis, atau listrik putus). Aman bila jarang terjadi.";
+  }
+  if (ev.kind === "bsod" || ev.eventId === 1001 || src.includes("bugcheck")) {
+    return en
+      ? "Windows encountered a critical stop error (Blue Screen). Check recent drivers, GPU updates, or run RAM test (mdsched)."
+      : "Windows mengalami Blue Screen (error sistem kritis). Periksa update driver/GPU terbaru atau jalankan tes RAM (mdsched).";
+  }
+  if (ev.kind === "hang" || ev.eventId === 1002) {
+    return en
+      ? `${ev.appName || "An app"} stopped responding and was restarted. Update the app or check background CPU/disk load if repeated.`
+      : `${ev.appName || "Aplikasi"} sempat tidak merespons (macet). Perbarui aplikasi atau cek beban CPU/disk bila berulang.`;
+  }
+  if (msg.includes("4101") || msg.includes("display driver")) {
+    return en
+      ? "Display driver stopped responding and Windows recovered it automatically. Consider updating your GPU driver."
+      : "Driver layar sempat berhenti lalu dipulihkan otomatis oleh Windows. Pertimbangkan update driver GPU terbaru.";
+  }
+  if (src.includes("whea") || msg.includes("whea")) {
+    return en
+      ? "Hardware error reported by Windows (WHEA). Check CPU/RAM overclocking, temperatures, and system firmware."
+      : "Windows mencatat error hardware (WHEA). Periksa suhu, profil XMP/overclock, dan update BIOS/firmware.";
+  }
+  return en
+    ? `${ev.appName || "Application"} closed unexpectedly. Update the app or verify Windows updates if this repeats.`
+    : `${ev.appName || "Aplikasi"} tertutup mendadak. Cek pembaruan aplikasi atau Windows Update jika sering berulang.`;
+}
 
 interface HardwareHealthPageProps {
   initialTab?: HardwareTab;
@@ -129,6 +165,7 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
   // SSD / Storage Health state
   const [disksHealth, setDisksHealth] = useState<DiskHealthInfo[]>([]);
   const [loadingDisks, setLoadingDisks] = useState(false);
+  const [expandedSmartDisks, setExpandedSmartDisks] = useState<Record<number, boolean>>({});
 
   // RAM Health state
   const [ramReport, setRamReport] = useState<RamHealthReport | null>(null);
@@ -628,27 +665,44 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
     }
 
     if (disksHealth.length > 0) {
+      const worstHealth = disksHealth.reduce<number | null>((acc, d) => {
+        const hp =
+          d.healthPercent != null
+            ? d.healthPercent
+            : d.wearPercent != null
+            ? Math.max(0, 100 - d.wearPercent)
+            : null;
+        if (hp == null) return acc;
+        return acc == null ? hp : Math.min(acc, hp);
+      }, null);
       const badDisk = disksHealth.some(
         (d) =>
           !d.healthStatus.toLowerCase().includes("health") ||
-          (d.mediaErrors != null && d.mediaErrors > 0)
+          (d.mediaErrors != null && d.mediaErrors > 0) ||
+          (d.healthPercent != null && d.healthPercent < 80)
       );
       const highWear = disksHealth.some((d) => (d.wearPercent ?? 0) >= 80);
-      if (badDisk) score -= 20;
+      if (worstHealth != null && worstHealth < 50) score -= 25;
+      else if (badDisk) score -= 18;
       else if (highWear) score -= 10;
-      const firstWear = disksHealth[0]?.wearPercent;
       pills.push({
-        label: badDisk
-          ? en
-            ? "SSD Alert"
-            : "SSD Peringatan"
-          : firstWear != null
-          ? `SSD ${Math.max(0, 100 - firstWear)}%`
-          : en
-          ? "SSD Healthy"
-          : "SSD Sehat",
+        label:
+          worstHealth != null
+            ? `${en ? "Disk" : "Disk"} ${worstHealth}%`
+            : badDisk
+            ? en
+              ? "Disk Alert"
+              : "Disk Peringatan"
+            : en
+            ? "Disk Healthy"
+            : "Disk Sehat",
         tab: "ssd",
-        tone: badDisk ? "rose" : highWear ? "amber" : "emerald",
+        tone:
+          (worstHealth != null && worstHealth < 50) || badDisk
+            ? "rose"
+            : (worstHealth != null && worstHealth < 80) || highWear
+            ? "amber"
+            : "emerald",
       });
     }
 
@@ -837,6 +891,9 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
     const wearPct =
       battery?.healthPercent != null ? Math.max(0, 100 - battery.healthPercent) : null;
     const estMins = (() => {
+      if (battery?.estimatedRuntimeMins != null && battery.estimatedRuntimeMins > 0) {
+        return battery.estimatedRuntimeMins;
+      }
       if (snapshot?.battery?.estimatedMinutes != null && snapshot.battery.estimatedMinutes > 0) {
         return snapshot.battery.estimatedMinutes;
       }
@@ -849,6 +906,11 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
       }
       return null;
     })();
+    const lossMwh =
+      battery?.capacityLossMwh ??
+      (battery?.designCapacityMwh != null && battery?.fullChargeCapacityMwh != null
+        ? Math.max(0, battery.designCapacityMwh - battery.fullChargeCapacityMwh)
+        : null);
     const formatEst = (m: number) => {
       const h = Math.floor(m / 60);
       const rem = m % 60;
@@ -930,6 +992,49 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
           </div>
         ) : (
           <>
+            {battery?.healthPercent != null && (
+              <div
+                className="ind-mod p-3.5 border-l-[3px] flex flex-wrap items-center justify-between gap-3 text-[12px]"
+                style={{ borderLeftColor: healthColorVar }}
+              >
+                <div className="flex items-start gap-2.5 min-w-0">
+                  {battery.healthPercent >= 80 ? (
+                    <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" style={{ color: healthColorVar }} />
+                  ) : (
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" style={{ color: healthColorVar }} />
+                  )}
+                  <div className="min-w-0">
+                    <p className="font-semibold text-[var(--ind-ink)]">
+                      {battery.healthPercent >= 80
+                        ? en
+                          ? `Battery Health Good (${battery.healthPercent.toFixed(1)}%) — Normal wear for daily use`
+                          : `Kesehatan Baterai Baik (${battery.healthPercent.toFixed(1)}%) — Penurunan normal sesuai pemakaian`
+                        : battery.healthPercent >= 60
+                        ? en
+                          ? `Battery Degrading (${battery.healthPercent.toFixed(1)}%) — Still usable, runtime reduced`
+                          : `Kapasitas Baterai Mulai Turun (${battery.healthPercent.toFixed(1)}%) — Masih bisa dipakai, durasi berkurang`
+                        : en
+                        ? `Battery Health Low (${battery.healthPercent.toFixed(1)}%) — Consider battery replacement`
+                        : `Kesehatan Baterai Rendah (${battery.healthPercent.toFixed(1)}%) — Pertimbangkan penggantian baterai`}
+                    </p>
+                    <p className="text-[11px] text-[var(--ind-muted)] mt-0.5">
+                      {lossMwh != null && wearPct != null
+                        ? en
+                          ? `Capacity lost: ${lossMwh.toLocaleString()} mWh (${wearPct.toFixed(1)}%) compared to factory design capacity.`
+                          : `Kapasitas maksimal turun ${lossMwh.toLocaleString()} mWh (${wearPct.toFixed(1)}%) dibanding kondisi baru pabrik.`
+                        : en
+                        ? "Use AC Bypass / Conservation mode when plugged in for long sessions."
+                        : "Gunakan mode Hemat / AC Bypass saat laptop lama terhubung ke charger."}
+                    </p>
+                  </div>
+                </div>
+                <span className="ind-led-badge shrink-0">
+                  <LedDot color="var(--accent-hex)" />
+                  {(battery.dataSource || "WIN32 POWER").toUpperCase()}
+                </span>
+              </div>
+            )}
+
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
               <div className="ind-mod p-4 space-y-2">
                 <p className="ind-head">{en ? "Battery Level" : "Level Baterai"}</p>
@@ -965,7 +1070,11 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
                 </p>
                 <p className="ind-mono text-[11px] text-[var(--ind-muted)] pt-1">
                   {wearPct != null
-                    ? `${en ? "Wear" : "Aus"} ${wearPct.toFixed(1)}%`
+                    ? lossMwh != null
+                      ? en
+                        ? `Lost ${lossMwh.toLocaleString()} mWh (${wearPct.toFixed(1)}%)`
+                        : `Hilang ${lossMwh.toLocaleString()} mWh (${wearPct.toFixed(1)}%)`
+                      : `${en ? "Wear" : "Aus"} ${wearPct.toFixed(1)}%`
                     : en
                     ? "Run as Admin for full capacity"
                     : "Buka Admin untuk info kapasitas"}
@@ -1099,13 +1208,47 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
                     />
                   </div>
                 </div>
-                <div className="pt-3 border-t border-[var(--ind-line)] text-[11px] flex justify-between gap-2">
-                  <span className="text-[var(--ind-muted)]">
-                    {en ? "Battery Name" : "Nama Baterai"}
-                  </span>
-                  <span className="ind-mono font-semibold text-[var(--ind-ink)] truncate">
-                    {battery?.name || "-"}
-                  </span>
+                <div className="pt-3 border-t border-[var(--ind-line)] space-y-1.5 text-[11px]">
+                  <div className="flex justify-between gap-2">
+                    <span className="text-[var(--ind-muted)]">
+                      {en ? "Battery / Vendor" : "Nama / Pabrikan"}
+                    </span>
+                    <span className="ind-mono font-semibold text-[var(--ind-ink)] truncate">
+                      {battery?.manufacturer
+                        ? `${battery.manufacturer}${battery.name ? ` · ${battery.name}` : ""}`
+                        : battery?.name || "-"}
+                    </span>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-[var(--ind-muted)]">
+                      {en ? "Chemistry" : "Kimia Sel"}
+                    </span>
+                    <span className="ind-mono font-semibold text-[var(--ind-ink)]">
+                      {battery?.chemistry || "-"}
+                    </span>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-[var(--ind-muted)]">
+                      {en ? "Design / Live Voltage" : "Tegangan Desain / Live"}
+                    </span>
+                    <span className="ind-mono font-semibold text-[var(--ind-ink)]">
+                      {battery?.designVoltageMv
+                        ? `${(battery.designVoltageMv / 1000).toFixed(2)} V`
+                        : "-"}{" "}
+                      /{" "}
+                      {battery?.voltageMv
+                        ? `${(battery.voltageMv / 1000).toFixed(2)} V`
+                        : "-"}
+                    </span>
+                  </div>
+                  {battery?.serialNumber && (
+                    <div className="flex justify-between gap-2">
+                      <span className="text-[var(--ind-muted)]">Serial Number</span>
+                      <span className="ind-mono font-semibold text-[var(--ind-ink)] truncate">
+                        {maskSensitive(battery.serialNumber)}
+                      </span>
+                    </div>
+                  )}
                 </div>
               </div>
             </div>
@@ -1354,18 +1497,60 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
       ) : (
         <div className="space-y-4">
           {disksHealth.map((d, idx) => {
-            const healthy = d.healthStatus.toLowerCase().includes("healthy");
             const temp = d.temperatureC;
             const tempPct = temp != null ? Math.min(100, Math.round((temp / 85) * 100)) : 0;
             const tempTone: "ok" | "warn" | "bad" | "neutral" =
               temp == null ? "neutral" : temp >= 65 ? "bad" : temp >= 52 ? "warn" : "ok";
             const tempColorVar = temp == null ? "var(--ind-ink)" : toneToVar(tempTone);
-            const lifeLeft = d.wearPercent != null ? Math.max(0, 100 - d.wearPercent) : null;
+            const healthPct =
+              d.healthPercent != null
+                ? d.healthPercent
+                : d.wearPercent != null
+                ? Math.max(0, 100 - d.wearPercent)
+                : null;
+            const statusLower = d.healthStatus.toLowerCase();
+            const isCritical =
+              statusLower.includes("crit") ||
+              statusLower.includes("unhealth") ||
+              (healthPct != null && healthPct < 50) ||
+              (d.criticalWarning != null && d.criticalWarning > 0);
+            const isWarn =
+              !isCritical &&
+              (!statusLower.includes("health") ||
+                (healthPct != null && healthPct < 80) ||
+                (d.reallocatedSectors ?? 0) > 0 ||
+                (d.pendingSectors ?? 0) > 0 ||
+                (d.uncorrectableSectors ?? 0) > 0 ||
+                (d.mediaErrors ?? 0) > 0);
+            const verdictTone: "ok" | "warn" | "bad" = isCritical
+              ? "bad"
+              : isWarn
+              ? "warn"
+              : "ok";
+            const verdictColor = toneToVar(verdictTone);
+            const badSectors =
+              (d.reallocatedSectors ?? 0) +
+              (d.pendingSectors ?? 0) +
+              (d.uncorrectableSectors ?? 0);
+            const sourceLabel = d.dataSource || "Windows WMI";
+            const attrs = d.smartAttributes ?? [];
+            const defaultExpanded = idx === 0 || isWarn || isCritical;
+            const isExpanded =
+              expandedSmartDisks[idx] !== undefined
+                ? expandedSmartDisks[idx]
+                : defaultExpanded;
 
             return (
-              <div key={`${d.friendlyName}-${idx}`} className="ind-mod p-4 space-y-4">
+              <div
+                key={`${d.friendlyName}-${idx}`}
+                className="ind-mod p-4 space-y-3.5"
+                style={{
+                  borderLeftWidth: isWarn || isCritical ? "3.5px" : undefined,
+                  borderLeftColor: isWarn || isCritical ? verdictColor : undefined,
+                }}
+              >
                 <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div>
+                  <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="bg-[var(--ind-rail)] border border-[var(--ind-line-strong)] px-2 py-0.5 rounded-[4px] ind-mono text-[10px] font-bold text-[var(--ind-ink-2)]">
                         DISK {idx}
@@ -1373,55 +1558,202 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
                       <h2 className="text-[15px] font-bold text-[var(--ind-ink)]">
                         {d.friendlyName}
                       </h2>
+                      <span
+                        className="px-2 py-0.5 rounded-[4px] border ind-mono text-[9.5px] font-bold tracking-[0.04em]"
+                        style={{
+                          backgroundColor:
+                            sourceLabel === "Windows WMI"
+                              ? "var(--ind-rail)"
+                              : "var(--accent-soft)",
+                          borderColor:
+                            sourceLabel === "Windows WMI"
+                              ? "var(--ind-line)"
+                              : "var(--accent-border)",
+                          color:
+                            sourceLabel === "Windows WMI"
+                              ? "var(--ind-muted)"
+                              : "var(--accent-hex)",
+                        }}
+                      >
+                        {sourceLabel.toUpperCase()}
+                      </span>
+                      {d.trimEnabled != null && (
+                        <span className="ind-led-badge">
+                          <LedDot color={d.trimEnabled ? "var(--ind-ok)" : "var(--ind-warn)"} />
+                          TRIM: {d.trimEnabled ? (en ? "ACTIVE" : "AKTIF") : en ? "OFF" : "NONAKTIF"}
+                        </span>
+                      )}
                     </div>
                     <p className="ind-mono text-[11px] text-[var(--ind-muted)] mt-1">
                       {d.mediaType} · {d.busType} · {d.sizeGb.toFixed(1)} GB
+                      {d.firmwareVersion ? ` · FW ${d.firmwareVersion}` : ""}
+                      {d.serialNumber ? ` · SN: ${maskSensitive(d.serialNumber)}` : ""}
                     </p>
                   </div>
-                  <span className="ind-led-badge">
-                    <LedDot color={healthy ? "var(--ind-ok)" : "var(--ind-warn)"} />
+                  <span className="ind-led-badge shrink-0">
+                    <LedDot color={verdictColor} />
                     {d.healthStatus.toUpperCase()}
-                    {lifeLeft != null ? ` · ${lifeLeft}%` : ""}
+                    {healthPct != null ? ` · ${healthPct}%` : ""}
                   </span>
                 </div>
 
+                {/* Friendly 1-sentence verdict banner */}
+                <div
+                  className="rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] border-l-[3px] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[12px]"
+                  style={{ borderLeftColor: verdictColor }}
+                >
+                  <div className="min-w-0">
+                    <p className="font-semibold text-[var(--ind-ink)] flex items-center gap-2">
+                      {isCritical || isWarn ? (
+                        <AlertTriangle className="w-4 h-4 shrink-0" style={{ color: verdictColor }} />
+                      ) : (
+                        <CheckCircle2 className="w-4 h-4 shrink-0" style={{ color: verdictColor }} />
+                      )}
+                      {isCritical
+                        ? en
+                          ? "Critical Condition — Back up important files immediately!"
+                          : "Kondisi Kritis — Segera backup data penting Anda!"
+                        : isWarn
+                        ? badSectors > 0
+                          ? en
+                            ? `Attention Needed — ${badSectors} bad/pending sector(s) detected`
+                            : `Perlu Diperhatikan — Terdeteksi ${badSectors} sektor bermasalah`
+                          : en
+                          ? "Health Declining — Monitor drive regularly & keep backups"
+                          : "Kesehatan Menurun — Pantau berkala & pastikan data ter-backup"
+                        : sourceLabel === "Windows WMI"
+                        ? en
+                          ? "Windows reports Healthy (limited WMI data)"
+                          : "Windows melaporkan Sehat (data WMI terbatas)"
+                        : en
+                        ? "Healthy Condition — Safe for normal daily use"
+                        : "Kondisi Sangat Baik — Aman dipakai normal"}
+                    </p>
+                    <p className="text-[11px] text-[var(--ind-muted)] mt-0.5">
+                      {sourceLabel === "Windows WMI"
+                        ? en
+                          ? "Run MyDevice as Administrator to read full raw NVMe/ATA S.M.A.R.T. attributes (like CrystalDiskInfo / HD Sentinel)."
+                          : "Jalankan MyDevice sebagai Admin untuk membaca atribut S.M.A.R.T. mentah secara penuh (mendekati CrystalDiskInfo / HD Sentinel)."
+                        : sourceLabel === "NVMe Native"
+                        ? en
+                          ? "Calculated from NVMe Log Page 0x02: Wear %, Available Spare vs Threshold, Media Errors, and Critical Warning."
+                          : "Dihitung langsung dari NVMe Log Page 0x02: Wear %, Cadangan Spare vs Batas, Media Errors, dan Critical Warning."
+                        : en
+                        ? "Calculated from raw ATA S.M.A.R.T. attributes: Wear %, Reallocated, Pending, and Uncorrectable Sectors."
+                        : "Dihitung dari atribut ATA S.M.A.R.T. mentah: Wear %, Reallocated, Pending, dan Uncorrectable Sectors."}
+                    </p>
+                  </div>
+                </div>
+
+                {/* 5 Clean Core KPIs */}
                 <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
+                  <div className="rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] p-3">
+                    <p className="ind-head text-[9.5px]">{en ? "Health" : "Kesehatan"}</p>
+                    <p
+                      className="ind-mono text-[19px] font-bold mt-1 leading-none"
+                      style={{ color: healthPct != null ? verdictColor : "var(--ind-ink)" }}
+                    >
+                      {healthPct != null ? `${healthPct}%` : "N/A"}
+                    </p>
+                    <p className="text-[10.5px] text-[var(--ind-muted)] mt-1">
+                      {d.wearPercent != null
+                        ? `${en ? "Wear" : "Terpakai"}: ${d.wearPercent}%`
+                        : sourceLabel}
+                    </p>
+                  </div>
                   <div className="rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] p-3">
                     <p className="ind-head text-[9.5px]">{en ? "Temperature" : "Suhu"}</p>
                     <p
-                      className="ind-mono text-[18px] font-bold mt-1 leading-none"
+                      className="ind-mono text-[19px] font-bold mt-1 leading-none"
                       style={{ color: tempColorVar }}
                     >
                       {temp != null ? formatTemp(temp, tempUnit) : "-"}
                     </p>
+                    <p className="text-[10.5px] text-[var(--ind-muted)] mt-1">
+                      {en ? `Safe < ${formatTemp(65, tempUnit)}` : `Aman < ${formatTemp(65, tempUnit)}`}
+                    </p>
                   </div>
                   <div className="rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] p-3">
-                    <p className="ind-head text-[9.5px]">Wear Level</p>
+                    <p className="ind-head text-[9.5px]">
+                      {d.totalBytesWritten != null
+                        ? "TBW (Written)"
+                        : en
+                        ? "Bad Sectors"
+                        : "Bad Sector"}
+                    </p>
                     <p
-                      className="ind-mono text-[18px] font-bold mt-1 leading-none"
-                      style={{ color: "var(--accent-hex)" }}
+                      className="ind-mono text-[19px] font-bold mt-1 leading-none"
+                      style={{
+                        color:
+                          d.totalBytesWritten != null
+                            ? "var(--accent-hex)"
+                            : badSectors > 0
+                            ? "var(--ind-warn)"
+                            : "var(--ind-ok)",
+                      }}
                     >
-                      {d.wearPercent != null ? `${d.wearPercent}%` : "-"}
+                      {d.totalBytesWritten != null
+                        ? formatBytes(d.totalBytesWritten, 1)
+                        : sourceLabel === "ATA S.M.A.R.T."
+                        ? badSectors
+                        : "-"}
+                    </p>
+                    <p className="text-[10.5px] text-[var(--ind-muted)] mt-1">
+                      {d.totalBytesRead != null
+                        ? `${en ? "Read" : "Baca"}: ${formatBytes(d.totalBytesRead, 1)}`
+                        : `R:${d.readErrors ?? 0} · W:${d.writeErrors ?? 0}`}
                     </p>
                   </div>
                   <div className="rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] p-3">
                     <p className="ind-head text-[9.5px]">
                       {en ? "Power-On Hours" : "Jam Nyala"}
                     </p>
-                    <p className="ind-mono text-[18px] font-bold text-[var(--ind-ink)] mt-1 leading-none">
+                    <p className="ind-mono text-[19px] font-bold text-[var(--ind-ink)] mt-1 leading-none">
                       {d.powerOnHours != null ? `${d.powerOnHours.toLocaleString()}h` : "-"}
                     </p>
-                  </div>
-                  <div className="rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] p-3">
-                    <p className="ind-head text-[9.5px]">Read Errors</p>
-                    <p className="ind-mono text-[18px] font-bold text-[var(--ind-ink)] mt-1 leading-none">
-                      {d.readErrors != null ? d.readErrors : "-"}
+                    <p className="text-[10.5px] text-[var(--ind-muted)] mt-1">
+                      {d.powerCycles != null
+                        ? `${en ? "Cycles" : "Siklus"}: ${d.powerCycles.toLocaleString()}×`
+                        : en
+                        ? "Cumulative uptime"
+                        : "Akumulasi aktif"}
                     </p>
                   </div>
                   <div className="rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] p-3">
-                    <p className="ind-head text-[9.5px]">Write Errors</p>
-                    <p className="ind-mono text-[18px] font-bold text-[var(--ind-ink)] mt-1 leading-none">
-                      {d.writeErrors != null ? d.writeErrors : "-"}
+                    <p className="ind-head text-[9.5px]">
+                      {d.availableSparePercent != null
+                        ? en
+                          ? "Avail. Spare"
+                          : "Cadangan Spare"
+                        : en
+                        ? "Media Errors"
+                        : "Error Media"}
+                    </p>
+                    <p
+                      className="ind-mono text-[19px] font-bold mt-1 leading-none"
+                      style={{
+                        color:
+                          d.availableSparePercent != null
+                            ? d.availableSparePercent < (d.availableSpareThreshold ?? 10)
+                              ? "var(--ind-bad)"
+                              : "var(--ind-ok)"
+                            : (d.mediaErrors ?? 0) === 0
+                            ? "var(--ind-ok)"
+                            : "var(--ind-bad)",
+                      }}
+                    >
+                      {d.availableSparePercent != null
+                        ? `${d.availableSparePercent}%`
+                        : d.mediaErrors != null
+                        ? d.mediaErrors
+                        : "-"}
+                    </p>
+                    <p className="text-[10.5px] text-[var(--ind-muted)] mt-1">
+                      {d.availableSpareThreshold != null
+                        ? `${en ? "Min limit" : "Batas min"}: ${d.availableSpareThreshold}%`
+                        : d.unsafeShutdowns != null
+                        ? `${en ? "Unsafe off" : "Mati paksa"}: ${d.unsafeShutdowns}×`
+                        : "-"}
                     </p>
                   </div>
                 </div>
@@ -1441,85 +1773,102 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
                     <SegmentedBar
                       percent={tempPct}
                       segments={24}
-                      height={9}
+                      height={8}
                       tone={tempTone}
                       capAccent={false}
                     />
                   </div>
                 )}
 
-                {/* NVMe Deep S.M.A.R.T. Panel */}
-                {(d.totalBytesWritten != null ||
-                  d.totalBytesRead != null ||
-                  d.availableSparePercent != null ||
-                  d.unsafeShutdowns != null ||
-                  d.mediaErrors != null ||
-                  d.trimEnabled != null) && (
-                  <div className="rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] p-3 space-y-2.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="ind-head text-[var(--ind-ink-2)]">
-                        Deep S.M.A.R.T. (Native Win32)
+                {/* Collapsible Full S.M.A.R.T. Attribute Table */}
+                {attrs.length > 0 && (
+                  <div className="rounded-[6px] border border-[var(--ind-line)] overflow-hidden">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setExpandedSmartDisks((prev) => ({ ...prev, [idx]: !isExpanded }))
+                      }
+                      className="w-full bg-[var(--ind-mod-2)] hover:bg-[var(--ind-rail)] px-3.5 py-2 flex items-center justify-between gap-2 text-[11.5px] font-semibold text-[var(--ind-ink)] cursor-pointer transition"
+                    >
+                      <span className="flex items-center gap-1.5">
+                        {isExpanded ? (
+                          <ChevronDown className="w-3.5 h-3.5" />
+                        ) : (
+                          <ChevronRight className="w-3.5 h-3.5" />
+                        )}
+                        {en
+                          ? `Detailed S.M.A.R.T. Attributes (${attrs.length})`
+                          : `Detail Atribut S.M.A.R.T. (${attrs.length})`}
                       </span>
-                      {d.trimEnabled != null && (
-                        <span className="ind-led-badge">
-                          <LedDot color={d.trimEnabled ? "var(--ind-ok)" : "var(--ind-warn)"} />
-                          TRIM: {d.trimEnabled ? (en ? "ACTIVE" : "AKTIF") : en ? "OFF" : "NONAKTIF"}
-                        </span>
-                      )}
-                    </div>
-                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-[11px]">
-                      <div>
-                        <span className="text-[var(--ind-muted)] block">TBW (Written)</span>
-                        <span
-                          className="ind-mono font-semibold"
-                          style={{ color: "var(--accent-hex)" }}
-                        >
-                          {d.totalBytesWritten != null ? formatBytes(d.totalBytesWritten) : "-"}
-                        </span>
+                      <span className="text-[10.5px] font-normal text-[var(--ind-muted)]">
+                        {isExpanded
+                          ? en
+                            ? "Hide technical table"
+                            : "Sembunyikan tabel teknis"
+                          : en
+                          ? "Show technical table"
+                          : "Tampilkan tabel teknis"}
+                      </span>
+                    </button>
+                    {isExpanded && (
+                      <div className="overflow-x-auto bg-[var(--ind-mod)]">
+                        <table className="w-full text-left text-[11.5px]">
+                          <thead>
+                            <tr className="bg-[var(--ind-rail)] border-y border-[var(--ind-line)] text-[10px] uppercase tracking-[0.06em] text-[var(--ind-muted)]">
+                              <th className="py-2 px-3 font-bold">ID</th>
+                              <th className="py-2 px-3 font-bold">{en ? "Attribute" : "Atribut"}</th>
+                              <th className="py-2 px-3 font-bold">{en ? "Value" : "Nilai"}</th>
+                              <th className="py-2 px-3 font-bold">{en ? "Safe Limit" : "Batas Aman"}</th>
+                              <th className="py-2 px-3 font-bold">Status</th>
+                              <th className="py-2 px-3 font-bold">{en ? "Plain Meaning" : "Penjelasan Singkat"}</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-[var(--ind-line)]">
+                            {attrs.map((attr) => {
+                              const stColor =
+                                attr.status === "bad"
+                                  ? "var(--ind-bad)"
+                                  : attr.status === "warn"
+                                  ? "var(--ind-warn)"
+                                  : attr.status === "ok"
+                                  ? "var(--ind-ok)"
+                                  : "var(--ind-muted)";
+                              return (
+                                <tr key={`${idx}-${attr.id}`}>
+                                  <td className="py-2 px-3 ind-mono text-[var(--ind-muted)]">
+                                    {attr.id}
+                                  </td>
+                                  <td className="py-2 px-3 text-[var(--ind-ink)] font-medium">
+                                    {attr.name}
+                                  </td>
+                                  <td className="py-2 px-3 ind-mono font-bold text-[var(--ind-ink)]">
+                                    {attr.value}
+                                  </td>
+                                  <td className="py-2 px-3 ind-mono text-[var(--ind-muted)]">
+                                    {attr.threshold}
+                                  </td>
+                                  <td className="py-2 px-3">
+                                    <span
+                                      className="px-1.5 py-[1px] rounded-[3px] border ind-mono text-[9.5px] font-bold uppercase"
+                                      style={{
+                                        color: stColor,
+                                        borderColor: stColor,
+                                        backgroundColor: "var(--ind-rail)",
+                                      }}
+                                    >
+                                      {attr.status}
+                                    </span>
+                                  </td>
+                                  <td className="py-2 px-3 text-[var(--ind-ink-2)]">
+                                    {en ? attr.hintEn : attr.hintId}
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
                       </div>
-                      <div>
-                        <span className="text-[var(--ind-muted)] block">
-                          {en ? "Total Read" : "Total Baca"}
-                        </span>
-                        <span className="ind-mono font-semibold text-[var(--ind-ink)]">
-                          {d.totalBytesRead != null ? formatBytes(d.totalBytesRead) : "-"}
-                        </span>
-                      </div>
-                      <div>
-                        <span className="text-[var(--ind-muted)] block">Media Errors</span>
-                        <span
-                          className="ind-mono font-semibold"
-                          style={{
-                            color:
-                              (d.mediaErrors ?? 0) === 0 ? "var(--ind-ok)" : "var(--ind-bad)",
-                          }}
-                        >
-                          {d.mediaErrors != null ? d.mediaErrors : "-"}
-                        </span>
-                      </div>
-                      <div>
-                        <span className="text-[var(--ind-muted)] block">
-                          {en ? "Unsafe Shutdown" : "Mati Mendadak"}
-                        </span>
-                        <span
-                          className="ind-mono font-semibold"
-                          style={{ color: "var(--ind-warn)" }}
-                        >
-                          {d.unsafeShutdowns != null ? d.unsafeShutdowns : "-"}
-                        </span>
-                      </div>
-                      <div>
-                        <span className="text-[var(--ind-muted)] block">
-                          {en ? "Avail. Spare" : "Cadangan Sel"}
-                        </span>
-                        <span
-                          className="ind-mono font-semibold"
-                          style={{ color: "var(--ind-ok)" }}
-                        >
-                          {d.availableSparePercent != null ? `${d.availableSparePercent}%` : "-"}
-                        </span>
-                      </div>
-                    </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -1574,11 +1923,18 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
   const renderRamTab = () => {
     const r = ramReport;
     const totalBytes = r?.totalPhysicalBytes ?? snapshot?.memoryTotal ?? 0;
+    const installedBytes = r?.installedPhysicalBytes || totalBytes;
+    const reservedBytes = r?.hardwareReservedBytes ?? Math.max(0, installedBytes - totalBytes);
     const usedBytes = r?.usedPhysicalBytes ?? snapshot?.memoryUsed ?? 0;
     const standbyBytes = r?.standbyCacheBytes ?? 0;
     const freeBytes = r?.freeBytes ?? Math.max(0, totalBytes - usedBytes - standbyBytes);
     const usedPct = totalBytes > 0 ? Math.min(100, (usedBytes / totalBytes) * 100) : 0;
     const standbyPct = totalBytes > 0 ? Math.min(100 - usedPct, (standbyBytes / totalBytes) * 100) : 0;
+    const reservedPct = installedBytes > 0 && reservedBytes > 0 ? Math.min(12, (reservedBytes / installedBytes) * 100) : 0;
+    const freeSlots =
+      r && r.totalSlots != null && r.totalSlots > r.usedSlots
+        ? r.totalSlots - r.usedSlots
+        : 0;
     const pressure =
       r?.pressureLevel ?? (usedPct >= 85 ? "high" : usedPct >= 70 ? "moderate" : "normal");
     const hasWhea = (r?.wheaErrorCount ?? 0) > 0;
@@ -1737,20 +2093,35 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
 
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           <div className="ind-mod p-4 space-y-3">
-            <h2 className="ind-head text-[var(--ind-ink)]">
-              {en ? "Physical Memory Composition" : "Komposisi Memori Fisik"}
-            </h2>
-            <div className="h-3.5 rounded-[4px] bg-[var(--ind-rail)] border border-[var(--ind-line)] overflow-hidden flex">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="ind-head text-[var(--ind-ink)]">
+                {en ? "Physical Memory Composition" : "Komposisi Memori Fisik"}
+              </h2>
+              {installedBytes > totalBytes && (
+                <span className="ind-mono text-[10.5px] text-[var(--ind-muted)]">
+                  {en ? "Installed" : "Terpasang"} {formatBytes(installedBytes, 1)} →{" "}
+                  {en ? "Usable" : "Terbaca OS"} {formatBytes(totalBytes, 1)}
+                </span>
+              )}
+            </div>
+            <div className="h-4 rounded-[4px] bg-[var(--ind-rail)] border border-[var(--ind-line)] overflow-hidden flex">
               <div
                 className="h-full transition-all duration-300"
-                style={{ width: `${usedPct}%`, backgroundColor: "var(--accent-hex)" }}
+                style={{ width: `${Math.max(0, usedPct - reservedPct * 0.5)}%`, backgroundColor: "var(--accent-hex)" }}
               />
               <div
                 className="h-full transition-all duration-300"
                 style={{ width: `${standbyPct}%`, backgroundColor: "var(--ind-ok)" }}
               />
+              {reservedPct > 0 && (
+                <div
+                  className="h-full ml-auto"
+                  title={en ? "Hardware Reserved (iGPU / BIOS)" : "Hardware Reserved (iGPU / BIOS)"}
+                  style={{ width: `${reservedPct}%`, backgroundColor: "var(--ind-muted)" }}
+                />
+              )}
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[12px]">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[12px]">
               <div className="rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] p-2.5">
                 <span className="flex items-center gap-1.5 ind-head text-[9.5px]">
                   <span
@@ -1785,6 +2156,18 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
                 </span>
                 <p className="ind-mono font-semibold text-[var(--ind-ink)] mt-1">
                   {formatBytes(freeBytes, 1)}
+                </p>
+              </div>
+              <div className="rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] p-2.5">
+                <span className="flex items-center gap-1.5 ind-head text-[9.5px]">
+                  <span
+                    className="w-2 h-2 rounded-[1px]"
+                    style={{ backgroundColor: "var(--ind-muted)" }}
+                  />
+                  {en ? "Reserved" : "iGPU/BIOS"}
+                </span>
+                <p className="ind-mono font-semibold text-[var(--ind-ink)] mt-1">
+                  {reservedBytes > 0 ? formatBytes(reservedBytes, 0) : "0 MB"}
                 </p>
               </div>
             </div>
@@ -1835,9 +2218,24 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
         </div>
 
         <div className="space-y-2.5">
-          <h2 className="ind-head text-[var(--ind-ink)]">
-            {en ? "Physical DIMM Slots (SMBIOS / WMI)" : "Detail Slot Fisik DIMM (SMBIOS / WMI)"}
-          </h2>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="ind-head text-[var(--ind-ink)]">
+              {en ? "Physical DIMM Slots (SMBIOS / WMI)" : "Detail Slot Fisik DIMM (SMBIOS / WMI)"}
+            </h2>
+            <div className="flex flex-wrap items-center gap-2">
+              {r?.xmpLikelyInactive && (
+                <span className="ind-led-badge" title={en ? "Configured speed is lower than module rated speed" : "Kecepatan aktif lebih rendah dari rating modul"}>
+                  <LedDot color="var(--ind-warn)" />
+                  {en ? "STANDARD PROFILE (XMP/EXPO OFF)" : "PROFIL STANDAR (XMP/EXPO OFF)"}
+                </span>
+              )}
+              {r?.maxCapacityGb && (
+                <span className="ind-led-badge">
+                  MAX {r.maxCapacityGb} GB · {r.eccEnabled ? "ECC" : "NON-ECC"}
+                </span>
+              )}
+            </div>
+          </div>
           {loadingRam && !r ? (
             <div className="ind-mod p-6 flex items-center justify-center gap-2 ind-mono text-[11px] text-[var(--ind-muted)]">
               <Loader2 className="w-4 h-4 animate-spin" />
@@ -1872,9 +2270,14 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
                       </p>
                     </div>
                     <div>
-                      <span className="ind-head text-[9.5px]">{en ? "Speed" : "Kecepatan"}</span>
+                      <span className="ind-head text-[9.5px]">
+                        {en ? "Running / Rated Speed" : "Kecepatan Aktif / Maks"}
+                      </span>
                       <p className="ind-mono font-semibold text-[var(--ind-ink)] mt-0.5">
                         {slot.speedMhz ? `${slot.speedMhz} MT/s` : "-"}
+                        {slot.maxSpeedMhz && slot.maxSpeedMhz !== slot.speedMhz
+                          ? ` / ${slot.maxSpeedMhz}`
+                          : ""}
                       </p>
                     </div>
                     <div>
@@ -1885,16 +2288,46 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
                     </div>
                     <div>
                       <span className="ind-head text-[9.5px]">
-                        {en ? "Voltage / Form" : "Voltase / Form"}
+                        {en ? "Voltage / Width / Form" : "Voltase / Lebar / Form"}
                       </span>
                       <p className="ind-mono font-semibold text-[var(--ind-ink)] mt-0.5">
                         {slot.voltageMv ? `${(slot.voltageMv / 1000).toFixed(2)} V · ` : ""}
+                        {slot.dataWidthBits ? `${slot.dataWidthBits}-bit · ` : ""}
                         {slot.formFactor}
                       </p>
                     </div>
+                    {slot.serialNumber && (
+                      <div className="col-span-2">
+                        <span className="ind-head text-[9.5px]">Serial Number</span>
+                        <p className="ind-mono font-semibold text-[var(--ind-ink)] mt-0.5 truncate">
+                          {maskSensitive(slot.serialNumber)}
+                        </p>
+                      </div>
+                    )}
                   </div>
                 </div>
               ))}
+              {freeSlots > 0 && (
+                <div className="rounded-[8px] border border-dashed border-[var(--ind-line-strong)] bg-[var(--ind-mod-2)] p-4 flex flex-col justify-center items-center text-center gap-2">
+                  <span className="ind-mono text-[13px] font-bold text-[var(--ind-ink)]">
+                    {freeSlots}{" "}
+                    {en
+                      ? freeSlots === 1
+                        ? "Empty Slot Available"
+                        : "Empty Slots Available"
+                      : "Slot Kosong Tersedia"}
+                  </span>
+                  <p className="text-[11.5px] text-[var(--ind-muted)] max-w-xs leading-snug">
+                    {en
+                      ? `Ready to upgrade${r.maxCapacityGb ? ` (max ${r.maxCapacityGb} GB)` : ""}. Add matching ${r.memoryType} ${r.speedMhz ? `${r.speedMhz} MT/s` : ""} module for Dual-Channel performance.`
+                      : `Siap upgrade${r.maxCapacityGb ? ` (maks. ${r.maxCapacityGb} GB)` : ""}. Tambah 1 keping ${r.memoryType}${r.speedMhz ? ` ${r.speedMhz} MT/s` : ""} senada untuk performa Dual-Channel.`}
+                  </p>
+                  <span className="ind-led-badge">
+                    <LedDot color="var(--accent-hex)" />
+                    {en ? "UPGRADE READY" : "SIAP UPGRADE"}
+                  </span>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -1971,12 +2404,24 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
                   ? "No Thermal Throttling Detected"
                   : "Tidak Ada Thermal Throttling Terdeteksi"}
               </p>
-              <p className="ind-mono text-[11px] text-[var(--ind-muted)] mt-0.5">
-                {curMhz > 0
-                  ? `CPU Clock: ${(curMhz / 1000).toFixed(2)} GHz${baseMhz > 0 ? ` / Base ${(baseMhz / 1000).toFixed(2)} GHz` : ""}`
-                  : en
-                  ? "Monitoring available thermal sensors and GPU drivers."
-                  : "Memantau seluruh sensor suhu dan driver GPU."}
+              <p className="ind-mono text-[11px] text-[var(--ind-muted)] mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                {curMhz > 0 && (
+                  <span>
+                    CPU Clock: {(curMhz / 1000).toFixed(2)} GHz
+                    {baseMhz > 0 ? ` / Base ${(baseMhz / 1000).toFixed(2)} GHz` : ""}
+                  </span>
+                )}
+                {thermalGpu?.cpuCores && thermalGpu?.cpuThreads && (
+                  <span>· {thermalGpu.cpuCores}C/{thermalGpu.cpuThreads}T</span>
+                )}
+                {thermalGpu?.cpuL3Kb && (
+                  <span>· L3 {(thermalGpu.cpuL3Kb / 1024).toFixed(0)} MB</span>
+                )}
+                {thermalGpu?.virtualizationEnabled != null && (
+                  <span style={{ color: thermalGpu.virtualizationEnabled ? "var(--ind-ok)" : "var(--ind-muted)" }}>
+                    · VT-x/AMD-V: {thermalGpu.virtualizationEnabled ? (en ? "ON" : "AKTIF") : (en ? "OFF" : "NONAKTIF")}
+                  </span>
+                )}
               </p>
             </div>
           </div>
@@ -2073,6 +2518,24 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
                       <span>v{gpu.driverVersion}</span>
                       <span>{gpu.driverDate || "-"}</span>
                     </div>
+                    {(gpu.vramMb != null || gpu.sharedVramMb != null) && (
+                      <div className="flex flex-wrap justify-between gap-2 pt-1.5 border-t border-[var(--ind-line)] ind-mono text-[10.5px] text-[var(--ind-ink-2)]">
+                        <span>
+                          Dedicated:{" "}
+                          <strong className="text-[var(--ind-ink)]">
+                            {gpu.vramMb != null ? `${(gpu.vramMb / 1024).toFixed(1)} GB` : "-"}
+                          </strong>
+                        </span>
+                        <span>
+                          Shared:{" "}
+                          <strong className="text-[var(--ind-ink)]">
+                            {gpu.sharedVramMb != null
+                              ? `${(gpu.sharedVramMb / 1024).toFixed(1)} GB`
+                              : "-"}
+                          </strong>
+                        </span>
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>
@@ -2115,6 +2578,7 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
                     </div>
                     <p className="ind-mono text-[11px] text-[var(--ind-muted)] truncate">
                       {disp.adapterName} · Max {disp.maxRefreshHz} Hz
+                      {disp.bitsPerPixel ? ` · ${disp.bitsPerPixel}-bit` : ""}
                     </p>
                     {disp.canIncreaseHz && (
                       <div
@@ -2382,7 +2846,10 @@ export const HardwareHealthPage: React.FC<HardwareHealthPageProps> = ({
                             {ev.time}
                           </span>
                         </div>
-                        <p className="text-[11px] text-[var(--ind-muted)] leading-relaxed">
+                        <p className="text-[11.5px] text-[var(--ind-ink-2)] leading-snug">
+                          {explainStabilityEvent(ev, en)}
+                        </p>
+                        <p className="text-[10.5px] text-[var(--ind-muted)] leading-relaxed truncate" title={ev.message}>
                           {ev.message}
                         </p>
                       </div>

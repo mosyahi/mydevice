@@ -28,6 +28,8 @@ import {
   Zap,
   CheckCircle2,
   FileCode2,
+  Power,
+  Info,
 } from "lucide-react";
 import { api } from "../api";
 import { ActiveShieldWhitelist } from "../components/ActiveShieldWhitelist";
@@ -158,6 +160,11 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
   const [killingThreat, setKillingThreat] = useState(false);
   const [confirmStartup, setConfirmStartup] = useState<StartupItem | null>(null);
   const [deletingStartup, setDeletingStartup] = useState(false);
+  const [togglingStartupId, setTogglingStartupId] = useState<string | null>(null);
+  const [startupFilter, setStartupFilter] = useState<"all" | "enabled" | "disabled" | "store">("all");
+  const [taskFilter, setTaskFilter] = useState<"all" | "active" | "disabled">("all");
+  const [togglingTaskKey, setTogglingTaskKey] = useState<string | null>(null);
+  const [confirmDisableTask, setConfirmDisableTask] = useState<ScheduledTaskItem | null>(null);
   const loadedTabsRef = useRef<Set<SecurityTab>>(new Set());
   const fileScanReqIdRef = useRef(0);
   const threatRescanTimerRef = useRef<number | null>(null);
@@ -474,18 +481,19 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
   }, [subTab]);
 
   useEffect(() => {
-    if (!confirmThreat && !confirmStartup && !confirmCleanHosts && !confirmShieldAction) return;
+    if (!confirmThreat && !confirmStartup && !confirmDisableTask && !confirmCleanHosts && !confirmShieldAction) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         if (!killingThreat) setConfirmThreat(null);
         if (!deletingStartup) setConfirmStartup(null);
+        if (!togglingTaskKey) setConfirmDisableTask(null);
         if (!cleaningHosts) setConfirmCleanHosts(false);
         if (!runningShieldAction) setConfirmShieldAction(null);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [confirmThreat, killingThreat, confirmStartup, deletingStartup, confirmCleanHosts, cleaningHosts, confirmShieldAction, runningShieldAction]);
+  }, [confirmThreat, killingThreat, confirmStartup, deletingStartup, confirmDisableTask, togglingTaskKey, confirmCleanHosts, cleaningHosts, confirmShieldAction, runningShieldAction]);
 
   const handleConfirmKillThreat = async (threat: SuspiciousProcess) => {
     if (killingThreat) return;
@@ -502,6 +510,36 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
       onToast("error", String(e));
     } finally {
       setKillingThreat(false);
+    }
+  };
+
+  const handleToggleStartup = async (item: StartupItem) => {
+    if (togglingStartupId) return;
+    setTogglingStartupId(item.id);
+    try {
+      const msg = await api.setStartupItemEnabled(item.id, !item.enabled);
+      onToast("success", msg);
+      await loadStartupsAndTasks();
+    } catch (e) {
+      onToast("error", String(e));
+    } finally {
+      setTogglingStartupId(null);
+    }
+  };
+
+  const handleToggleTask = async (task: ScheduledTaskItem, enable: boolean) => {
+    const key = `${task.taskPath}|${task.name}`;
+    if (togglingTaskKey) return;
+    setTogglingTaskKey(key);
+    try {
+      const msg = await api.setScheduledTaskEnabled(task.taskPath, task.name, enable);
+      onToast("success", msg);
+      setConfirmDisableTask(null);
+      await loadStartupsAndTasks();
+    } catch (e) {
+      onToast("error", String(e));
+    } finally {
+      setTogglingTaskKey(null);
     }
   };
 
@@ -1738,141 +1776,358 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
       )}
 
       {/* SUBTAB 4: STARTUP & SCHEDULED TASKS */}
-      {subTab === "startup" && (
-        <div className="space-y-5">
-          <div className="space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="ind-head text-[var(--ind-ink)] flex items-center gap-2">
-                <Rocket className="w-3.5 h-3.5" style={{ color: "var(--accent-hex)" }} />
-                Startup Registry &amp; Folder ({startups.length})
-              </h3>
-              <button
-                onClick={loadStartupsAndTasks}
-                className="ind-act-btn inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[6px] ind-mono text-[11px] font-semibold cursor-pointer"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${loadingStartup ? "animate-spin" : ""}`} />
-                Refresh
-              </button>
-            </div>
+      {subTab === "startup" && (() => {
+        const activeStartups = startups.filter((st) => st.enabled).length;
+        const storeStartups = startups.filter((st) => st.scope === "Store App").length;
+        const filteredStartups = startups.filter((st) => {
+          if (startupFilter === "enabled") return st.enabled;
+          if (startupFilter === "disabled") return !st.enabled;
+          if (startupFilter === "store") return st.scope === "Store App";
+          return true;
+        });
 
-            <div className="ind-mod overflow-hidden">
-              <div className="overflow-auto max-h-[260px]">
-                <table className="w-full text-left border-collapse text-[12px]">
-                  <thead className="sticky top-0 bg-[var(--ind-rail)] border-b border-[var(--ind-line)] ind-head">
-                    <tr>
-                      <th className="py-2.5 px-4">{en ? "App Name" : "Nama Aplikasi"}</th>
-                      <th className="py-2.5 px-3">Impact</th>
-                      <th className="py-2.5 px-3">Scope</th>
-                      <th className="py-2.5 px-3">{en ? "Command" : "Perintah"}</th>
-                      <th className="py-2.5 px-4 text-right">{en ? "Action" : "Aksi"}</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[var(--ind-line)]">
-                    {startups.map((st) => {
-                      const impactColor =
-                        st.impact === "High"
-                          ? "var(--ind-bad)"
-                          : st.impact === "Medium"
-                          ? "var(--ind-warn)"
-                          : "var(--ind-ok)";
-                      return (
-                        <tr
-                          key={st.id}
-                          className="group hover:bg-[var(--ind-mod-2)] transition-colors"
-                        >
-                          <td className="py-2.5 px-4 font-semibold text-[var(--ind-ink)]">
-                            {st.name}
-                          </td>
-                          <td className="py-2.5 px-3">
-                            <span className="ind-led-badge" title={st.impactReason}>
-                              <LedDot color={impactColor} />
-                              {st.impact.toUpperCase()}
-                            </span>
-                          </td>
-                          <td className="py-2.5 px-3">
-                            <span className="ind-led-badge">
-                              <LedDot color="var(--accent-hex)" />
-                              {st.scope.toUpperCase()}
-                            </span>
-                          </td>
-                          <td
-                            className="py-2.5 px-3 max-w-[340px] ind-mono text-[11px] text-[var(--ind-muted)] truncate"
-                            title={st.command}
-                          >
-                            {st.command}
-                          </td>
-                          <td className="py-2.5 px-4 text-right">
-                            <button
-                              onClick={() => setConfirmStartup(st)}
-                              disabled={!st.canDelete}
-                              className="ind-act-danger inline-flex items-center gap-1 px-2.5 py-1 rounded-[5px] ind-mono text-[10.5px] font-semibold disabled:opacity-35 cursor-pointer"
-                            >
-                              <Trash2 className="w-3 h-3" /> {en ? "Remove" : "Hapus"}
-                            </button>
+        const activeTasks = tasks.filter((tk) => tk.state.toLowerCase() !== "disabled").length;
+        const disabledTasks = tasks.length - activeTasks;
+        const filteredTasks = tasks.filter((tk) => {
+          const isDisabled = tk.state.toLowerCase() === "disabled";
+          if (taskFilter === "active") return !isDisabled;
+          if (taskFilter === "disabled") return isDisabled;
+          return true;
+        });
+
+        return (
+          <div className="space-y-5">
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-3">
+                  <h3 className="ind-head text-[var(--ind-ink)] flex items-center gap-2">
+                    <Rocket className="w-3.5 h-3.5" style={{ color: "var(--accent-hex)" }} />
+                    {en
+                      ? "Startup Apps (Registry, Folder & Store)"
+                      : "Startup Apps (Registry, Folder & Store)"}
+                  </h3>
+                  <span className="ind-mono text-[10.5px] text-[var(--ind-muted)]">
+                    {activeStartups} {en ? "active" : "aktif"} / {startups.length} total
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(
+                    [
+                      { id: "all", label: en ? `All (${startups.length})` : `Semua (${startups.length})` },
+                      { id: "enabled", label: en ? `Active (${activeStartups})` : `Aktif (${activeStartups})` },
+                      {
+                        id: "disabled",
+                        label: en
+                          ? `Disabled (${startups.length - activeStartups})`
+                          : `Nonaktif (${startups.length - activeStartups})`,
+                      },
+                      { id: "store", label: `Store App (${storeStartups})` },
+                    ] as const
+                  ).map((chip) => (
+                    <button
+                      key={chip.id}
+                      onClick={() => setStartupFilter(chip.id)}
+                      className={`px-2.5 py-1 rounded-[5px] ind-mono text-[10.5px] font-semibold border transition cursor-pointer ${
+                        startupFilter === chip.id
+                          ? "bg-[var(--ind-mod-2)] text-[var(--ind-ink)] border-[var(--accent-hex)]"
+                          : "bg-transparent text-[var(--ind-muted)] border-[var(--ind-line)] hover:text-[var(--ind-ink)]"
+                      }`}
+                    >
+                      {chip.label}
+                    </button>
+                  ))}
+                  <button
+                    onClick={loadStartupsAndTasks}
+                    className="ind-act-btn inline-flex items-center gap-1.5 px-3 py-1 rounded-[6px] ind-mono text-[11px] font-semibold cursor-pointer ml-1"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${loadingStartup ? "animate-spin" : ""}`} />
+                    Refresh
+                  </button>
+                </div>
+              </div>
+
+              <div className="ind-mod bg-[var(--ind-rail)] px-3.5 py-2 flex items-start gap-2 text-[11.5px] text-[var(--ind-ink-2)]">
+                <Info className="w-3.5 h-3.5 shrink-0 mt-0.5 text-[var(--ind-muted)]" />
+                <span>
+                  {en ? (
+                    <>
+                      <strong className="text-[var(--ind-ink)]">Disable</strong> uses Windows Task Manager state (
+                      <code className="ind-mono text-[10.5px]">StartupApproved</code> / Store state) so apps stay disabled and do not re-add themselves. Use{" "}
+                      <strong className="text-[var(--ind-ink)]">Remove</strong> only to permanently delete Registry or Folder entries.
+                    </>
+                  ) : (
+                    <>
+                      <strong className="text-[var(--ind-ink)]">Nonaktifkan</strong> memakai status resmi Windows Task Manager (
+                      <code className="ind-mono text-[10.5px]">StartupApproved</code> / Store state) agar aplikasi tetap mati dan tidak otomatis muncul lagi. Gunakan ikon{" "}
+                      <strong className="text-[var(--ind-ink)]">Hapus</strong> hanya jika ingin menghapus permanen entry Registry atau Folder.
+                    </>
+                  )}
+                </span>
+              </div>
+
+              <div className="ind-mod overflow-hidden">
+                <div className="overflow-auto max-h-[300px]">
+                  <table className="w-full text-left border-collapse text-[12px]">
+                    <thead className="sticky top-0 bg-[var(--ind-rail)] border-b border-[var(--ind-line)] ind-head z-10">
+                      <tr>
+                        <th className="py-2.5 px-4">{en ? "App Name" : "Nama Aplikasi"}</th>
+                        <th className="py-2.5 px-3">Status</th>
+                        <th className="py-2.5 px-3">Impact</th>
+                        <th className="py-2.5 px-3">Scope</th>
+                        <th className="py-2.5 px-3">{en ? "Command" : "Perintah"}</th>
+                        <th className="py-2.5 px-4 text-right">{en ? "Action" : "Aksi"}</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--ind-line)]">
+                      {filteredStartups.length === 0 ? (
+                        <tr>
+                          <td colSpan={6} className="py-8 text-center text-[12px] text-[var(--ind-muted)]">
+                            {en
+                              ? "No startup entries match this filter."
+                              : "Tidak ada item startup yang cocok dengan filter ini."}
                           </td>
                         </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
+                      ) : (
+                        filteredStartups.map((st) => {
+                          const impactColor =
+                            st.impact === "High"
+                              ? "var(--ind-bad)"
+                              : st.impact === "Medium"
+                              ? "var(--ind-warn)"
+                              : "var(--ind-ok)";
+                          const scopeColor =
+                            st.scope === "Store App"
+                              ? "var(--ind-info, #3b82f6)"
+                              : st.scope === "Machine" || st.scope === "Common Folder"
+                              ? "var(--ind-warn)"
+                              : "var(--accent-hex)";
+                          const isBusy = togglingStartupId === st.id;
+                          const toggleDisabledTitle = !st.canToggle
+                            ? st.scope === "Store App"
+                              ? en
+                                ? "Locked by Windows policy"
+                                : "Dikunci oleh kebijakan Windows"
+                              : en
+                              ? "Run MyDevice as Administrator to change Machine startup"
+                              : "Jalankan MyDevice sebagai Administrator untuk mengubah startup Machine"
+                            : undefined;
+                          return (
+                            <tr
+                              key={st.id}
+                              className={`group hover:bg-[var(--ind-mod-2)] transition-colors ${
+                                st.enabled ? "" : "opacity-75"
+                              }`}
+                            >
+                              <td className="py-2.5 px-4">
+                                <div className="font-semibold text-[var(--ind-ink)] max-w-[220px] truncate" title={st.name}>
+                                  {st.name}
+                                </div>
+                                <div className="ind-mono text-[10px] text-[var(--ind-muted)] truncate max-w-[220px]" title={st.location}>
+                                  {st.location}
+                                </div>
+                              </td>
+                              <td className="py-2.5 px-3">
+                                <span className="ind-led-badge">
+                                  <LedDot color={st.enabled ? "var(--ind-ok)" : "var(--ind-muted)"} />
+                                  {st.enabled
+                                    ? en
+                                      ? "ENABLED"
+                                      : "AKTIF"
+                                    : en
+                                    ? "DISABLED"
+                                    : "NONAKTIF"}
+                                </span>
+                              </td>
+                              <td className="py-2.5 px-3">
+                                <span className="ind-led-badge" title={st.impactReason}>
+                                  <LedDot color={impactColor} />
+                                  {st.impact.toUpperCase()}
+                                </span>
+                              </td>
+                              <td className="py-2.5 px-3">
+                                <span className="ind-led-badge">
+                                  <LedDot color={scopeColor} />
+                                  {st.scope.toUpperCase()}
+                                </span>
+                              </td>
+                              <td
+                                className="py-2.5 px-3 max-w-[280px] ind-mono text-[11px] text-[var(--ind-muted)] truncate"
+                                title={st.command}
+                              >
+                                {st.command}
+                              </td>
+                              <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                                <div className="inline-flex items-center gap-1.5">
+                                  <button
+                                    onClick={() => handleToggleStartup(st)}
+                                    disabled={!st.canToggle || isBusy || Boolean(togglingStartupId)}
+                                    title={toggleDisabledTitle}
+                                    className="ind-act-btn inline-flex items-center gap-1 px-2.5 py-1 rounded-[5px] ind-mono text-[10.5px] font-semibold disabled:opacity-35 cursor-pointer"
+                                  >
+                                    {isBusy ? (
+                                      <Loader2 className="w-3 h-3 animate-spin" />
+                                    ) : (
+                                      <Power className="w-3 h-3" />
+                                    )}
+                                    {st.enabled
+                                      ? en
+                                        ? "Disable"
+                                        : "Nonaktifkan"
+                                      : en
+                                      ? "Enable"
+                                      : "Aktifkan"}
+                                  </button>
+                                  {st.canDelete && (
+                                    <button
+                                      onClick={() => setConfirmStartup(st)}
+                                      disabled={Boolean(togglingStartupId)}
+                                      title={en ? "Remove permanently" : "Hapus permanen"}
+                                      aria-label={en ? "Remove permanently" : "Hapus permanen"}
+                                      className="ind-act-danger inline-flex items-center justify-center p-1.5 rounded-[5px] disabled:opacity-35 cursor-pointer"
+                                    >
+                                      <Trash2 className="w-3 h-3" />
+                                    </button>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
               </div>
             </div>
-          </div>
 
-          <div className="space-y-2.5">
-            <h3 className="ind-head text-[var(--ind-ink)] flex items-center gap-2">
-              <CalendarClock className="w-3.5 h-3.5" style={{ color: "var(--ind-warn)" }} />
-              {en
-                ? `Active Non-Windows Scheduled Tasks (${tasks.length})`
-                : `Scheduled Tasks Aktif Non-Windows (${tasks.length})`}
-            </h3>
-            <div className="ind-mod overflow-hidden">
-              <div className="overflow-auto max-h-[260px]">
-                <table className="w-full text-left border-collapse text-[12px]">
-                  <thead className="sticky top-0 bg-[var(--ind-rail)] border-b border-[var(--ind-line)] ind-head">
-                    <tr>
-                      <th className="py-2.5 px-4">Task Name</th>
-                      <th className="py-2.5 px-3">Status</th>
-                      <th className="py-2.5 px-3">{en ? "Action / Program" : "Aksi / Program"}</th>
-                      <th className="py-2.5 px-4">Author</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[var(--ind-line)]">
-                    {tasks.map((tk, i) => (
-                      <tr
-                        key={`${tk.taskPath}-${tk.name}-${i}`}
-                        className="hover:bg-[var(--ind-mod-2)] transition-colors"
-                      >
-                        <td className="py-2.5 px-4">
-                          <div className="font-semibold text-[var(--ind-ink)]">{tk.name}</div>
-                          <div className="ind-mono text-[10px] text-[var(--ind-muted)]">
-                            {tk.taskPath}
-                          </div>
-                        </td>
-                        <td className="py-2.5 px-3">
-                          <span className="ind-led-badge">
-                            <LedDot color="var(--ind-ok)" />
-                            {tk.state.toUpperCase()}
-                          </span>
-                        </td>
-                        <td
-                          className="py-2.5 px-3 max-w-[360px] ind-mono text-[11px] text-[var(--ind-ink-2)] truncate"
-                          title={`${tk.execute} ${tk.arguments}`}
-                        >
-                          {tk.execute} {tk.arguments}
-                        </td>
-                        <td className="py-2.5 px-4 text-[var(--ind-muted)]">
-                          {tk.author || "-"}
-                        </td>
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-3">
+                  <h3 className="ind-head text-[var(--ind-ink)] flex items-center gap-2">
+                    <CalendarClock className="w-3.5 h-3.5" style={{ color: "var(--ind-warn)" }} />
+                    {en
+                      ? "Non-Windows Scheduled Tasks"
+                      : "Scheduled Tasks Non-Windows"}
+                  </h3>
+                  <span className="ind-mono text-[10.5px] text-[var(--ind-muted)]">
+                    {activeTasks} {en ? "active" : "aktif"} / {tasks.length} total
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(
+                    [
+                      { id: "all", label: en ? `All (${tasks.length})` : `Semua (${tasks.length})` },
+                      { id: "active", label: en ? `Active (${activeTasks})` : `Aktif (${activeTasks})` },
+                      { id: "disabled", label: en ? `Disabled (${disabledTasks})` : `Nonaktif (${disabledTasks})` },
+                    ] as const
+                  ).map((chip) => (
+                    <button
+                      key={chip.id}
+                      onClick={() => setTaskFilter(chip.id)}
+                      className={`px-2.5 py-1 rounded-[5px] ind-mono text-[10.5px] font-semibold border transition cursor-pointer ${
+                        taskFilter === chip.id
+                          ? "bg-[var(--ind-mod-2)] text-[var(--ind-ink)] border-[var(--accent-hex)]"
+                          : "bg-transparent text-[var(--ind-muted)] border-[var(--ind-line)] hover:text-[var(--ind-ink)]"
+                      }`}
+                    >
+                      {chip.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="ind-mod overflow-hidden">
+                <div className="overflow-auto max-h-[280px]">
+                  <table className="w-full text-left border-collapse text-[12px]">
+                    <thead className="sticky top-0 bg-[var(--ind-rail)] border-b border-[var(--ind-line)] ind-head z-10">
+                      <tr>
+                        <th className="py-2.5 px-4">Task Name</th>
+                        <th className="py-2.5 px-3">Status</th>
+                        <th className="py-2.5 px-3">{en ? "Action / Program" : "Aksi / Program"}</th>
+                        <th className="py-2.5 px-3">Author</th>
+                        <th className="py-2.5 px-4 text-right">{en ? "Action" : "Aksi"}</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--ind-line)]">
+                      {filteredTasks.length === 0 ? (
+                        <tr>
+                          <td colSpan={5} className="py-8 text-center text-[12px] text-[var(--ind-muted)]">
+                            {en
+                              ? "No scheduled tasks match this filter."
+                              : "Tidak ada scheduled task yang cocok dengan filter ini."}
+                          </td>
+                        </tr>
+                      ) : (
+                        filteredTasks.map((tk, i) => {
+                          const isDisabled = tk.state.toLowerCase() === "disabled";
+                          const taskKey = `${tk.taskPath}|${tk.name}`;
+                          const isBusy = togglingTaskKey === taskKey;
+                          return (
+                            <tr
+                              key={`${tk.taskPath}-${tk.name}-${i}`}
+                              className={`hover:bg-[var(--ind-mod-2)] transition-colors ${
+                                isDisabled ? "opacity-75" : ""
+                              }`}
+                            >
+                              <td className="py-2.5 px-4">
+                                <div className="font-semibold text-[var(--ind-ink)] max-w-[240px] truncate" title={tk.name}>
+                                  {tk.name}
+                                </div>
+                                <div className="ind-mono text-[10px] text-[var(--ind-muted)] max-w-[240px] truncate" title={tk.taskPath}>
+                                  {tk.taskPath}
+                                </div>
+                              </td>
+                              <td className="py-2.5 px-3">
+                                <span className="ind-led-badge">
+                                  <LedDot color={isDisabled ? "var(--ind-muted)" : "var(--ind-ok)"} />
+                                  {tk.state.toUpperCase()}
+                                </span>
+                              </td>
+                              <td
+                                className="py-2.5 px-3 max-w-[300px] ind-mono text-[11px] text-[var(--ind-ink-2)] truncate"
+                                title={`${tk.execute} ${tk.arguments}`}
+                              >
+                                {tk.execute} {tk.arguments}
+                              </td>
+                              <td className="py-2.5 px-3 text-[var(--ind-muted)] truncate max-w-[140px]">
+                                {tk.author || "-"}
+                              </td>
+                              <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                                <button
+                                  onClick={() =>
+                                    isDisabled
+                                      ? handleToggleTask(tk, true)
+                                      : setConfirmDisableTask(tk)
+                                  }
+                                  disabled={isBusy || Boolean(togglingTaskKey)}
+                                  className="ind-act-btn inline-flex items-center gap-1 px-2.5 py-1 rounded-[5px] ind-mono text-[10.5px] font-semibold disabled:opacity-35 cursor-pointer"
+                                >
+                                  {isBusy ? (
+                                    <Loader2 className="w-3 h-3 animate-spin" />
+                                  ) : (
+                                    <Power className="w-3 h-3" />
+                                  )}
+                                  {isDisabled
+                                    ? en
+                                      ? "Enable"
+                                      : "Aktifkan"
+                                    : en
+                                    ? "Disable"
+                                    : "Nonaktifkan"}
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
               </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* SUBTAB 5: WI-FI, PING & OPEN PORTS */}
       {subTab === "network" && (
@@ -2698,15 +2953,15 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md ind-mod border-[var(--ind-line-strong)] border-l-[3px] p-5 shadow-2xl space-y-3"
+            className="w-full max-w-md ind-mod border-[var(--ind-line-strong)] border-l-[3px] p-5 shadow-2xl space-y-3 overflow-hidden"
             style={{ borderLeftColor: "var(--ind-bad)" }}
           >
-            <h3 className="text-[15px] font-bold text-[var(--ind-ink)]">
+            <h3 className="text-[15px] font-bold text-[var(--ind-ink)] break-words [overflow-wrap:anywhere]">
               {en
                 ? `Remove Startup Entry (${confirmStartup.name})?`
                 : `Hapus Item Startup (${confirmStartup.name})?`}
             </h3>
-            <p className="text-[12px] text-[var(--ind-ink-2)] leading-relaxed">
+            <p className="text-[12px] text-[var(--ind-ink-2)] leading-relaxed break-words [overflow-wrap:anywhere]">
               {en ? (
                 <>
                   Application <strong className="text-[var(--ind-ink)]">{confirmStartup.name}</strong> (
@@ -2749,6 +3004,73 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
                   : en
                   ? "Remove Startup"
                   : "Hapus Startup"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Confirm Disable Scheduled Task Modal */}
+      {confirmDisableTask && (
+        <div
+          onClick={() => !togglingTaskKey && setConfirmDisableTask(null)}
+          className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md ind-mod border-[var(--ind-line-strong)] border-l-[3px] p-5 shadow-2xl space-y-3 overflow-hidden"
+            style={{ borderLeftColor: "var(--ind-warn)" }}
+          >
+            <h3 className="text-[15px] font-bold text-[var(--ind-ink)] break-words [overflow-wrap:anywhere]">
+              {en
+                ? `Disable Scheduled Task (${confirmDisableTask.name})?`
+                : `Nonaktifkan Scheduled Task (${confirmDisableTask.name})?`}
+            </h3>
+            <p className="text-[12px] text-[var(--ind-ink-2)] leading-relaxed break-words [overflow-wrap:anywhere]">
+              {en ? (
+                <>
+                  This task will not be deleted and can be re-enabled anytime from this list.
+                  If Windows denies access, restart MyDevice as Administrator.
+                </>
+              ) : (
+                <>
+                  Task ini tidak dihapus dan dapat diaktifkan kembali kapan saja dari daftar ini.
+                  Jika akses ditolak Windows, jalankan MyDevice sebagai Administrator.
+                </>
+              )}
+            </p>
+            <div className="ind-mono text-[11px] text-[var(--ind-muted)] bg-[var(--ind-rail)] border border-[var(--ind-line)] rounded-[6px] p-2.5 break-all space-y-1">
+              <div>
+                {confirmDisableTask.taskPath}
+                {confirmDisableTask.name}
+              </div>
+              {(confirmDisableTask.execute || confirmDisableTask.arguments) && (
+                <div className="text-[var(--ind-ink-2)]">
+                  {confirmDisableTask.execute} {confirmDisableTask.arguments}
+                </div>
+              )}
+            </div>
+            <div className="pt-2 flex justify-end gap-2">
+              <button
+                disabled={Boolean(togglingTaskKey)}
+                onClick={() => setConfirmDisableTask(null)}
+                className="ind-act-btn px-3.5 py-2 rounded-[6px] ind-mono text-[11px] font-semibold disabled:opacity-50 cursor-pointer"
+              >
+                {en ? "Cancel" : "Batal"}
+              </button>
+              <button
+                disabled={Boolean(togglingTaskKey)}
+                onClick={() => handleToggleTask(confirmDisableTask, false)}
+                className="px-3.5 py-2 rounded-[6px] ind-mono text-[11px] font-semibold text-white hover:brightness-110 transition disabled:opacity-50 cursor-pointer"
+                style={{ backgroundColor: "var(--ind-warn)" }}
+              >
+                {togglingTaskKey
+                  ? en
+                    ? "Disabling..."
+                    : "Menonaktifkan..."
+                  : en
+                  ? "Disable Task"
+                  : "Nonaktifkan Task"}
               </button>
             </div>
           </div>

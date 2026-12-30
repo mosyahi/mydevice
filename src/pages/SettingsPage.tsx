@@ -59,6 +59,7 @@ type SettingsTab = "general" | "startup" | "shortcuts" | "widget" | "alerts" | "
 interface SettingsPageProps {
   settings: AppSettings;
   snapshot: SystemSnapshot | null;
+  initialTab?: SettingsTab;
   globalShortcutErrors?: Partial<Record<keyof GlobalShortcutsConfig, string>>;
   onChange: (updater: AppSettings | ((prev: AppSettings) => AppSettings)) => void;
   onResetDefaults: () => void;
@@ -170,6 +171,7 @@ const METRIC_KEYS: { key: keyof WidgetMetricsConfig; label: string }[] = [
 export const SettingsPage: React.FC<SettingsPageProps> = ({
   settings,
   snapshot,
+  initialTab = "general",
   globalShortcutErrors,
   onChange,
   onResetDefaults,
@@ -178,7 +180,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   onToast,
 }) => {
   const en = settings.language === "en";
-  const [activeTab, setActiveTab] = useState<SettingsTab>("general");
+  const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
+
+  useEffect(() => {
+    setActiveTab(initialTab);
+  }, [initialTab]);
   const [autostart, setAutostart] = useState(false);
   const [savingAuto, setSavingAuto] = useState(false);
   const [widgetOpen, setWidgetOpen] = useState(false);

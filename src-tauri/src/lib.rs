@@ -1180,6 +1180,24 @@ async fn get_startup_items() -> Result<Vec<StartupItem>, String> {
 }
 
 #[tauri::command]
+async fn set_startup_item_enabled(
+    window: tauri::WebviewWindow,
+    id: String,
+    enabled: bool,
+) -> Result<String, String> {
+    ensure_main_window(&window)?;
+    tauri::async_runtime::spawn_blocking(move || security::set_startup_item_enabled(&id, enabled))
+        .await
+        .map_err(|e| {
+            i18n::err(
+                "Gagal mengubah status startup",
+                "Failed to update startup item status",
+                e,
+            )
+        })?
+}
+
+#[tauri::command]
 async fn delete_startup_item(
     window: tauri::WebviewWindow,
     id: String,
@@ -1215,6 +1233,27 @@ async fn get_scheduled_tasks() -> Result<Vec<ScheduledTaskItem>, String> {
     tauri::async_runtime::spawn_blocking(security::list_scheduled_tasks)
         .await
         .map_err(|e| i18n::err("Gagal membaca Scheduled Tasks", "Failed to list scheduled tasks", e))?
+}
+
+#[tauri::command]
+async fn set_scheduled_task_enabled(
+    window: tauri::WebviewWindow,
+    task_path: String,
+    task_name: String,
+    enabled: bool,
+) -> Result<String, String> {
+    ensure_main_window(&window)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        security::set_scheduled_task_enabled(&task_path, &task_name, enabled)
+    })
+    .await
+    .map_err(|e| {
+        i18n::err(
+            "Gagal mengubah status Scheduled Task",
+            "Failed to update Scheduled Task status",
+            e,
+        )
+    })?
 }
 
 #[tauri::command]
@@ -2433,10 +2472,12 @@ pub fn run() {
             move_to_trash,
             run_security_audit,
             get_startup_items,
+            set_startup_item_enabled,
             delete_startup_item,
             get_network_connections,
             scan_suspicious_processes,
             get_scheduled_tasks,
+            set_scheduled_task_enabled,
             get_privacy_access,
             get_network_diagnostics,
             get_system_events,
