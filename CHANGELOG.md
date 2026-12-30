@@ -2,6 +2,22 @@
 
 All notable changes to **MyDevice** are documented here.
 
+## [3.5.0] - 2026-12-30
+
+### Added
+- **Deep Hardware Health Diagnostics:** Fixed NVMe Log Page `0x02` priority (with critical warning, spare threshold, and power cycle fields) and added native raw ATA S.M.A.R.T. reading (`SMART_RCV_DRIVE_DATA`) with WMI fallback, honest health scoring that never fakes `100%` when wear data is unavailable, firmware/serial metadata, and collapsible S.M.A.R.T. attribute tables.
+- **Expanded Battery, RAM, Thermal/GPU & Stability Telemetry:** Added Battery manufacturer, chemistry, serial, design voltage, capacity loss, and runtime estimation; RAM installed physical/hardware reserved bytes, max capacity/speed, ECC status, and inactive XMP hint; CPU cores/threads, L2/L3 cache, VT-x/AMD-V, GPU shared VRAM, and display bit depth; plus clearer plain-language explanations for stability events.
+- **MSIX / Store & WOW6432Node Startup Scanning:** Extended Startup Apps to scan Microsoft Store / MSIX startup tasks (`AppModel\SystemAppData\*\*\State`, marking policy-locked tasks read-only) and `HKCU\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run`.
+- **Task Manager-Compatible Startup & Scheduled Task Toggles:** Added non-destructive Enable/Disable toggles (`set_startup_item_enabled`) using Windows `Explorer\StartupApproved` (`0x02` / `0x03`) for `Run`, `Run32`, and `StartupFolder` plus `State` (`2` / `1`) for Store apps so disabled apps stay disabled without re-creating themselves. Added `set_scheduled_task_enabled` (`schtasks.exe /Change`, guarded against Microsoft system tasks and injection) with filter chips and confirmation modal.
+
+### Changed & Improved
+- **Redesigned Help & Guide Center (`HelpPage`):** Rebuilt into a clean 4-tab MyDevice instrument layout (**Guide**, **FAQ & Solutions**, **Live Shortcuts**, **About & Version**) with zero emojis, instant FAQ search, live synced shortcuts linking directly to Settings (`initialTab`), and anonymized system info copy.
+- **Startup & Tasks Management UI:** Added active/total counters, filter chips (`All`, `Active`, `Disabled`, `Store App`), a clear note explaining why Disable is safer than Delete, primary Enable/Disable toggle buttons, and kept permanent Delete as a secondary confirmed action. Disabled startup entries and non-Microsoft scheduled tasks remain visible so they can be re-enabled in one click.
+
+### Fixed
+- **Release Notes Markdown Rendering (`WhatsNewModal`):** Added a lightweight pure React Markdown parser so `###` headings, `**bold**`, `` `code` ``, and `*italic*` render cleanly instead of displaying raw asterisks or backticks.
+- **Startup Confirmation Modal Overflow:** Added `overflow-hidden` and `[overflow-wrap:anywhere]` to `confirmStartup` and `confirmDisableTask` modals and truncated long registry/task names in the table with `title` tooltips so unbroken identifiers stay neatly inside the dialog.
+
 ## [3.4.2] - 2026-12-29
 
 ### Fixed

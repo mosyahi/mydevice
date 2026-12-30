@@ -3,16 +3,16 @@ use crate::models::{
     ActionResponse, BatteryHealthReport, BatteryWearPoint, CrashingAppSummary,
     DeviceDriverHealthReport, DeviceDriverIssue, DiskHealthInfo, DisplayModeInfo,
     GithubCommunityStats, GpuDriverInfo, HardwareSpec, OemThermalOption, OemThermalState,
-    PowerPlanInfo, PrivacyTweakItem, RamHealthReport, RamSlotInfo, StabilityEventItem,
-    StabilityHealthReport, ThermalGpuHealthReport, UpdateCheckResult, WakeLockEntry,
-    WakeLockReport,
+    PowerPlanInfo, PrivacyTweakItem, RamHealthReport, RamSlotInfo, SmartAttributeItem,
+    StabilityEventItem, StabilityHealthReport, ThermalGpuHealthReport, UpdateCheckResult,
+    WakeLockEntry, WakeLockReport,
 };
 use std::collections::HashMap;
 use crate::monitor::{capture_snapshot, check_is_admin, run_hidden_powershell, MonitorState};
 use crate::sysbin;
 use crate::win_telemetry::{
-    get_memory_counters_native, query_nvme_smart_native, shell_execute_open,
-    shell_execute_runas_with_args,
+    get_memory_counters_native, parse_ata_smart_vendor_data, query_ata_smart_native,
+    query_nvme_smart_native, shell_execute_open, shell_execute_runas_with_args,
 };
 use crate::security::run_security_audit;
 use chrono::Local;
@@ -167,12 +167,324 @@ struct RawDiskHealthInfo {
     power_on_hours: Option<u64>,
     read_errors: Option<u64>,
     write_errors: Option<u64>,
+    firmware_version: Option<String>,
+    serial_number: Option<String>,
+    ata_vendor_data: Option<Vec<u8>>,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn compute_disk_health_score_and_attrs(
+    data_source: &str,
+    is_ssd: bool,
+    temperature_c: Option<i32>,
+    wear_percent: Option<u32>,
+    power_on_hours: Option<u64>,
+    power_cycles: Option<u64>,
+    available_spare_percent: Option<u8>,
+    available_spare_threshold: Option<u8>,
+    critical_warning: Option<u8>,
+    unsafe_shutdowns: Option<u64>,
+    media_errors: Option<u64>,
+    reallocated_sectors: Option<u64>,
+    pending_sectors: Option<u64>,
+    uncorrectable_sectors: Option<u64>,
+) -> (Option<u8>, Vec<SmartAttributeItem>) {
+    let mut attrs = Vec::new();
+    let mut health: Option<i32> = None;
+
+    if data_source == "NVMe Native" {
+        let mut score = 100i32 - wear_percent.unwrap_or(0).min(100) as i32;
+        if let Some(me) = media_errors {
+            score -= (me.min(20) * 3) as i32;
+        }
+        if let Some(cw) = critical_warning {
+            if cw > 0 {
+                score = score.min(40);
+            }
+        }
+        if let (Some(sp), Some(th)) = (available_spare_percent, available_spare_threshold) {
+            if sp < th {
+                score = score.min(30);
+            }
+        }
+        health = Some(score.clamp(0, 100));
+
+        if let Some(cw) = critical_warning {
+            attrs.push(SmartAttributeItem {
+                id: "0x00".into(),
+                name: "Critical Warning Flag".into(),
+                value: format!("0x{cw:02X}"),
+                threshold: "0x00".into(),
+                status: if cw == 0 { "ok" } else { "bad" }.into(),
+                hint_id: if cw == 0 {
+                    "Tidak ada peringatan firmware/read-only".into()
+                } else {
+                    "Firmware menandai kondisi kritis — segera backup data".into()
+                },
+                hint_en: if cw == 0 {
+                    "No firmware or read-only warning".into()
+                } else {
+                    "Firmware flagged a critical warning — back up data now".into()
+                },
+            });
+        }
+        if let Some(sp) = available_spare_percent {
+            let th = available_spare_threshold.unwrap_or(10);
+            attrs.push(SmartAttributeItem {
+                id: "0x03".into(),
+                name: "Available Spare".into(),
+                value: format!("{sp}%"),
+                threshold: format!("≥ {th}%"),
+                status: if sp < th {
+                    "bad"
+                } else if sp <= th.saturating_add(15) {
+                    "warn"
+                } else {
+                    "ok"
+                }
+                .into(),
+                hint_id: if sp >= th.saturating_add(15) {
+                    "Cadangan blok sehat masih memadai".into()
+                } else {
+                    "Cadangan blok mulai menipis".into()
+                },
+                hint_en: if sp >= th.saturating_add(15) {
+                    "Reserve healthy blocks remain ample".into()
+                } else {
+                    "Reserve healthy blocks are running low".into()
+                },
+            });
+        }
+        if let Some(w) = wear_percent {
+            attrs.push(SmartAttributeItem {
+                id: "0x05".into(),
+                name: "Percentage Used (Wear)".into(),
+                value: format!("{w}%"),
+                threshold: "< 90%".into(),
+                status: if w >= 90 {
+                    "bad"
+                } else if w >= 70 {
+                    "warn"
+                } else {
+                    "ok"
+                }
+                .into(),
+                hint_id: if w < 70 {
+                    "Estimasi umur SSD masih panjang".into()
+                } else {
+                    "Pemakaian sel NAND sudah tinggi".into()
+                },
+                hint_en: if w < 70 {
+                    "Estimated SSD endurance remains healthy".into()
+                } else {
+                    "NAND cell wear is elevated".into()
+                },
+            });
+        }
+        if let Some(me) = media_errors {
+            attrs.push(SmartAttributeItem {
+                id: "0x0E".into(),
+                name: "Media & Data Integrity Errors".into(),
+                value: me.to_string(),
+                threshold: "0".into(),
+                status: if me == 0 { "ok" } else { "bad" }.into(),
+                hint_id: if me == 0 {
+                    "Tidak ada korupsi data di chip flash".into()
+                } else {
+                    "Terdeteksi error integritas data — backup segera".into()
+                },
+                hint_en: if me == 0 {
+                    "No data corruption detected on flash".into()
+                } else {
+                    "Media integrity errors detected — back up soon".into()
+                },
+            });
+        }
+        if let Some(us) = unsafe_shutdowns {
+            attrs.push(SmartAttributeItem {
+                id: "0x0D".into(),
+                name: "Unsafe Shutdowns".into(),
+                value: format!("{us}×"),
+                threshold: "Info".into(),
+                status: "info".into(),
+                hint_id: "Jumlah mati paksa / baterai habis tanpa shutdown".into(),
+                hint_en: "Count of forced power loss without clean shutdown".into(),
+            });
+        }
+        if let Some(pc) = power_cycles {
+            attrs.push(SmartAttributeItem {
+                id: "0x0C".into(),
+                name: "Power Cycles".into(),
+                value: format!("{pc}×"),
+                threshold: "Info".into(),
+                status: "info".into(),
+                hint_id: "Jumlah siklus nyala-mati perangkat".into(),
+                hint_en: "Total power on/off cycles".into(),
+            });
+        }
+        if let Some(poh) = power_on_hours {
+            attrs.push(SmartAttributeItem {
+                id: "0x09".into(),
+                name: "Power-On Hours".into(),
+                value: format!("{poh}h"),
+                threshold: "Info".into(),
+                status: "info".into(),
+                hint_id: "Total akumulasi jam aktif penyimpanan".into(),
+                hint_en: "Cumulative powered-on operating hours".into(),
+            });
+        }
+    } else if data_source == "ATA S.M.A.R.T." {
+        let mut score = 100i32 - wear_percent.unwrap_or(0).min(100) as i32;
+        if let Some(r) = reallocated_sectors {
+            score -= (r.min(10) * 6) as i32;
+        }
+        if let Some(p) = pending_sectors {
+            score -= (p.min(10) * 10) as i32;
+        }
+        if let Some(u) = uncorrectable_sectors {
+            score -= (u.min(10) * 12) as i32;
+        }
+        health = Some(score.clamp(0, 100));
+
+        if let Some(r) = reallocated_sectors {
+            attrs.push(SmartAttributeItem {
+                id: "0x05".into(),
+                name: "Reallocated Sectors Count".into(),
+                value: r.to_string(),
+                threshold: "0".into(),
+                status: if r == 0 { "ok" } else if r < 5 { "warn" } else { "bad" }.into(),
+                hint_id: if r == 0 {
+                    "Tidak ada sektor rusak yang dipindahkan".into()
+                } else {
+                    "Ada bad sector yang direlokasi — pantau & backup rutin".into()
+                },
+                hint_en: if r == 0 {
+                    "No damaged sectors have been remapped".into()
+                } else {
+                    "Bad sectors were remapped — monitor & back up regularly".into()
+                },
+            });
+        }
+        if let Some(p) = pending_sectors {
+            attrs.push(SmartAttributeItem {
+                id: "0xC5".into(),
+                name: "Current Pending Sectors".into(),
+                value: p.to_string(),
+                threshold: "0".into(),
+                status: if p == 0 { "ok" } else { "warn" }.into(),
+                hint_id: if p == 0 {
+                    "Tidak ada sektor tidak stabil menunggu perbaikan".into()
+                } else {
+                    "Sektor sulit dibaca — segera backup data penting".into()
+                },
+                hint_en: if p == 0 {
+                    "No unstable sectors awaiting reallocation".into()
+                } else {
+                    "Unstable sectors detected — back up important data".into()
+                },
+            });
+        }
+        if let Some(u) = uncorrectable_sectors {
+            attrs.push(SmartAttributeItem {
+                id: "0xC6".into(),
+                name: "Offline Uncorrectable Sectors".into(),
+                value: u.to_string(),
+                threshold: "0".into(),
+                status: if u == 0 { "ok" } else { "bad" }.into(),
+                hint_id: if u == 0 {
+                    "Tidak ada sektor rusak permanen".into()
+                } else {
+                    "Sektor rusak permanen — pertimbangkan ganti drive".into()
+                },
+                hint_en: if u == 0 {
+                    "No permanently uncorrectable sectors".into()
+                } else {
+                    "Permanent sector errors — consider replacing drive".into()
+                },
+            });
+        }
+        if let Some(t) = temperature_c {
+            attrs.push(SmartAttributeItem {
+                id: "0xC2".into(),
+                name: "Temperature".into(),
+                value: format!("{t}°C"),
+                threshold: "< 55°C".into(),
+                status: if t >= 60 { "bad" } else if t >= 50 { "warn" } else { "ok" }.into(),
+                hint_id: if t < 50 {
+                    "Suhu kerja penyimpanan aman".into()
+                } else {
+                    "Suhu agak tinggi — cek aliran udara".into()
+                },
+                hint_en: if t < 50 {
+                    "Operating temperature is safe".into()
+                } else {
+                    "Temperature is warm — check airflow".into()
+                },
+            });
+        }
+        if let Some(poh) = power_on_hours {
+            attrs.push(SmartAttributeItem {
+                id: "0x09".into(),
+                name: "Power-On Hours".into(),
+                value: format!("{poh}h"),
+                threshold: "Info".into(),
+                status: "info".into(),
+                hint_id: "Total akumulasi jam aktif penyimpanan".into(),
+                hint_en: "Cumulative powered-on operating hours".into(),
+            });
+        }
+        if let Some(pc) = power_cycles {
+            attrs.push(SmartAttributeItem {
+                id: "0x0C".into(),
+                name: "Power Cycles".into(),
+                value: format!("{pc}×"),
+                threshold: "Info".into(),
+                status: "info".into(),
+                hint_id: "Jumlah siklus nyala-mati perangkat".into(),
+                hint_en: "Total power on/off cycles".into(),
+            });
+        }
+        if is_ssd {
+            if let Some(w) = wear_percent {
+                attrs.push(SmartAttributeItem {
+                    id: "0xE7".into(),
+                    name: "SSD Wear / Life Used".into(),
+                    value: format!("{w}%"),
+                    threshold: "< 90%".into(),
+                    status: if w >= 90 { "bad" } else if w >= 70 { "warn" } else { "ok" }.into(),
+                    hint_id: "Estimasi pemakaian umur sel flash SATA SSD".into(),
+                    hint_en: "Estimated SATA SSD flash endurance used".into(),
+                });
+            }
+        }
+    } else if let Some(w) = wear_percent {
+        health = Some(100i32 - w.min(100) as i32);
+    }
+
+    (health.map(|v| v as u8), attrs)
 }
 
 pub fn get_disk_health() -> Result<Vec<DiskHealthInfo>, String> {
     let script = r#"
+$wmiSmart = @()
+try {
+    $wmiSmart = @(Get-CimInstance -Namespace root\wmi -ClassName MSStorageDriver_FailurePredictData -ErrorAction Stop)
+} catch {
+    $wmiSmart = @()
+}
 $disks = Get-PhysicalDisk -ErrorAction SilentlyContinue | ForEach-Object {
     $rel = $_ | Get-StorageReliabilityCounter -ErrorAction SilentlyContinue
+    $idx = 0
+    if ($_.DeviceId -match '^\d+$') { $idx = [int]$_.DeviceId }
+    $vendorBytes = $null
+    if ($wmiSmart.Count -gt 0 -and $_.BusType -ne 'NVMe') {
+        $matchName = ([string]$_.FriendlyName).Trim()
+        $hit = $wmiSmart | Where-Object { $matchName -and $_.InstanceName -like "*$($matchName.Split(' ')[0])*" } | Select-Object -First 1
+        if (-not $hit -and $idx -lt $wmiSmart.Count) { $hit = $wmiSmart[$idx] }
+        if ($hit -and $hit.VendorSpecific) {
+            $vendorBytes = @($hit.VendorSpecific | ForEach-Object { [byte]$_ })
+        }
+    }
     [PSCustomObject]@{
         deviceId = [string]$_.DeviceId
         friendlyName = [string]$_.FriendlyName
@@ -185,9 +497,12 @@ $disks = Get-PhysicalDisk -ErrorAction SilentlyContinue | ForEach-Object {
         powerOnHours = if ($rel -and $null -ne $rel.PowerOnHours -and $rel.PowerOnHours -gt 0) { [uint64]$rel.PowerOnHours } else { $null }
         readErrors = if ($rel -and $null -ne $rel.ReadErrorsTotal) { [uint64]$rel.ReadErrorsTotal } else { $null }
         writeErrors = if ($rel -and $null -ne $rel.WriteErrorsTotal) { [uint64]$rel.WriteErrorsTotal } else { $null }
+        firmwareVersion = if ($_.FirmwareVersion) { ([string]$_.FirmwareVersion).Trim() } else { $null }
+        serialNumber = if ($_.SerialNumber) { ([string]$_.SerialNumber).Trim() } else { $null }
+        ataVendorData = $vendorBytes
     }
 }
-if ($null -eq $disks) { Write-Output "[]" } else { ConvertTo-Json -Compress -InputObject @($disks) }
+if ($null -eq $disks) { Write-Output "[]" } else { ConvertTo-Json -Depth 4 -Compress -InputObject @($disks) }
 "#;
     let out = run_hidden_powershell(script)?;
     let trimmed = out.trim();
@@ -208,28 +523,36 @@ if ($null -eq $disks) { Write-Output "[]" } else { ConvertTo-Json -Compress -Inp
             let mut total_bytes_written: Option<u64> = None;
             let mut total_bytes_read: Option<u64> = None;
             let mut available_spare_percent: Option<u8> = None;
+            let mut available_spare_threshold: Option<u8> = None;
+            let mut critical_warning: Option<u8> = None;
             let mut unsafe_shutdowns: Option<u64> = None;
             let mut media_errors: Option<u64> = None;
+            let mut power_cycles: Option<u64> = None;
+            let mut reallocated_sectors: Option<u64> = None;
+            let mut pending_sectors: Option<u64> = None;
+            let mut uncorrectable_sectors: Option<u64> = None;
+            let mut data_source = "Windows WMI".to_string();
+
             let is_nvme = d.bus_type.eq_ignore_ascii_case("NVMe");
             let is_ssd = is_nvme || d.media_type.eq_ignore_ascii_case("SSD");
+            let disk_idx = d
+                .device_id
+                .as_deref()
+                .and_then(|s| s.trim().parse::<u32>().ok());
 
-            // Always query native Win32 NVMe Health Log Page 0x02 for NVMe drives to populate
-            // TBW, Total Read, Available Spare %, Unsafe Shutdowns, and Media Errors (0 PowerShell)
+            // Prioritize native Win32 NVMe Health Log Page 0x02 over WMI (prevents WMI Wear=0 masking real wear)
             if is_nvme {
-                if let Some(idx) = d
-                    .device_id
-                    .as_deref()
-                    .and_then(|s| s.trim().parse::<u32>().ok())
-                {
+                if let Some(idx) = disk_idx {
                     if let Some(nvme) = query_nvme_smart_native(idx) {
-                        if d.temperature_c.is_none() {
-                            d.temperature_c = nvme.temperature_c;
+                        data_source = "NVMe Native".to_string();
+                        if let Some(t) = nvme.temperature_c {
+                            d.temperature_c = Some(t);
                         }
-                        if d.wear_percent.is_none() {
-                            d.wear_percent = nvme.wear_percent;
+                        if let Some(w) = nvme.wear_percent {
+                            d.wear_percent = Some(w);
                         }
-                        if d.power_on_hours.is_none() {
-                            d.power_on_hours = nvme.power_on_hours;
+                        if let Some(poh) = nvme.power_on_hours {
+                            d.power_on_hours = Some(poh);
                         }
                         total_bytes_written = nvme
                             .data_units_written
@@ -240,16 +563,75 @@ if ($null -eq $disks) { Write-Output "[]" } else { ConvertTo-Json -Compress -Inp
                             .filter(|v| *v > 0)
                             .map(|v| v.saturating_mul(512_000));
                         available_spare_percent = nvme.available_spare_percent;
+                        available_spare_threshold = nvme.available_spare_threshold;
+                        critical_warning = nvme.critical_warning;
                         unsafe_shutdowns = nvme.unsafe_shutdowns;
                         media_errors = nvme.media_errors;
+                        power_cycles = nvme.power_cycles;
+                    }
+                }
+            } else {
+                // Non-NVMe (HDD / SATA SSD): try native ATA S.M.A.R.T. first, then WMI FailurePredictData bytes
+                let ata = disk_idx.and_then(query_ata_smart_native).or_else(|| {
+                    d.ata_vendor_data
+                        .as_deref()
+                        .and_then(parse_ata_smart_vendor_data)
+                });
+                if let Some(a) = ata {
+                    data_source = "ATA S.M.A.R.T.".to_string();
+                    if let Some(t) = a.temperature_c {
+                        d.temperature_c = Some(t);
+                    }
+                    if let Some(w) = a.wear_percent {
+                        d.wear_percent = Some(w);
+                    }
+                    if let Some(poh) = a.power_on_hours {
+                        d.power_on_hours = Some(poh);
+                    }
+                    if a.power_cycles.is_some() {
+                        power_cycles = a.power_cycles;
+                    }
+                    reallocated_sectors = a.reallocated_sectors;
+                    pending_sectors = a.pending_sectors;
+                    uncorrectable_sectors = a.uncorrectable_sectors;
+                    if let Some(lbas) = a.total_lbas_written {
+                        total_bytes_written = Some(lbas.saturating_mul(512));
                     }
                 }
             }
+
+            let (health_percent, smart_attributes) = compute_disk_health_score_and_attrs(
+                &data_source,
+                is_ssd,
+                d.temperature_c,
+                d.wear_percent,
+                d.power_on_hours,
+                power_cycles,
+                available_spare_percent,
+                available_spare_threshold,
+                critical_warning,
+                unsafe_shutdowns,
+                media_errors,
+                reallocated_sectors,
+                pending_sectors,
+                uncorrectable_sectors,
+            );
+
+            // Override overly optimistic WMI "Healthy" when raw S.M.A.R.T. indicates degradation
+            let mut health_status = d.health_status;
+            if let Some(hp) = health_percent {
+                if hp < 50 {
+                    health_status = "Critical".to_string();
+                } else if hp < 80 && health_status.eq_ignore_ascii_case("healthy") {
+                    health_status = "Warning".to_string();
+                }
+            }
+
             DiskHealthInfo {
                 friendly_name: d.friendly_name,
                 media_type: d.media_type,
                 bus_type: d.bus_type,
-                health_status: d.health_status,
+                health_status,
                 size_gb: d.size_gb,
                 temperature_c: d.temperature_c,
                 wear_percent: d.wear_percent,
@@ -262,6 +644,17 @@ if ($null -eq $disks) { Write-Output "[]" } else { ConvertTo-Json -Compress -Inp
                 unsafe_shutdowns,
                 media_errors,
                 trim_enabled: if is_ssd { trim_state } else { None },
+                health_percent,
+                data_source,
+                firmware_version: d.firmware_version.filter(|s| !s.is_empty()),
+                serial_number: d.serial_number.filter(|s| !s.is_empty()),
+                power_cycles,
+                available_spare_threshold,
+                critical_warning,
+                reallocated_sectors,
+                pending_sectors,
+                uncorrectable_sectors,
+                smart_attributes,
             }
         })
         .collect())
@@ -531,6 +924,9 @@ struct RawRamSlot {
     manufacturer: Option<String>,
     part_number: Option<String>,
     configured_voltage: Option<u32>,
+    data_width: Option<u32>,
+    total_width: Option<u32>,
+    serial_number: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -538,6 +934,7 @@ struct RawRamSlot {
 struct RawStaticRamPayload {
     slots: Vec<RawRamSlot>,
     total_slots: Option<u32>,
+    max_capacity_gb: Option<u64>,
     whea_error_count: Option<u32>,
 }
 
@@ -545,6 +942,7 @@ struct RawStaticRamPayload {
 struct StaticRamInfo {
     slots: Vec<RamSlotInfo>,
     total_slots: Option<u32>,
+    max_capacity_gb: Option<u64>,
     whea_error_count: u32,
 }
 
@@ -565,10 +963,15 @@ $sticks = @(Get-CimInstance Win32_PhysicalMemory -ErrorAction SilentlyContinue |
         manufacturer = ([string]$_.Manufacturer).Trim()
         partNumber = ([string]$_.PartNumber).Trim()
         configuredVoltage = if ($_.ConfiguredVoltage) { [uint32]$_.ConfiguredVoltage } else { $null }
+        dataWidth = if ($_.DataWidth) { [uint32]$_.DataWidth } else { $null }
+        totalWidth = if ($_.TotalWidth) { [uint32]$_.TotalWidth } else { $null }
+        serialNumber = ([string]$_.SerialNumber).Trim()
     }
 })
 $arr = @(Get-CimInstance Win32_PhysicalMemoryArray -ErrorAction SilentlyContinue)
 $totalSlots = ($arr | Measure-Object -Property MemoryDevices -Sum).Sum
+$maxKb = ($arr | Measure-Object -Property MaxCapacity -Sum).Sum
+$maxGb = if ($maxKb -and $maxKb -gt 0) { [uint64][math]::Round($maxKb / 1048576.0, 0) } else { $null }
 $wheaCount = 0
 try {
     $events = @(Get-WinEvent -FilterHashtable @{
@@ -583,6 +986,7 @@ try {
 [PSCustomObject]@{
     slots = $sticks
     totalSlots = if ($totalSlots -and $totalSlots -gt 0) { [uint32]$totalSlots } else { $null }
+    maxCapacityGb = $maxGb
     wheaErrorCount = [uint32]$wheaCount
 } | ConvertTo-Json -Depth 4 -Compress
 "#;
@@ -591,6 +995,7 @@ try {
         return StaticRamInfo {
             slots: Vec::new(),
             total_slots: None,
+            max_capacity_gb: None,
             whea_error_count: 0,
         };
     };
@@ -598,6 +1003,7 @@ try {
         return StaticRamInfo {
             slots: Vec::new(),
             total_slots: None,
+            max_capacity_gb: None,
             whea_error_count: 0,
         };
     };
@@ -620,7 +1026,8 @@ try {
                 })
                 .map(str::to_string)
                 .unwrap_or_else(|| format!("DIMM {}", idx + 1));
-            let speed_mhz = s.configured_clock_speed.filter(|&v| v > 0).or(s.speed.filter(|&v| v > 0));
+            let max_speed_mhz = s.speed.filter(|&v| v > 0);
+            let speed_mhz = s.configured_clock_speed.filter(|&v| v > 0).or(max_speed_mhz);
             let manufacturer = s
                 .manufacturer
                 .as_deref()
@@ -635,6 +1042,17 @@ try {
                 .filter(|v| !v.is_empty() && !v.eq_ignore_ascii_case("unknown"))
                 .map(str::to_string)
                 .unwrap_or_else(|| "-".into());
+            let serial_number = s
+                .serial_number
+                .as_deref()
+                .map(str::trim)
+                .filter(|v| {
+                    !v.is_empty()
+                        && !v.eq_ignore_ascii_case("unknown")
+                        && !v.eq_ignore_ascii_case("none")
+                        && *v != "00000000"
+                })
+                .map(str::to_string);
             RamSlotInfo {
                 device_locator: loc,
                 capacity_bytes: s.capacity.unwrap_or(0),
@@ -644,6 +1062,10 @@ try {
                 manufacturer,
                 part_number,
                 voltage_mv: s.configured_voltage.filter(|&v| v > 0),
+                max_speed_mhz,
+                data_width_bits: s.data_width.filter(|&v| v > 0),
+                total_width_bits: s.total_width.filter(|&v| v > 0),
+                serial_number,
             }
         })
         .collect();
@@ -651,6 +1073,7 @@ try {
     StaticRamInfo {
         slots,
         total_slots: payload.total_slots,
+        max_capacity_gb: payload.max_capacity_gb,
         whea_error_count: payload.whea_error_count.unwrap_or(0),
     }
 }
@@ -713,6 +1136,15 @@ pub fn get_ram_health(refresh: bool) -> Result<RamHealthReport, String> {
         .map(|s| s.memory_type.clone())
         .unwrap_or_else(|| "RAM".into());
 
+    let installed_physical_bytes: u64 = static_info.slots.iter().map(|s| s.capacity_bytes).sum();
+    let hardware_reserved_bytes = installed_physical_bytes.saturating_sub(mem.total_physical_bytes);
+    let ecc_enabled = static_info.slots.iter().any(|s| {
+        matches!((s.data_width_bits, s.total_width_bits), (Some(d), Some(t)) if t > d)
+    });
+    let xmp_likely_inactive = static_info.slots.iter().any(|s| {
+        matches!((s.speed_mhz, s.max_speed_mhz), (Some(cur), Some(max)) if max >= cur.saturating_add(200))
+    });
+
     Ok(RamHealthReport {
         total_physical_bytes: mem.total_physical_bytes,
         used_physical_bytes: mem.used_physical_bytes,
@@ -733,6 +1165,11 @@ pub fn get_ram_health(refresh: bool) -> Result<RamHealthReport, String> {
         pressure_level,
         whea_error_count: static_info.whea_error_count,
         slots: static_info.slots,
+        installed_physical_bytes,
+        hardware_reserved_bytes,
+        max_capacity_gb: static_info.max_capacity_gb,
+        ecc_enabled,
+        xmp_likely_inactive,
     })
 }
 
@@ -1409,9 +1846,38 @@ struct StaticBatteryInfo {
     name: String,
     power_plan: String,
     voltage_mv: Option<u32>,
+    design_voltage_mv: Option<u32>,
     design_capacity_mwh: Option<u64>,
     full_charge_capacity_mwh: Option<u64>,
     cycle_count: Option<u32>,
+    manufacturer: Option<String>,
+    chemistry: Option<String>,
+    serial_number: Option<String>,
+    data_source: String,
+}
+
+fn estimate_battery_minutes(
+    discharging: bool,
+    charging: bool,
+    remaining_mwh: Option<u64>,
+    full_mwh: Option<u64>,
+    discharge_mw: Option<u32>,
+    charge_mw: Option<u32>,
+) -> Option<u32> {
+    if discharging {
+        if let (Some(rem), Some(dmw)) = (remaining_mwh, discharge_mw) {
+            if dmw >= 500 && rem > 0 {
+                return Some(((rem.saturating_mul(60)) / (dmw as u64)).clamp(1, 1440) as u32);
+            }
+        }
+    } else if charging {
+        if let (Some(rem), Some(full), Some(cmw)) = (remaining_mwh, full_mwh, charge_mw) {
+            if cmw >= 500 && full > rem {
+                return Some((((full - rem).saturating_mul(60)) / (cmw as u64)).clamp(1, 600) as u32);
+            }
+        }
+    }
+    None
 }
 
 static STATIC_BATTERY_CACHE: OnceLock<Mutex<Option<StaticBatteryInfo>>> = OnceLock::new();
@@ -1450,6 +1916,13 @@ pub fn get_battery_health(refresh: bool) -> Result<BatteryHealthReport, String> 
                         power_watts: None,
                         drain_level: "ac".into(),
                         wear_history: Vec::new(),
+                        manufacturer: None,
+                        chemistry: None,
+                        serial_number: None,
+                        design_voltage_mv: None,
+                        estimated_runtime_mins: None,
+                        capacity_loss_mwh: None,
+                        data_source: "Win32 Power".into(),
                     });
                 }
                 if let Some(live) = crate::win_telemetry::get_battery_live_state_native() {
@@ -1464,8 +1937,10 @@ pub fn get_battery_health(refresh: bool) -> Result<BatteryHealthReport, String> 
                         } else {
                             None
                         };
+                        let is_discharging = live.discharging || discharge_mw.is_some();
+                        let is_charging = !is_discharging && (live.charging || charge_mw.is_some());
                         let (power_watts, drain_level, status) =
-                            if live.discharging || discharge_mw.is_some() {
+                            if is_discharging {
                                 if let Some(dmw) = discharge_mw {
                                     let w = ((dmw as f64 / 1000.0) * 100.0).round() / 100.0;
                                     let lvl = if w < 10.0 {
@@ -1479,7 +1954,7 @@ pub fn get_battery_health(refresh: bool) -> Result<BatteryHealthReport, String> 
                                 } else {
                                     (None, "normal".to_string(), "Discharging".to_string())
                                 }
-                            } else if live.charging || charge_mw.is_some() {
+                            } else if is_charging {
                                 if let Some(cmw) = charge_mw {
                                     let w = ((cmw as f64 / 1000.0) * 100.0).round() / 100.0;
                                     (Some(w as f32), "charging".to_string(), "Charging".to_string())
@@ -1498,12 +1973,29 @@ pub fn get_battery_health(refresh: bool) -> Result<BatteryHealthReport, String> 
                                 None
                             }
                         });
+                        let rem_cap = if live.remaining_capacity_mwh > 0 {
+                            Some(live.remaining_capacity_mwh)
+                        } else {
+                            None
+                        };
                         let health_percent = match (prev.design_capacity_mwh, full_cap) {
                             (Some(d), Some(f)) if d > 0 => {
                                 Some((((f as f64 / d as f64) * 1000.0).round() / 10.0) as f32)
                             }
                             _ => None,
                         };
+                        let capacity_loss_mwh = match (prev.design_capacity_mwh, full_cap) {
+                            (Some(d), Some(f)) if d >= f => Some(d - f),
+                            _ => None,
+                        };
+                        let estimated_runtime_mins = estimate_battery_minutes(
+                            is_discharging,
+                            is_charging,
+                            rem_cap,
+                            full_cap,
+                            discharge_mw,
+                            charge_mw,
+                        );
                         let wear_history =
                             record_and_load_battery_wear_history(health_percent, full_cap);
                         return Ok(BatteryHealthReport {
@@ -1519,14 +2011,21 @@ pub fn get_battery_health(refresh: bool) -> Result<BatteryHealthReport, String> 
                             discharge_rate_mw: discharge_mw,
                             charge_rate_mw: charge_mw,
                             voltage_mv: prev.voltage_mv,
-                            remaining_capacity_mwh: if live.remaining_capacity_mwh > 0 {
-                                Some(live.remaining_capacity_mwh)
-                            } else {
-                                None
-                            },
+                            remaining_capacity_mwh: rem_cap,
                             power_watts,
                             drain_level,
                             wear_history,
+                            manufacturer: prev.manufacturer.clone(),
+                            chemistry: prev.chemistry.clone(),
+                            serial_number: prev.serial_number.clone(),
+                            design_voltage_mv: prev.design_voltage_mv,
+                            estimated_runtime_mins,
+                            capacity_loss_mwh,
+                            data_source: if prev.data_source.is_empty() {
+                                "Win32 Power".into()
+                            } else {
+                                prev.data_source.clone()
+                            },
                         });
                     }
                 }
@@ -1572,6 +2071,13 @@ if ($null -eq $b) {{
 $design = $null
 $full = $null
 $cycles = $null
+$manufacturer = $null
+$chemistry = $null
+$serialNum = $null
+$designVoltMv = if ($b.DesignVoltage -and [uint32]$b.DesignVoltage -gt 0) {{ [uint32]$b.DesignVoltage }} else {{ $null }}
+$chemMap = @{{ 3="Lead Acid"; 4="NiCd"; 5="NiMH"; 6="Li-Ion"; 7="Zinc Air"; 8="Li-Poly" }}
+if ($b.Chemistry -and $chemMap.ContainsKey([int]$b.Chemistry)) {{ $chemistry = $chemMap[[int]$b.Chemistry] }}
+
 if (-not $skipXmlFallback) {{
     $staticData = Get-CimInstance -Namespace root\wmi -ClassName BatteryStaticData -ErrorAction SilentlyContinue | Select-Object -First 1
     $fullData = Get-CimInstance -Namespace root\wmi -ClassName BatteryFullChargedCapacity -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -1579,12 +2085,15 @@ if (-not $skipXmlFallback) {{
     $design = if ($staticData -and $staticData.DesignedCapacity -gt 0) {{ [uint64]$staticData.DesignedCapacity }} else {{ $null }}
     $full = if ($fullData -and $fullData.FullChargedCapacity -gt 0) {{ [uint64]$fullData.FullChargedCapacity }} else {{ $null }}
     $cycles = if ($cycleData -and $null -ne $cycleData.CycleCount -and [int]$cycleData.CycleCount -ge 0) {{ [uint32]$cycleData.CycleCount }} else {{ $null }}
+    if ($staticData -and $staticData.ManufactureName) {{ $manufacturer = ([string]$staticData.ManufactureName).Trim() }}
+    if ($staticData -and $staticData.SerialNumber) {{ $serialNum = ([string]$staticData.SerialNumber).Trim() }}
+    if ($staticData -and $staticData.Chemistry) {{ $chemistry = ([string]$staticData.Chemistry).Trim() }}
 }}
 
 $statusData = Get-CimInstance -Namespace root\wmi -ClassName BatteryStatus -ErrorAction SilentlyContinue | Select-Object -First 1
 
 # Fallback when WMI root\wmi\BatteryStaticData returns Generic failure (common on Lenovo/modern ACPI laptops)
-if (-not $skipXmlFallback -and ($null -eq $design -or $null -eq $full -or $null -eq $cycles)) {{
+if (-not $skipXmlFallback -and ($null -eq $design -or $null -eq $full -or $null -eq $cycles -or -not $manufacturer)) {{
     $xmlPath = Join-Path $env:TEMP ("mydevice-bat-" + $PID + "-" + [guid]::NewGuid().ToString("N") + ".xml")
     try {{
         & "$env:SystemRoot\System32\powercfg.exe" /batteryreport /xml /output $xmlPath 2>$null | Out-Null
@@ -1595,6 +2104,9 @@ if (-not $skipXmlFallback -and ($null -eq $design -or $null -eq $full -or $null 
                 if ($null -eq $design -and $batNode.DesignCapacity -match '^\d+$' -and [uint64]$batNode.DesignCapacity -gt 0) {{ $design = [uint64]$batNode.DesignCapacity }}
                 if ($null -eq $full -and $batNode.FullChargeCapacity -match '^\d+$' -and [uint64]$batNode.FullChargeCapacity -gt 0) {{ $full = [uint64]$batNode.FullChargeCapacity }}
                 if ($null -eq $cycles -and $batNode.CycleCount -match '^\d+$' -and [int]$batNode.CycleCount -ge 0) {{ $cycles = [uint32]$batNode.CycleCount }}
+                if (-not $manufacturer -and $batNode.Manufacturer) {{ $manufacturer = ([string]$batNode.Manufacturer).Trim() }}
+                if (-not $chemistry -and $batNode.Chemistry) {{ $chemistry = ([string]$batNode.Chemistry).Trim() }}
+                if (-not $serialNum -and $batNode.SerialNumber) {{ $serialNum = ([string]$batNode.SerialNumber).Trim() }}
             }}
         }}
     }} catch {{ }} finally {{
@@ -1660,6 +2172,11 @@ $obj = [PSCustomObject]@{{
     remainingCapacityMwh = $remMwh
     powerWatts = $watts
     drainLevel = $drainLevel
+    manufacturer = $manufacturer
+    chemistry = $chemistry
+    serialNumber = $serialNum
+    designVoltageMv = $designVoltMv
+    dataSource = "WMI + powercfg"
 }}
 $obj | ConvertTo-Json -Compress
 "#
@@ -1681,6 +2198,33 @@ $obj | ConvertTo-Json -Compress
             if report.cycle_count.is_none() {
                 report.cycle_count = prev.cycle_count;
             }
+            if report.manufacturer.is_none() {
+                report.manufacturer = prev.manufacturer;
+            }
+            if report.chemistry.is_none() {
+                report.chemistry = prev.chemistry;
+            }
+            if report.serial_number.is_none() {
+                report.serial_number = prev.serial_number;
+            }
+            if report.design_voltage_mv.is_none() {
+                report.design_voltage_mv = prev.design_voltage_mv;
+            }
+        }
+        // Normalize chemistry code/label
+        report.chemistry = report.chemistry.map(|c| {
+            let trimmed = c.trim();
+            match trimmed {
+                "LION" | "LI-ION" => "Li-Ion".into(),
+                "LiP" | "LIP" => "Li-Poly".into(),
+                _ => trimmed.to_string(),
+            }
+        }).filter(|c| !c.is_empty());
+        report.manufacturer = report.manufacturer.filter(|m| !m.trim().is_empty());
+        report.serial_number = report.serial_number.filter(|s| !s.trim().is_empty() && s.trim() != "0");
+
+        if report.data_source.is_empty() {
+            report.data_source = "Win32 Power".into();
         }
         // Cache static probe result (including probed = true) so subsequent polls take
         // the native powrprof.dll fast path (< 0.2ms, zero PowerShell).
@@ -1691,9 +2235,14 @@ $obj | ConvertTo-Json -Compress
                 name: report.name.clone(),
                 power_plan: report.power_plan.clone(),
                 voltage_mv: report.voltage_mv,
+                design_voltage_mv: report.design_voltage_mv,
                 design_capacity_mwh: report.design_capacity_mwh,
                 full_charge_capacity_mwh: report.full_charge_capacity_mwh,
                 cycle_count: report.cycle_count,
+                manufacturer: report.manufacturer.clone(),
+                chemistry: report.chemistry.clone(),
+                serial_number: report.serial_number.clone(),
+                data_source: report.data_source.clone(),
             });
         }
         if report.health_percent.is_none() {
@@ -1706,6 +2255,23 @@ $obj | ConvertTo-Json -Compress
                 }
             }
         }
+        report.capacity_loss_mwh = match (report.design_capacity_mwh, report.full_charge_capacity_mwh) {
+            (Some(d), Some(f)) if d >= f => Some(d - f),
+            _ => None,
+        };
+        let is_discharging = report.status.eq_ignore_ascii_case("discharging")
+            || report.drain_level == "eco"
+            || report.drain_level == "normal"
+            || report.drain_level == "heavy";
+        let is_charging = !is_discharging && report.drain_level == "charging";
+        report.estimated_runtime_mins = estimate_battery_minutes(
+            is_discharging,
+            is_charging,
+            report.remaining_capacity_mwh,
+            report.full_charge_capacity_mwh,
+            report.discharge_rate_mw,
+            report.charge_rate_mw,
+        );
         report.wear_history = record_and_load_battery_wear_history(
             report.health_percent,
             report.full_charge_capacity_mwh,
@@ -1717,9 +2283,14 @@ $obj | ConvertTo-Json -Compress
             name: report.name.clone(),
             power_plan: report.power_plan.clone(),
             voltage_mv: None,
+            design_voltage_mv: None,
             design_capacity_mwh: None,
             full_charge_capacity_mwh: None,
             cycle_count: None,
+            manufacturer: None,
+            chemistry: None,
+            serial_number: None,
+            data_source: "Win32 Power".into(),
         });
     }
 
@@ -1742,10 +2313,12 @@ struct RawGpuItem {
     driver_date: Option<String>,
     driver_age_days: Option<i64>,
     vram_mb: Option<u64>,
+    video_processor: Option<String>,
     width: Option<u32>,
     height: Option<u32>,
     current_refresh_hz: Option<u32>,
     max_refresh_hz: Option<u32>,
+    bits_per_pixel: Option<u32>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1754,6 +2327,11 @@ struct RawThermalGpuPayload {
     cpu_name: Option<String>,
     cpu_base_mhz: Option<u32>,
     cpu_current_mhz: Option<u32>,
+    cpu_cores: Option<u32>,
+    cpu_threads: Option<u32>,
+    cpu_l2_kb: Option<u64>,
+    cpu_l3_kb: Option<u64>,
+    virtualization_enabled: Option<bool>,
     adapters: Vec<RawGpuItem>,
 }
 
@@ -1778,16 +2356,23 @@ $adapters = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinu
         driverDate = $dDate
         driverAgeDays = $dAge
         vramMb = $vram
+        videoProcessor = if ($_.VideoProcessor) { ([string]$_.VideoProcessor).Trim() } else { $null }
         width = if ($_.CurrentHorizontalResolution) { [uint32]$_.CurrentHorizontalResolution } else { [uint32]0 }
         height = if ($_.CurrentVerticalResolution) { [uint32]$_.CurrentVerticalResolution } else { [uint32]0 }
         currentRefreshHz = if ($_.CurrentRefreshRate) { [uint32]$_.CurrentRefreshRate } else { [uint32]0 }
         maxRefreshHz = if ($_.MaxRefreshRate) { [uint32]$_.MaxRefreshRate } else { [uint32]0 }
+        bitsPerPixel = if ($_.CurrentBitsPerPixel) { [uint32]$_.CurrentBitsPerPixel } else { $null }
     }
 })
 [PSCustomObject]@{
     cpuName = if ($cpu) { [string]$cpu.Name } else { "" }
     cpuBaseMhz = if ($cpu -and $cpu.MaxClockSpeed) { [uint32]$cpu.MaxClockSpeed } else { $null }
     cpuCurrentMhz = if ($cpu -and $cpu.CurrentClockSpeed) { [uint32]$cpu.CurrentClockSpeed } else { $null }
+    cpuCores = if ($cpu -and $cpu.NumberOfCores) { [uint32]$cpu.NumberOfCores } else { $null }
+    cpuThreads = if ($cpu -and $cpu.NumberOfLogicalProcessors) { [uint32]$cpu.NumberOfLogicalProcessors } else { $null }
+    cpuL2Kb = if ($cpu -and $cpu.L2CacheSize) { [uint64]$cpu.L2CacheSize } else { $null }
+    cpuL3Kb = if ($cpu -and $cpu.L3CacheSize) { [uint64]$cpu.L3CacheSize } else { $null }
+    virtualizationEnabled = if ($cpu -and $null -ne $cpu.VirtualizationFirmwareEnabled) { [bool]$cpu.VirtualizationFirmwareEnabled } else { $null }
     adapters = $adapters
 } | ConvertTo-Json -Depth 4 -Compress
 "#;
@@ -1799,6 +2384,9 @@ $adapters = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinu
     let mut gpus = Vec::new();
     let mut displays = Vec::new();
     let reg_vram = crate::win_telemetry::get_all_gpu_registry_vram_mb();
+    let shared_vram_mb = get_memory_counters_native()
+        .map(|m| m.total_physical_bytes / (2 * 1024 * 1024))
+        .filter(|&v| v > 0);
 
     for a in raw.adapters {
         let name = a.name.unwrap_or_default().trim().to_string();
@@ -1833,6 +2421,8 @@ $adapters = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinu
                 driver_age_days: age_days,
                 is_outdated: is_driver_outdated(age_days),
                 vram_mb,
+                shared_vram_mb,
+                video_processor: a.video_processor.filter(|s| !s.is_empty()),
             });
         }
         let width = a.width.unwrap_or(0);
@@ -1847,6 +2437,7 @@ $adapters = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinu
                 current_refresh_hz: cur_hz,
                 max_refresh_hz: max_hz,
                 can_increase_hz: can_increase_refresh_rate(cur_hz, max_hz),
+                bits_per_pixel: a.bits_per_pixel.filter(|&v| v > 0),
             });
         }
     }
@@ -1857,6 +2448,11 @@ $adapters = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinu
         cpu_current_mhz: raw.cpu_current_mhz.filter(|&v| v > 0),
         gpus,
         displays,
+        cpu_cores: raw.cpu_cores.filter(|&v| v > 0),
+        cpu_threads: raw.cpu_threads.filter(|&v| v > 0),
+        cpu_l2_kb: raw.cpu_l2_kb.filter(|&v| v > 0),
+        cpu_l3_kb: raw.cpu_l3_kb.filter(|&v| v > 0),
+        virtualization_enabled: raw.virtualization_enabled,
     })
 }
 
@@ -3627,6 +4223,109 @@ GUID des Energieschemas: 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c  (Höchstleistung)
         assert!(!plans[1].is_active);
         assert_eq!(plans[2].guid, "a1841308-3541-4fab-bc81-f71556f20b4a");
         assert_eq!(plans[2].name, "省電力");
+    }
+
+    #[test]
+    fn computes_nvme_health_score_and_attrs_accurately() {
+        let (hp, attrs) = compute_disk_health_score_and_attrs(
+            "NVMe Native",
+            true,
+            Some(39),
+            Some(3),
+            Some(1842),
+            Some(612),
+            Some(100),
+            Some(10),
+            Some(0),
+            Some(18),
+            Some(0),
+            None,
+            None,
+            None,
+        );
+        assert_eq!(hp, Some(97));
+        assert!(attrs.iter().any(|a| a.id == "0x00" && a.status == "ok"));
+        assert!(attrs.iter().any(|a| a.id == "0x05" && a.value == "3%"));
+
+        let (hp_warn, _) = compute_disk_health_score_and_attrs(
+            "NVMe Native",
+            true,
+            Some(55),
+            Some(5),
+            Some(2000),
+            Some(800),
+            Some(8),
+            Some(10),
+            Some(1),
+            Some(20),
+            Some(3),
+            None,
+            None,
+            None,
+        );
+        assert_eq!(hp_warn, Some(30));
+    }
+
+    #[test]
+    fn computes_ata_hdd_health_score_with_bad_sectors() {
+        let (hp, attrs) = compute_disk_health_score_and_attrs(
+            "ATA S.M.A.R.T.",
+            false,
+            Some(36),
+            None,
+            Some(8420),
+            Some(1234),
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(2), // -12
+            Some(1), // -10
+            Some(0), // 0
+        );
+        assert_eq!(hp, Some(78));
+        assert!(attrs.iter().any(|a| a.id == "0x05" && a.status == "warn"));
+        assert!(attrs.iter().any(|a| a.id == "0xC5" && a.status == "warn"));
+        assert!(attrs.iter().any(|a| a.id == "0xC6" && a.status == "ok"));
+    }
+
+    #[test]
+    fn wmi_fallback_never_fakes_100_percent_when_wear_unknown() {
+        let (hp, attrs) = compute_disk_health_score_and_attrs(
+            "Windows WMI",
+            false,
+            Some(35),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
+        assert_eq!(hp, None);
+        assert!(attrs.is_empty());
+    }
+
+    #[test]
+    fn estimates_battery_runtime_safely() {
+        assert_eq!(
+            estimate_battery_minutes(true, false, Some(30_000), Some(50_000), Some(15_000), None),
+            Some(120)
+        );
+        assert_eq!(
+            estimate_battery_minutes(false, true, Some(30_000), Some(50_000), None, Some(20_000)),
+            Some(60)
+        );
+        assert_eq!(
+            estimate_battery_minutes(true, false, Some(30_000), Some(50_000), Some(0), None),
+            None
+        );
     }
 
     #[test]

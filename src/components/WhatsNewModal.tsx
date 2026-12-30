@@ -11,6 +11,96 @@ interface WhatsNewModalProps {
   onClose: () => void;
 }
 
+type ReleaseNoteBlock =
+  | { kind: "section"; text: string }
+  | { kind: "item"; text: string };
+
+function parseReleaseNotes(raw: string): ReleaseNoteBlock[] {
+  const blocks: ReleaseNoteBlock[] = [];
+  for (const rawLine of raw.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || /^##\s+/.test(line) || line.startsWith("[")) continue;
+    if (/^###\s+/.test(line)) {
+      const heading = line.replace(/^###\s+/, "").trim();
+      if (heading) blocks.push({ kind: "section", text: heading });
+      continue;
+    }
+    const itemText = line.replace(/^[-*]\s+/, "").trim();
+    if (itemText) blocks.push({ kind: "item", text: itemText });
+  }
+  return blocks;
+}
+
+function renderInlineCodeAndItalic(text: string, keyPrefix: string): React.ReactNode[] {
+  const nodes: React.ReactNode[] = [];
+  const regex = /(`[^`]+`|\*[^*]+\*)/g;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  let part = 0;
+
+  while ((match = regex.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      nodes.push(text.slice(lastIndex, match.index));
+    }
+    const token = match[0];
+    if (token.startsWith("`") && token.endsWith("`")) {
+      nodes.push(
+        <code
+          key={`${keyPrefix}-c-${part++}`}
+          className="px-1 py-[0.5px] rounded-[3px] bg-[var(--ind-rail)] border border-[var(--ind-line)] ind-mono text-[10.5px] text-[var(--ind-ink)]"
+        >
+          {token.slice(1, -1)}
+        </code>
+      );
+    } else if (token.startsWith("*") && token.endsWith("*")) {
+      nodes.push(
+        <em key={`${keyPrefix}-i-${part++}`} className="italic">
+          {token.slice(1, -1)}
+        </em>
+      );
+    }
+    lastIndex = match.index + token.length;
+  }
+  if (lastIndex < text.length) {
+    nodes.push(text.slice(lastIndex));
+  }
+  return nodes;
+}
+
+function renderInlineMarkdown(text: string, keyPrefix = "rn"): React.ReactNode[] {
+  const nodes: React.ReactNode[] = [];
+  const boldRegex = /\*\*((?:(?!\*\*).)+)\*\*/g;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  let part = 0;
+
+  while ((match = boldRegex.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      nodes.push(
+        ...renderInlineCodeAndItalic(
+          text.slice(lastIndex, match.index),
+          `${keyPrefix}-p-${part++}`
+        )
+      );
+    }
+    nodes.push(
+      <strong
+        key={`${keyPrefix}-b-${part++}`}
+        className="font-bold text-[var(--ind-ink)]"
+      >
+        {renderInlineCodeAndItalic(match[1], `${keyPrefix}-bi-${part}`)}
+      </strong>
+    );
+    lastIndex = match.index + match[0].length;
+  }
+  if (lastIndex < text.length) {
+    nodes.push(
+      ...renderInlineCodeAndItalic(text.slice(lastIndex), `${keyPrefix}-tail`)
+    );
+  }
+  return nodes;
+}
+
 export const WhatsNewModal: React.FC<WhatsNewModalProps> = ({
   open,
   version,
@@ -32,15 +122,22 @@ export const WhatsNewModal: React.FC<WhatsNewModalProps> = ({
   if (!open) return null;
 
   const trimmedNotes = (customNotes ?? "").trim();
-  const parsedNoteLines = trimmedNotes
-    ? trimmedNotes
-        .split(/\r?\n/)
-        .map((line) => line.replace(/^[-*#]+\s*/, "").trim())
-        .filter((line) => line.length > 0 && !line.startsWith("["))
-    : [];
+  const parsedNoteBlocks = trimmedNotes ? parseReleaseNotes(trimmedNotes) : [];
 
   const defaultHighlights = en
     ? [
+        {
+          title: "Deep Hardware Health Diagnostics (v3.5.0)",
+          desc: "Fixed NVMe Log Page 0x02 priority and added raw ATA S.M.A.R.T. parsing with honest health scoring (no fake 100% when wear is unavailable) and collapsible S.M.A.R.T. tables. Expanded Battery (manufacturer, chemistry, design voltage, capacity loss), RAM (hardware reserved, max capacity/speed, ECC & XMP hints), Thermal/GPU (cores/threads, cache, VT-x/AMD-V, shared VRAM), and Stability explanations.",
+        },
+        {
+          title: "Redesigned Help & Guide Center (v3.5.0)",
+          desc: "Rebuilt HelpPage in the clean MyDevice instrument style with 4 tabs (Start Guide, FAQ & Solutions, Live Shortcuts, About & Version), instant FAQ search, live synced shortcuts linking to Settings, and anonymized system info copy.",
+        },
+        {
+          title: "Smarter Startup & Scheduled Tasks Control (v3.5.0)",
+          desc: "Added Windows Task Manager-compatible Enable/Disable toggles (StartupApproved) so apps stay disabled without re-adding themselves, MSIX/Microsoft Store & HKCU\\WOW6432Node startup scanning, non-Microsoft Scheduled Tasks toggle & filter chips, and formatted Markdown release notes.",
+        },
         {
           title: "Reliable Custom Keyboard Shortcuts (v3.4.2)",
           desc: "Global shortcuts now register independently so a conflict with another app never blocks your other bindings, with live ACTIVE/CONFLICT badges. Fixed Shift+Number/Symbol recording via physical key codes (e.code), paused global hotkeys while recording, moved in-app shortcuts to capture phase, and synced Titlebar/Sidebar shortcut labels.",
@@ -99,6 +196,18 @@ export const WhatsNewModal: React.FC<WhatsNewModalProps> = ({
         },
       ]
     : [
+        {
+          title: "Diagnostik Kesehatan Hardware Mendalam (v3.5.0)",
+          desc: "Memperbaiki prioritas pembacaan NVMe Log Page 0x02 dan menambahkan pembacaan raw ATA S.M.A.R.T. dengan skor kesehatan jujur (tidak lagi memalsukan 100% saat data keausan tidak tersedia) serta tabel S.M.A.R.T. yang bisa dibuka-tutup. Memperkaya detail Baterai, RAM (reserved, kapasitas/kecepatan maks, ECC & indikasi XMP), Thermal/GPU (core/thread, cache, VT-x/AMD-V, shared VRAM), dan penjelasan Stabilitas.",
+        },
+        {
+          title: "Perombakan Pusat Bantuan & Panduan (v3.5.0)",
+          desc: "Halaman Bantuan dirancang ulang selaras dengan gaya instrumen MyDevice dalam 4 tab (Panduan, FAQ & Solusi, Pintasan Live, Tentang & Versi), lengkap dengan pencarian FAQ instan, tautan ke Pengaturan Pintasan, dan salin info sistem tersamarkan.",
+        },
+        {
+          title: "Kontrol Startup & Scheduled Tasks Lebih Cerdas (v3.5.0)",
+          desc: "Menambahkan toggle Aktifkan/Nonaktifkan yang kompatibel dengan Windows Task Manager (StartupApproved) agar aplikasi tidak otomatis muncul lagi saat dihapus, pemindaian Startup Store/MSIX & HKCU\\WOW6432Node, toggle & filter Scheduled Tasks non-Microsoft, serta perenderan Markdown rapi di modal What's New.",
+        },
         {
           title: "Perbaikan Pintasan Keyboard Kustom (v3.4.2)",
           desc: "Pintasan global kini didaftarkan satu per satu agar bentrok dengan aplikasi lain tidak menggagalkan pintasan lainnya, lengkap dengan status AKTIF/BENTROK langsung. Perekaman Shift+Angka/Simbol diperbaiki memakai e.code, pintasan global dijeda sementara saat merekam, listener in-app memakai capture phase, dan label Titlebar/Sidebar tersinkron otomatis.",
@@ -204,24 +313,39 @@ export const WhatsNewModal: React.FC<WhatsNewModalProps> = ({
 
         {/* Body */}
         <div className="px-5 py-4 max-h-80 overflow-y-auto space-y-2">
-          {parsedNoteLines.length > 0
-            ? parsedNoteLines.slice(0, 18).map((line, i) => (
-                <div
-                  key={i}
-                  className="ind-mod px-3 py-2 flex items-start gap-2.5 text-[12px] text-[var(--ind-ink-2)] leading-relaxed"
-                  style={{
-                    borderLeft: `2px solid ${
-                      i === 0 ? "var(--accent-hex)" : "var(--ind-line-strong)"
-                    }`,
-                  }}
-                >
-                  <CheckCircle2
-                    className="w-3.5 h-3.5 shrink-0 mt-0.5"
-                    style={{ color: "var(--ind-ok)" }}
-                  />
-                  <span>{line}</span>
-                </div>
-              ))
+          {parsedNoteBlocks.length > 0
+            ? parsedNoteBlocks.slice(0, 24).map((block, i) =>
+                block.kind === "section" ? (
+                  <div
+                    key={i}
+                    className={`flex items-center gap-2 ind-mono text-[10px] font-bold uppercase tracking-[0.08em] ${
+                      i > 0 ? "pt-2" : ""
+                    }`}
+                    style={{ color: "var(--accent-hex)" }}
+                  >
+                    <span className="shrink-0">{block.text}</span>
+                    <span className="flex-1 h-px bg-[var(--ind-line)]" />
+                  </div>
+                ) : (
+                  <div
+                    key={i}
+                    className="ind-mod px-3 py-2 flex items-start gap-2.5 text-[12px] text-[var(--ind-ink-2)] leading-relaxed"
+                    style={{
+                      borderLeft: `2px solid ${
+                        i <= 1 ? "var(--accent-hex)" : "var(--ind-line-strong)"
+                      }`,
+                    }}
+                  >
+                    <CheckCircle2
+                      className="w-3.5 h-3.5 shrink-0 mt-0.5"
+                      style={{ color: "var(--ind-ok)" }}
+                    />
+                    <span className="min-w-0 break-words">
+                      {renderInlineMarkdown(block.text, `blk-${i}`)}
+                    </span>
+                  </div>
+                )
+              )
             : defaultHighlights.map((item, i) => (
                 <div
                   key={i}

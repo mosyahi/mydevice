@@ -96,12 +96,16 @@ export const api = {
 
   runSecurityAudit: () => invoke<SecurityAuditReport>("run_security_audit"),
   getStartupItems: () => invoke<StartupItem[]>("get_startup_items"),
+  setStartupItemEnabled: (id: string, enabled: boolean) =>
+    invoke<string>("set_startup_item_enabled", { id, enabled }),
   deleteStartupItem: (id: string) => invoke<string>("delete_startup_item", { id }),
   getNetworkConnections: () => invoke<NetworkConnection[]>("get_network_connections"),
   scanSuspiciousProcesses: () => invoke<SuspiciousProcess[]>("scan_suspicious_processes"),
   runActiveShieldScan: (config: ActiveShieldConfig, manualScan = false) =>
     invoke<ActiveShieldScanResult>("run_active_shield_scan", { config, manualScan }),
   getScheduledTasks: () => invoke<ScheduledTaskItem[]>("get_scheduled_tasks"),
+  setScheduledTaskEnabled: (taskPath: string, taskName: string, enabled: boolean) =>
+    invoke<string>("set_scheduled_task_enabled", { taskPath, taskName, enabled }),
   getPrivacyAccess: () => invoke<PrivacyAccessEntry[]>("get_privacy_access"),
   getNetworkDiagnostics: () => invoke<NetworkDiagnostics>("get_network_diagnostics"),
   getSystemEvents: () => invoke<SystemEventItem[]>("get_system_events"),

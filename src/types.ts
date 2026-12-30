@@ -176,6 +176,8 @@ export interface StartupItem {
   location: string;
   scope: string;
   canDelete: boolean;
+  enabled: boolean;
+  canToggle: boolean;
   impact: "High" | "Medium" | "Low";
   impactReason: string;
 }
@@ -296,6 +298,16 @@ export interface HardwareSpec {
   audioDevices?: string[];
 }
 
+export interface SmartAttributeItem {
+  id: string;
+  name: string;
+  value: string;
+  threshold: string;
+  status: "ok" | "warn" | "bad" | "info" | string;
+  hintId: string;
+  hintEn: string;
+}
+
 export interface DiskHealthInfo {
   friendlyName: string;
   mediaType: string;
@@ -313,6 +325,17 @@ export interface DiskHealthInfo {
   unsafeShutdowns?: number | null;
   mediaErrors?: number | null;
   trimEnabled?: boolean | null;
+  healthPercent?: number | null;
+  dataSource?: string;
+  firmwareVersion?: string | null;
+  serialNumber?: string | null;
+  powerCycles?: number | null;
+  availableSpareThreshold?: number | null;
+  criticalWarning?: number | null;
+  reallocatedSectors?: number | null;
+  pendingSectors?: number | null;
+  uncorrectableSectors?: number | null;
+  smartAttributes?: SmartAttributeItem[];
 }
 
 export interface PowerPlanInfo {
@@ -374,6 +397,13 @@ export interface BatteryHealthReport {
   powerWatts?: number | null;
   drainLevel?: "eco" | "normal" | "heavy" | "charging" | "ac" | string;
   wearHistory?: BatteryWearPoint[];
+  manufacturer?: string | null;
+  chemistry?: string | null;
+  serialNumber?: string | null;
+  designVoltageMv?: number | null;
+  estimatedRuntimeMins?: number | null;
+  capacityLossMwh?: number | null;
+  dataSource?: string;
 }
 
 export interface ActionResponse {
@@ -430,6 +460,10 @@ export interface RamSlotInfo {
   manufacturer: string;
   partNumber: string;
   voltageMv: number | null;
+  maxSpeedMhz?: number | null;
+  dataWidthBits?: number | null;
+  totalWidthBits?: number | null;
+  serialNumber?: string | null;
 }
 
 export interface RamHealthReport {
@@ -452,6 +486,11 @@ export interface RamHealthReport {
   pressureLevel: "normal" | "moderate" | "high" | string;
   wheaErrorCount: number;
   slots: RamSlotInfo[];
+  installedPhysicalBytes?: number;
+  hardwareReservedBytes?: number;
+  maxCapacityGb?: number | null;
+  eccEnabled?: boolean;
+  xmpLikelyInactive?: boolean;
 }
 
 export interface GpuDriverInfo {
@@ -461,6 +500,8 @@ export interface GpuDriverInfo {
   driverAgeDays: number | null;
   isOutdated: boolean;
   vramMb: number | null;
+  sharedVramMb?: number | null;
+  videoProcessor?: string | null;
 }
 
 export interface DisplayModeInfo {
@@ -470,6 +511,7 @@ export interface DisplayModeInfo {
   currentRefreshHz: number;
   maxRefreshHz: number;
   canIncreaseHz: boolean;
+  bitsPerPixel?: number | null;
 }
 
 export interface ThermalGpuHealthReport {
@@ -478,6 +520,11 @@ export interface ThermalGpuHealthReport {
   cpuCurrentMhz: number | null;
   gpus: GpuDriverInfo[];
   displays: DisplayModeInfo[];
+  cpuCores?: number | null;
+  cpuThreads?: number | null;
+  cpuL2Kb?: number | null;
+  cpuL3Kb?: number | null;
+  virtualizationEnabled?: boolean | null;
 }
 
 export interface CrashingAppSummary {

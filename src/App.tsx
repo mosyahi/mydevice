@@ -247,6 +247,7 @@ export default function App() {
   const [storageSubTab, setStorageSubTab] = useState<"cleaner" | "analyzer" | "duplicates" | "devjunk" | "locks" | "apps">("cleaner");
   const [securitySubTab, setSecuritySubTab] = useState<"audit" | "watchdog" | "firewall" | "dns" | "lan" | "threats" | "privacy" | "startup" | "network" | "events" | "scanner">("audit");
   const [toolsSubTab, setToolsSubTab] = useState<"power" | "booster" | "utils" | "privacy">("power");
+  const [settingsSubTab, setSettingsSubTab] = useState<"general" | "startup" | "shortcuts" | "widget" | "alerts" | "data">("general");
 
   const handleNavigate = useCallback((tab: NavTab, subTab?: string) => {
     setActiveTab(tab);
@@ -258,6 +259,8 @@ export default function App() {
       setSecuritySubTab(subTab as "audit" | "watchdog" | "firewall" | "dns" | "lan" | "threats" | "privacy" | "startup" | "network" | "events" | "scanner");
     } else if (tab === "tools" && subTab) {
       setToolsSubTab(subTab as "power" | "booster" | "utils" | "privacy");
+    } else if (tab === "settings" && subTab) {
+      setSettingsSubTab(subTab as "general" | "startup" | "shortcuts" | "widget" | "alerts" | "data");
     }
   }, []);
   const [showPalette, setShowPalette] = useState(false);
@@ -1895,6 +1898,15 @@ export default function App() {
               {activeTab === "help" && (
                 <HelpPage
                   language={settings.language}
+                  appVersion={appVersion}
+                  shortcuts={settings.shortcuts}
+                  globalShortcutErrors={globalShortcutErrors}
+                  osVersion={snapshot?.osVersion}
+                  cpuBrand={snapshot?.cpuBrand}
+                  isAdmin={snapshot?.isAdmin}
+                  onNavigate={handleNavigate}
+                  onOpenSettingsShortcuts={() => handleNavigate("settings", "shortcuts")}
+                  onOpenWhatsNew={() => setShowWhatsNewModal(true)}
                   onToast={pushToast}
                   onCheckAutoUpdater={checkForUpdates}
                 />
@@ -1903,6 +1915,7 @@ export default function App() {
                 <SettingsPage
                   settings={settings}
                   snapshot={snapshot}
+                  initialTab={settingsSubTab}
                   globalShortcutErrors={globalShortcutErrors}
                   onChange={updateSettings}
                   onResetDefaults={() => {

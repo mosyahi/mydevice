@@ -27,7 +27,7 @@ use std::os::windows::process::CommandExt;
 #[cfg(windows)]
 use winreg::enums::*;
 #[cfg(windows)]
-use winreg::RegKey;
+use winreg::{RegKey, RegValue};
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -798,14 +798,109 @@ fn estimate_startup_impact(name: &str, command: &str) -> (String, String) {
     ("Low".into(), tr("Utilitas ringan", "Lightweight utility").into())
 }
 
+pub(crate) fn startup_approved_bytes(enabled: bool) -> Vec<u8> {
+    vec![
+        if enabled { 0x02 } else { 0x03 },
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ]
+}
+
+pub(crate) fn is_startup_approved_disabled_bytes(bytes: &[u8]) -> bool {
+    // Windows Task Manager marks disabled startup entries with an odd first byte (0x03, 0x07, etc.)
+    bytes.first().map(|&b| b % 2 == 1).unwrap_or(false)
+}
+
+pub(crate) fn friendly_uwp_package_name(pkg_family: &str, task_id: &str) -> String {
+    let base = pkg_family
+        .rsplit_once('_')
+        .map(|(left, _)| left)
+        .unwrap_or(pkg_family)
+        .trim();
+    if base.is_empty() {
+        return task_id.to_string();
+    }
+    let parts: Vec<&str> = base.split('.').filter(|s| !s.is_empty()).collect();
+    if parts.is_empty() {
+        return task_id.to_string();
+    }
+    let last = parts[parts.len() - 1];
+    if parts.len() >= 2
+        && (last.eq_ignore_ascii_case("app") || last.eq_ignore_ascii_case("desktop"))
+    {
+        parts[parts.len() - 2].to_string()
+    } else {
+        last.to_string()
+    }
+}
+
+pub(crate) fn validate_scheduled_task_target(
+    task_path: &str,
+    task_name: &str,
+) -> Result<String, String> {
+    let path = task_path.trim();
+    let name = task_name.trim();
+    if path.is_empty() || name.is_empty() {
+        return Err(tr(
+            "Path atau nama Scheduled Task tidak boleh kosong.",
+            "Scheduled Task path or name cannot be empty.",
+        )
+        .into());
+    }
+    let has_bad_chars = |s: &str| {
+        s.chars().any(|c| c.is_control() || c == '"' || c == '%') || s.contains("..")
+    };
+    if has_bad_chars(path) || has_bad_chars(name) {
+        return Err(tr(
+            "Ditolak demi keamanan: path atau nama Scheduled Task mengandung karakter tidak valid.",
+            "Rejected for security: Scheduled Task path or name contains invalid characters.",
+        )
+        .into());
+    }
+    if name.contains('\\') || name.contains('/') {
+        return Err(tr(
+            "Ditolak demi keamanan: nama Scheduled Task tidak boleh mengandung slash.",
+            "Rejected for security: Scheduled Task name must not contain slashes.",
+        )
+        .into());
+    }
+    if !path.starts_with('\\') {
+        return Err(tr(
+            "Ditolak demi keamanan: path Scheduled Task harus diawali '\\'.",
+            "Rejected for security: Scheduled Task path must start with '\\'.",
+        )
+        .into());
+    }
+    let normalized_path = if path.ends_with('\\') {
+        path.to_string()
+    } else {
+        format!("{}\\", path)
+    };
+    let lower = normalized_path.to_ascii_lowercase();
+    if lower.starts_with(r"\microsoft\windows\") || lower.starts_with(r"\microsoft\office\") {
+        return Err(tr(
+            "Ditolak demi keamanan: task sistem Microsoft Windows/Office tidak boleh diubah.",
+            "Rejected for security: Microsoft Windows/Office system tasks cannot be modified.",
+        )
+        .into());
+    }
+    Ok(format!("{}{}", normalized_path, name))
+}
+
 #[cfg(windows)]
 fn is_startup_disabled_in_taskmgr(hive: winreg::HKEY, approved_subkey: &str, name: &str) -> bool {
     if let Ok(key) = RegKey::predef(hive).open_subkey(approved_subkey) {
         if let Ok(raw) = key.get_raw_value(name) {
-            if let Some(&first) = raw.bytes.first() {
-                // Windows Task Manager marks disabled startup entries with an odd first byte (0x03, 0x07, etc.)
-                return first % 2 == 1;
-            }
+            return is_startup_approved_disabled_bytes(&raw.bytes);
         }
     }
     false
@@ -823,6 +918,14 @@ pub fn list_startup_items() -> Vec<StartupItem> {
                 "Software\\Microsoft\\Windows\\CurrentVersion\\Run",
                 "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run",
                 "HKCU\\...\\Run",
+                "User",
+                true,
+            ),
+            (
+                HKEY_CURRENT_USER,
+                "Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Run",
+                "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run32",
+                "HKCU\\WOW6432Node\\...\\Run",
                 "User",
                 true,
             ),
@@ -847,9 +950,7 @@ pub fn list_startup_items() -> Vec<StartupItem> {
         for (hive, subkey, approved_key, loc_label, scope, can_delete) in reg_sources {
             if let Ok(key) = RegKey::predef(hive).open_subkey(subkey) {
                 for (name, val) in key.enum_values().flatten() {
-                    if is_startup_disabled_in_taskmgr(hive, approved_key, &name) {
-                        continue;
-                    }
+                    let enabled = !is_startup_disabled_in_taskmgr(hive, approved_key, &name);
                     let cmd = val.to_string();
                     let (impact, impact_reason) = estimate_startup_impact(&name, &cmd);
                     let id = format!("REG|{}|{}|{}", scope, subkey, name);
@@ -860,6 +961,8 @@ pub fn list_startup_items() -> Vec<StartupItem> {
                         location: loc_label.to_string(),
                         scope: scope.to_string(),
                         can_delete,
+                        enabled,
+                        can_toggle: can_delete,
                         impact,
                         impact_reason,
                     });
@@ -892,20 +995,20 @@ pub fn list_startup_items() -> Vec<StartupItem> {
                         continue;
                     }
                     #[cfg(windows)]
-                    {
+                    let enabled = {
                         let hive = if scope == "User Folder" {
                             HKEY_CURRENT_USER
                         } else {
                             HKEY_LOCAL_MACHINE
                         };
-                        if is_startup_disabled_in_taskmgr(
+                        !is_startup_disabled_in_taskmgr(
                             hive,
                             "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\StartupFolder",
                             &fname,
-                        ) {
-                            continue;
-                        }
-                    }
+                        )
+                    };
+                    #[cfg(not(windows))]
+                    let enabled = true;
                     let full = path.to_string_lossy().to_string();
                     let (impact, impact_reason) = estimate_startup_impact(&fname, &full);
                     items.push(StartupItem {
@@ -915,9 +1018,51 @@ pub fn list_startup_items() -> Vec<StartupItem> {
                         location: folder.clone(),
                         scope: scope.to_string(),
                         can_delete,
+                        enabled,
+                        can_toggle: can_delete,
                         impact,
                         impact_reason,
                     });
+                }
+            }
+        }
+    }
+
+    // Microsoft Store / MSIX / UWP Startup Tasks
+    #[cfg(windows)]
+    {
+        let uwp_root_path = r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\SystemAppData";
+        if let Ok(uwp_root) = RegKey::predef(HKEY_CURRENT_USER).open_subkey(uwp_root_path) {
+            for pkg_family in uwp_root.enum_keys().flatten() {
+                if let Ok(pkg_key) = uwp_root.open_subkey(&pkg_family) {
+                    for task_id in pkg_key.enum_keys().flatten() {
+                        if let Ok(sub) = pkg_key.open_subkey(&task_id) {
+                            let Ok(state) = sub.get_value::<u32, _>("State") else {
+                                continue;
+                            };
+                            if state > 4 || sub.get_value::<u32, _>("UserEnabledStartupOnce").is_err() {
+                                continue;
+                            }
+                            let enabled = state == 2 || state == 4;
+                            let can_toggle = matches!(state, 0 | 1 | 2);
+                            let display_name = friendly_uwp_package_name(&pkg_family, &task_id);
+                            let cmd = format!("Store Task: {} ({})", task_id, pkg_family);
+                            let (impact, impact_reason) =
+                                estimate_startup_impact(&display_name, &cmd);
+                            items.push(StartupItem {
+                                id: format!("UWP|{}|{}", pkg_family, task_id),
+                                name: display_name,
+                                command: cmd,
+                                location: "MSIX / Store Startup".to_string(),
+                                scope: "Store App".to_string(),
+                                can_delete: false,
+                                enabled,
+                                can_toggle,
+                                impact,
+                                impact_reason,
+                            });
+                        }
+                    }
                 }
             }
         }
@@ -929,8 +1074,9 @@ pub fn list_startup_items() -> Vec<StartupItem> {
             "Medium" => 1,
             _ => 2,
         };
-        rank(&a.impact)
-            .cmp(&rank(&b.impact))
+        b.enabled
+            .cmp(&a.enabled)
+            .then_with(|| rank(&a.impact).cmp(&rank(&b.impact)))
             .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
     });
     items
@@ -938,12 +1084,254 @@ pub fn list_startup_items() -> Vec<StartupItem> {
 
 pub(crate) fn is_allowed_startup_reg_subkey(scope: &str, subkey: &str) -> bool {
     match scope {
-        "User" => subkey.eq_ignore_ascii_case(r"Software\Microsoft\Windows\CurrentVersion\Run"),
+        "User" => {
+            subkey.eq_ignore_ascii_case(r"Software\Microsoft\Windows\CurrentVersion\Run")
+                || subkey
+                    .eq_ignore_ascii_case(r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run")
+        }
         "Machine" => {
             subkey.eq_ignore_ascii_case(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run")
-                || subkey.eq_ignore_ascii_case(r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run")
+                || subkey
+                    .eq_ignore_ascii_case(r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run")
         }
         _ => false,
+    }
+}
+
+pub fn set_startup_item_enabled(id: &str, enabled: bool) -> Result<String, String> {
+    #[cfg(not(windows))]
+    {
+        let _ = (id, enabled);
+        return Err(tr(
+            "Fitur ini hanya didukung di Windows.",
+            "This feature is only supported on Windows.",
+        )
+        .into());
+    }
+
+    #[cfg(windows)]
+    {
+        if let Some(rest) = id.strip_prefix("REG|") {
+            let parts: Vec<&str> = rest.splitn(3, '|').collect();
+            if parts.len() != 3 {
+                return Err(tr("Format ID startup tidak valid.", "Invalid startup ID format.").into());
+            }
+            let scope = parts[0];
+            let subkey = parts[1];
+            let value_name = parts[2];
+
+            if !is_allowed_startup_reg_subkey(scope, subkey)
+                || value_name.trim().is_empty()
+                || value_name.chars().any(|c| c.is_control())
+            {
+                return Err(tr(
+                    "Ditolak demi keamanan: kunci Registry startup tidak diizinkan.",
+                    "Rejected for security: startup Registry key is not allowlisted.",
+                )
+                .into());
+            }
+
+            let hive = if scope == "User" {
+                HKEY_CURRENT_USER
+            } else {
+                HKEY_LOCAL_MACHINE
+            };
+            let approved_subkey = if subkey.to_ascii_lowercase().contains("wow6432node") {
+                r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run32"
+            } else {
+                r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
+            };
+            let (key, _) = RegKey::predef(hive)
+                .create_subkey(approved_subkey)
+                .map_err(|e| {
+                    if is_en() {
+                        format!(
+                            "Failed to update startup status for '{}': {}. Run as Administrator for Machine startups.",
+                            value_name, e
+                        )
+                    } else {
+                        format!(
+                            "Gagal mengubah status startup '{}': {}. Jalankan sebagai Administrator jika ini startup Machine.",
+                            value_name, e
+                        )
+                    }
+                })?;
+            let val = RegValue {
+                bytes: startup_approved_bytes(enabled).into(),
+                vtype: REG_BINARY,
+            };
+            key.set_raw_value(value_name, &val).map_err(|e| {
+                if is_en() {
+                    format!("Failed to save startup state for '{}': {e}", value_name)
+                } else {
+                    format!("Gagal menyimpan status startup '{}': {e}", value_name)
+                }
+            })?;
+            return Ok(if enabled {
+                if is_en() {
+                    format!("Startup '{}' enabled (StartupApproved).", value_name)
+                } else {
+                    format!("Startup '{}' diaktifkan kembali (StartupApproved).", value_name)
+                }
+            } else if is_en() {
+                format!("Startup '{}' disabled via Windows Task Manager state.", value_name)
+            } else {
+                format!("Startup '{}' dinonaktifkan (kompatibel Task Manager).", value_name)
+            });
+        }
+
+        if let Some(file_path) = id.strip_prefix("FILE|") {
+            if crate::sysbin::is_unsafe_unc_or_control_path(file_path) {
+                return Err(tr(
+                    "Path startup tidak valid atau menggunakan UNC.",
+                    "Invalid startup path or UNC path is not allowed.",
+                )
+                .into());
+            }
+            let p = Path::new(file_path);
+            if !p.exists() {
+                return Err(tr("File startup tidak ditemukan.", "Startup file not found.").into());
+            }
+            if !is_inside_startup_folder(p) {
+                return Err(tr(
+                    "Ditolak demi keamanan: file berada di luar folder Startup Windows.",
+                    "Rejected for security: file is outside the Windows Startup folders.",
+                )
+                .into());
+            }
+            let file_name = p
+                .file_name()
+                .and_then(|s| s.to_str())
+                .filter(|s| !s.is_empty() && !s.chars().any(|c| c.is_control()))
+                .ok_or_else(|| tr("Nama file startup tidak valid.", "Invalid startup file name.").to_string())?;
+
+            let mut is_user_folder = false;
+            if let Ok(appdata) = std::env::var("APPDATA") {
+                let user_dir = PathBuf::from(appdata)
+                    .join("Microsoft")
+                    .join("Windows")
+                    .join("Start Menu")
+                    .join("Programs")
+                    .join("Startup");
+                if let (Ok(canon_file), Ok(canon_user)) =
+                    (fs::canonicalize(p), fs::canonicalize(user_dir))
+                {
+                    if canon_file.parent() == Some(canon_user.as_path()) {
+                        is_user_folder = true;
+                    }
+                }
+            }
+            let hive = if is_user_folder {
+                HKEY_CURRENT_USER
+            } else {
+                HKEY_LOCAL_MACHINE
+            };
+            let approved_subkey =
+                r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder";
+            let (key, _) = RegKey::predef(hive)
+                .create_subkey(approved_subkey)
+                .map_err(|e| {
+                    if is_en() {
+                        format!(
+                            "Failed to update startup folder status for '{}': {}. Run as Administrator for Common Startup items.",
+                            file_name, e
+                        )
+                    } else {
+                        format!(
+                            "Gagal mengubah status folder startup '{}': {}. Jalankan sebagai Administrator jika ini Common Startup.",
+                            file_name, e
+                        )
+                    }
+                })?;
+            let val = RegValue {
+                bytes: startup_approved_bytes(enabled).into(),
+                vtype: REG_BINARY,
+            };
+            key.set_raw_value(file_name, &val).map_err(|e| {
+                if is_en() {
+                    format!("Failed to save startup state for '{}': {e}", file_name)
+                } else {
+                    format!("Gagal menyimpan status startup '{}': {e}", file_name)
+                }
+            })?;
+            return Ok(if enabled {
+                if is_en() {
+                    format!("Startup shortcut '{}' enabled.", file_name)
+                } else {
+                    format!("Shortcut startup '{}' diaktifkan kembali.", file_name)
+                }
+            } else if is_en() {
+                format!("Startup shortcut '{}' disabled.", file_name)
+            } else {
+                format!("Shortcut startup '{}' dinonaktifkan.", file_name)
+            });
+        }
+
+        if let Some(rest) = id.strip_prefix("UWP|") {
+            let parts: Vec<&str> = rest.splitn(2, '|').collect();
+            if parts.len() != 2 {
+                return Err(tr("Format ID Store startup tidak valid.", "Invalid Store startup ID format.").into());
+            }
+            let pkg_family = parts[0];
+            let task_id = parts[1];
+            let invalid_seg = |s: &str| {
+                s.trim().is_empty()
+                    || s.contains('\\')
+                    || s.contains('/')
+                    || s.contains("..")
+                    || s.chars().any(|c| c.is_control())
+            };
+            if invalid_seg(pkg_family) || invalid_seg(task_id) {
+                return Err(tr(
+                    "Ditolak demi keamanan: identifier Store startup tidak valid.",
+                    "Rejected for security: invalid Store startup identifier.",
+                )
+                .into());
+            }
+            let subkey = format!(
+                r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\SystemAppData\{}\{}",
+                pkg_family, task_id
+            );
+            let key = RegKey::predef(HKEY_CURRENT_USER)
+                .open_subkey_with_flags(&subkey, KEY_READ | KEY_SET_VALUE)
+                .map_err(|e| {
+                    if is_en() {
+                        format!("Failed to open Store startup task '{}': {e}", task_id)
+                    } else {
+                        format!("Gagal membuka Store startup task '{}': {e}", task_id)
+                    }
+                })?;
+            let current: u32 = key.get_value("State").unwrap_or(0);
+            if matches!(current, 3 | 4) {
+                return Err(tr(
+                    "Store startup task ini dikunci oleh kebijakan Windows dan tidak bisa diubah.",
+                    "This Store startup task is locked by Windows policy and cannot be changed.",
+                )
+                .into());
+            }
+            let new_state: u32 = if enabled { 2 } else { 1 };
+            key.set_value("State", &new_state).map_err(|e| {
+                if is_en() {
+                    format!("Failed to update Store startup task '{}': {e}", task_id)
+                } else {
+                    format!("Gagal mengubah status Store startup task '{}': {e}", task_id)
+                }
+            })?;
+            let display = friendly_uwp_package_name(pkg_family, task_id);
+            return Ok(if enabled {
+                if is_en() {
+                    format!("Store app startup '{}' enabled.", display)
+                } else {
+                    format!("Startup aplikasi Store '{}' diaktifkan kembali.", display)
+                }
+            } else if is_en() {
+                format!("Store app startup '{}' disabled.", display)
+            } else {
+                format!("Startup aplikasi Store '{}' dinonaktifkan.", display)
+            });
+        }
+
+        Err(tr("Tipe item startup tidak dikenali.", "Unrecognized startup item type.").into())
     }
 }
 
@@ -1496,8 +1884,8 @@ foreach ($raw in $__md_lines) {
 pub fn list_scheduled_tasks() -> Result<Vec<ScheduledTaskItem>, String> {
     let script = r#"
 $tasks = Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object {
-    $_.State -ne 'Disabled' -and $_.TaskPath -notlike '\Microsoft\Windows\*' -and $_.TaskPath -notlike '\Microsoft\Office\*'
-} | Select-Object -First 80 | ForEach-Object {
+    $_.TaskPath -notlike '\Microsoft\Windows\*' -and $_.TaskPath -notlike '\Microsoft\Office\*'
+} | Select-Object -First 120 | ForEach-Object {
     $act = $_.Actions | Select-Object -First 1
     [PSCustomObject]@{
         name = [string]$_.TaskName
@@ -1511,8 +1899,79 @@ $tasks = Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object {
 if ($null -eq $tasks) { Write-Output "[]" } else { ConvertTo-Json -Compress -InputObject @($tasks) }
 "#;
     let out = run_hidden_powershell(script)?;
-    parse_ps_json_array::<ScheduledTaskItem>(&out)
-        .map_err(|e| crate::i18n::err("Gagal mem-parsing Scheduled Tasks", "Failed to parse Scheduled Tasks", e))
+    let mut items = parse_ps_json_array::<ScheduledTaskItem>(&out)
+        .map_err(|e| crate::i18n::err("Gagal mem-parsing Scheduled Tasks", "Failed to parse Scheduled Tasks", e))?;
+    items.sort_by(|a, b| {
+        let rank = |s: &str| match s.to_ascii_lowercase().as_str() {
+            "running" => 0,
+            "ready" => 1,
+            "disabled" => 3,
+            _ => 2,
+        };
+        rank(&a.state)
+            .cmp(&rank(&b.state))
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    Ok(items)
+}
+
+pub fn set_scheduled_task_enabled(
+    task_path: &str,
+    task_name: &str,
+    enabled: bool,
+) -> Result<String, String> {
+    let full_tn = validate_scheduled_task_target(task_path, task_name)?;
+    let flag = if enabled { "/ENABLE" } else { "/DISABLE" };
+    let mut cmd = Command::new(sysbin::system32_exe("schtasks.exe"));
+    cmd.args(["/Change", "/TN", &full_tn, flag]);
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+
+    let output = cmd.output().map_err(|e| {
+        crate::i18n::err(
+            "Gagal menjalankan schtasks.exe",
+            "Failed to run schtasks.exe",
+            e,
+        )
+    })?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        let detail = if !stderr.is_empty() { stderr } else { stdout };
+        let lower = detail.to_ascii_lowercase();
+        let is_access_denied = lower.contains("access is denied")
+            || lower.contains("akses ditolak")
+            || lower.contains("elevation");
+        if is_access_denied {
+            return Err(if is_en() {
+                format!(
+                    "Access denied when updating task '{}'. Restart MyDevice as Administrator to change this task.",
+                    task_name
+                )
+            } else {
+                format!(
+                    "Akses ditolak saat mengubah task '{}'. Jalankan MyDevice sebagai Administrator untuk mengubah task ini.",
+                    task_name
+                )
+            });
+        }
+        return Err(if is_en() {
+            format!("Failed to update task '{}': {}", task_name, detail)
+        } else {
+            format!("Gagal mengubah status task '{}': {}", task_name, detail)
+        });
+    }
+    Ok(if enabled {
+        if is_en() {
+            format!("Scheduled task '{}' enabled.", task_name)
+        } else {
+            format!("Scheduled task '{}' diaktifkan kembali.", task_name)
+        }
+    } else if is_en() {
+        format!("Scheduled task '{}' disabled.", task_name)
+    } else {
+        format!("Scheduled task '{}' dinonaktifkan.", task_name)
+    })
 }
 
 fn filetime_to_unix_secs(ft: u64) -> Option<i64> {
@@ -2454,6 +2913,10 @@ Antarmuka: 192.168.1.10 --- 0xc
             r"Software\Microsoft\Windows\CurrentVersion\Run"
         ));
         assert!(is_allowed_startup_reg_subkey(
+            "User",
+            r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run"
+        ));
+        assert!(is_allowed_startup_reg_subkey(
             "Machine",
             r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run"
         ));
@@ -2469,6 +2932,55 @@ Antarmuka: 192.168.1.10 --- 0xc
             "Other",
             r"Software\Microsoft\Windows\CurrentVersion\Run"
         ));
+    }
+
+    #[test]
+    fn startup_approved_byte_encoding_matches_task_manager() {
+        let on = startup_approved_bytes(true);
+        let off = startup_approved_bytes(false);
+        assert_eq!(on.len(), 12);
+        assert_eq!(off.len(), 12);
+        assert_eq!(on[0], 0x02);
+        assert_eq!(off[0], 0x03);
+        assert!(!is_startup_approved_disabled_bytes(&on));
+        assert!(is_startup_approved_disabled_bytes(&off));
+        assert!(!is_startup_approved_disabled_bytes(&[]));
+    }
+
+    #[test]
+    fn uwp_friendly_package_name_strips_hash_and_generic_suffix() {
+        assert_eq!(
+            friendly_uwp_package_name(
+                "28017CharlesMilette.TranslucentTB_v826wp6bftszj",
+                "TranslucentTB"
+            ),
+            "TranslucentTB"
+        );
+        assert_eq!(
+            friendly_uwp_package_name("LocalSend.App_jmy6vbphemg6y", "localsend"),
+            "LocalSend"
+        );
+        assert_eq!(
+            friendly_uwp_package_name("Claude_pzs8sxrjxfjjc", "ClaudeStartup"),
+            "Claude"
+        );
+    }
+
+    #[test]
+    fn scheduled_task_validator_blocks_system_and_invalid_targets() {
+        assert_eq!(
+            validate_scheduled_task_target(r"\MyApp\", "Updater").unwrap(),
+            r"\MyApp\Updater"
+        );
+        assert_eq!(
+            validate_scheduled_task_target(r"\Custom", "Sync").unwrap(),
+            r"\Custom\Sync"
+        );
+        assert!(validate_scheduled_task_target(r"\Microsoft\Windows\Defrag\", "ScheduledDefrag").is_err());
+        assert!(validate_scheduled_task_target(r"\Microsoft\Office\", "ClickToRun").is_err());
+        assert!(validate_scheduled_task_target(r"\MyApp\..\Microsoft\Windows\", "Test").is_err());
+        assert!(validate_scheduled_task_target(r"\MyApp\", r"Bad\Name").is_err());
+        assert!(validate_scheduled_task_target(r"\MyApp\", "Bad\nName").is_err());
     }
 
     #[test]

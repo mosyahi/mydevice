@@ -989,6 +989,22 @@ mod imp {
         pub data_units_read: Option<u64>,
         pub data_units_written: Option<u64>,
         pub unsafe_shutdowns: Option<u64>,
+        pub critical_warning: Option<u8>,
+        pub available_spare_threshold: Option<u8>,
+        pub power_cycles: Option<u64>,
+    }
+
+    #[derive(Debug, Clone, Default, PartialEq, Eq)]
+    pub struct AtaSmartData {
+        pub temperature_c: Option<i32>,
+        pub wear_percent: Option<u32>,
+        pub power_on_hours: Option<u64>,
+        pub power_cycles: Option<u64>,
+        pub reallocated_sectors: Option<u64>,
+        pub pending_sectors: Option<u64>,
+        pub uncorrectable_sectors: Option<u64>,
+        pub spin_retry_count: Option<u64>,
+        pub total_lbas_written: Option<u64>,
     }
 
     #[repr(C)]
@@ -1018,6 +1034,7 @@ mod imp {
         if log.len() < 176 {
             return None;
         }
+        let critical_warning = Some(log[0]);
         let temp_k = u16::from_le_bytes([log[1], log[2]]) as i32;
         let temperature_c = if (273..=398).contains(&temp_k) {
             Some(temp_k - 273)
@@ -1025,6 +1042,7 @@ mod imp {
             None
         };
         let available_spare_percent = if log[3] <= 100 { Some(log[3]) } else { None };
+        let available_spare_threshold = if log[4] <= 100 { Some(log[4]) } else { None };
         let data_units_read = Some(u64::from_le_bytes([
             log[32], log[33], log[34], log[35], log[36], log[37], log[38], log[39],
         ]));
@@ -1032,6 +1050,9 @@ mod imp {
             log[48], log[49], log[50], log[51], log[52], log[53], log[54], log[55],
         ]));
         let wear_percent = Some(log[5] as u32);
+        let power_cycles = Some(u64::from_le_bytes([
+            log[112], log[113], log[114], log[115], log[116], log[117], log[118], log[119],
+        ]));
         let poh = u64::from_le_bytes([
             log[128], log[129], log[130], log[131], log[132], log[133], log[134], log[135],
         ]);
@@ -1054,7 +1075,211 @@ mod imp {
             data_units_read,
             data_units_written,
             unsafe_shutdowns,
+            critical_warning,
+            available_spare_threshold,
+            power_cycles,
         })
+    }
+
+    pub fn parse_ata_smart_vendor_data(buf: &[u8]) -> Option<AtaSmartData> {
+        if buf.len() < 362 {
+            return None;
+        }
+        let mut out = AtaSmartData::default();
+        let mut found_any = false;
+        for i in 0..30 {
+            let off = 2 + i * 12;
+            let entry = &buf[off..off + 12];
+            let id = entry[0];
+            if id == 0 {
+                continue;
+            }
+            let current = entry[3];
+            let raw_u32 = u32::from_le_bytes([entry[5], entry[6], entry[7], entry[8]]) as u64;
+            let raw_u48 = u64::from_le_bytes([
+                entry[5], entry[6], entry[7], entry[8], entry[9], entry[10], 0, 0,
+            ]);
+            match id {
+                0x05 => {
+                    out.reallocated_sectors = Some(raw_u32);
+                    found_any = true;
+                }
+                0x09 => {
+                    if raw_u32 > 0 {
+                        out.power_on_hours = Some(raw_u32);
+                        found_any = true;
+                    }
+                }
+                0x0A => {
+                    out.spin_retry_count = Some(raw_u32);
+                    found_any = true;
+                }
+                0x0C => {
+                    out.power_cycles = Some(raw_u32);
+                    found_any = true;
+                }
+                0xBE | 0xC2 => {
+                    let t = entry[5] as i32;
+                    if (10..=95).contains(&t) {
+                        out.temperature_c = Some(t);
+                        found_any = true;
+                    }
+                }
+                0xC5 => {
+                    out.pending_sectors = Some(raw_u32);
+                    found_any = true;
+                }
+                0xC6 => {
+                    out.uncorrectable_sectors = Some(raw_u32);
+                    found_any = true;
+                }
+                0xE7 | 0xCA | 0xB1 => {
+                    if out.wear_percent.is_none() && (1..=100).contains(&current) {
+                        out.wear_percent = Some((100 - current) as u32);
+                        found_any = true;
+                    }
+                }
+                0xF1 => {
+                    if raw_u48 > 0 {
+                        out.total_lbas_written = Some(raw_u48);
+                        found_any = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if found_any { Some(out) } else { None }
+    }
+
+    pub fn query_ata_smart_native(disk_index: u32) -> Option<AtaSmartData> {
+        const GENERIC_READ: u32 = 0x8000_0000;
+        const GENERIC_WRITE: u32 = 0x4000_0000;
+        const FILE_SHARE_READ: u32 = 0x0000_0001;
+        const FILE_SHARE_WRITE: u32 = 0x0000_0002;
+        const OPEN_EXISTING: u32 = 3;
+        const SMART_RCV_DRIVE_DATA: u32 = 0x0007_C088;
+
+        #[repr(C, packed)]
+        #[derive(Clone, Copy)]
+        struct IdeRegs {
+            features: u8,
+            sector_count: u8,
+            sector_number: u8,
+            cyl_low: u8,
+            cyl_high: u8,
+            drive_head: u8,
+            command: u8,
+            reserved: u8,
+        }
+
+        #[repr(C, packed)]
+        struct SendCmdInParams {
+            buffer_size: u32,
+            drive_regs: IdeRegs,
+            drive_number: u8,
+            b_reserved: [u8; 3],
+            dw_reserved: [u32; 4],
+            buffer: [u8; 1],
+        }
+
+        #[repr(C, packed)]
+        struct DriverStatus {
+            driver_error: u8,
+            ide_error: u8,
+            b_reserved: [u8; 2],
+            dw_reserved: [u32; 2],
+        }
+
+        #[repr(C, packed)]
+        struct SendCmdOutParams {
+            buffer_size: u32,
+            driver_status: DriverStatus,
+            buffer: [u8; 512],
+        }
+
+        let path = format!("\\\\.\\PhysicalDrive{}", disk_index);
+        let wide: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
+
+        let handle = unsafe {
+            let h = CreateFileW(
+                wide.as_ptr(),
+                GENERIC_READ | GENERIC_WRITE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                ptr::null_mut(),
+                OPEN_EXISTING,
+                0,
+                ptr::null_mut(),
+            );
+            if h != INVALID_HANDLE_VALUE && !h.is_null() {
+                h
+            } else {
+                CreateFileW(
+                    wide.as_ptr(),
+                    GENERIC_READ,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    ptr::null_mut(),
+                    OPEN_EXISTING,
+                    0,
+                    ptr::null_mut(),
+                )
+            }
+        };
+
+        if handle == INVALID_HANDLE_VALUE || handle.is_null() {
+            return None;
+        }
+
+        let mut in_params = SendCmdInParams {
+            buffer_size: 512,
+            drive_regs: IdeRegs {
+                features: 0xD0,
+                sector_count: 1,
+                sector_number: 1,
+                cyl_low: 0x4F,
+                cyl_high: 0xC2,
+                drive_head: 0xA0 | (((disk_index & 1) as u8) << 4),
+                command: 0xB0,
+                reserved: 0,
+            },
+            drive_number: (disk_index & 0xFF) as u8,
+            b_reserved: [0; 3],
+            dw_reserved: [0; 4],
+            buffer: [0],
+        };
+
+        let mut out_params = SendCmdOutParams {
+            buffer_size: 512,
+            driver_status: DriverStatus {
+                driver_error: 0,
+                ide_error: 0,
+                b_reserved: [0; 2],
+                dw_reserved: [0; 2],
+            },
+            buffer: [0u8; 512],
+        };
+
+        let mut returned: u32 = 0;
+        let ok = unsafe {
+            DeviceIoControl(
+                handle,
+                SMART_RCV_DRIVE_DATA,
+                (&mut in_params as *mut SendCmdInParams).cast::<c_void>(),
+                std::mem::size_of::<SendCmdInParams>() as u32,
+                (&mut out_params as *mut SendCmdOutParams).cast::<c_void>(),
+                std::mem::size_of::<SendCmdOutParams>() as u32,
+                &mut returned,
+                ptr::null_mut(),
+            )
+        };
+        unsafe {
+            CloseHandle(handle);
+        }
+
+        if ok != 0 && returned >= 16 + 362 && out_params.driver_status.driver_error == 0 {
+            parse_ata_smart_vendor_data(&out_params.buffer)
+        } else {
+            None
+        }
     }
 
     pub fn query_nvme_smart_native(disk_index: u32) -> Option<NvmeSmartFallback> {
@@ -2163,6 +2388,22 @@ mod imp {
         pub data_units_read: Option<u64>,
         pub data_units_written: Option<u64>,
         pub unsafe_shutdowns: Option<u64>,
+        pub critical_warning: Option<u8>,
+        pub available_spare_threshold: Option<u8>,
+        pub power_cycles: Option<u64>,
+    }
+
+    #[derive(Debug, Clone, Default, PartialEq, Eq)]
+    pub struct AtaSmartData {
+        pub temperature_c: Option<i32>,
+        pub wear_percent: Option<u32>,
+        pub power_on_hours: Option<u64>,
+        pub power_cycles: Option<u64>,
+        pub reallocated_sectors: Option<u64>,
+        pub pending_sectors: Option<u64>,
+        pub uncorrectable_sectors: Option<u64>,
+        pub spin_retry_count: Option<u64>,
+        pub total_lbas_written: Option<u64>,
     }
 
     pub fn parse_nvme_health_log_page(_log: &[u8]) -> Option<NvmeSmartFallback> {
@@ -2170,6 +2411,14 @@ mod imp {
     }
 
     pub fn query_nvme_smart_native(_disk_index: u32) -> Option<NvmeSmartFallback> {
+        None
+    }
+
+    pub fn parse_ata_smart_vendor_data(_buf: &[u8]) -> Option<AtaSmartData> {
+        None
+    }
+
+    pub fn query_ata_smart_native(_disk_index: u32) -> Option<AtaSmartData> {
         None
     }
 
@@ -2215,7 +2464,8 @@ pub use imp::{
     empty_recycle_bin_native, flush_dns_resolver_cache_native, get_all_gpu_registry_vram_mb, get_battery_live_state_native,
     get_battery_native, get_default_gateway_arp_native, get_gpu_adapter_static,
     get_memory_counters_native, get_network_connections_native, get_power_overlay_scheme,
-    get_process_other_io_bytes, is_process_elevated_native, query_nvme_smart_native,
+    get_process_other_io_bytes, is_process_elevated_native, parse_ata_smart_vendor_data,
+    query_ata_smart_native, query_nvme_smart_native,
     query_recycle_bin_native, scan_dir_stats_native, set_power_overlay_scheme,
     shell_execute_open, shell_execute_open_with_args, shell_execute_runas_with_args,
     trim_self_and_webview_memory, trim_working_sets, walk_local_files_native, PdhTelemetry,
@@ -2284,6 +2534,13 @@ mod tests {
         let duw: u64 = 28_900_000;
         log[32..40].copy_from_slice(&dur.to_le_bytes());
         log[48..56].copy_from_slice(&duw.to_le_bytes());
+        // Power cycles = 415
+        let pc: u64 = 415;
+        log[112..120].copy_from_slice(&pc.to_le_bytes());
+        // Available spare threshold = 10%
+        log[4] = 10;
+        // Critical warning = 0
+        log[0] = 0;
         // Power On Hours = 1482 hours
         let poh: u64 = 1482;
         log[128..136].copy_from_slice(&poh.to_le_bytes());
@@ -2294,12 +2551,43 @@ mod tests {
         let parsed = parse_nvme_health_log_page(&log).expect("should parse NVMe health log");
         assert_eq!(parsed.temperature_c, Some(49));
         assert_eq!(parsed.available_spare_percent, Some(98));
+        assert_eq!(parsed.available_spare_threshold, Some(10));
+        assert_eq!(parsed.critical_warning, Some(0));
         assert_eq!(parsed.wear_percent, Some(3));
+        assert_eq!(parsed.power_cycles, Some(415));
         assert_eq!(parsed.data_units_read, Some(dur));
         assert_eq!(parsed.data_units_written, Some(duw));
         assert_eq!(parsed.power_on_hours, Some(1482));
         assert_eq!(parsed.unsafe_shutdowns, Some(3));
         assert_eq!(parsed.media_errors, Some(0));
+    }
+
+    #[test]
+    fn parses_ata_smart_vendor_data_for_hdd_and_sata_ssd() {
+        let mut buf = [0u8; 512];
+        let write_attr = |b: &mut [u8], slot: usize, id: u8, current: u8, raw: u64| {
+            let off = 2 + slot * 12;
+            b[off] = id;
+            b[off + 3] = current;
+            let bytes = raw.to_le_bytes();
+            b[off + 5..off + 11].copy_from_slice(&bytes[0..6]);
+        };
+        write_attr(&mut buf, 0, 0x05, 98, 2);    // Reallocated sectors = 2
+        write_attr(&mut buf, 1, 0x09, 95, 8420); // Power-on hours = 8420
+        write_attr(&mut buf, 2, 0x0C, 99, 1234); // Power cycles = 1234
+        write_attr(&mut buf, 3, 0xC2, 64, 36);   // Temp = 36 C
+        write_attr(&mut buf, 4, 0xC5, 99, 1);    // Pending sectors = 1
+        write_attr(&mut buf, 5, 0xC6, 100, 0);   // Uncorrectable sectors = 0
+        write_attr(&mut buf, 6, 0xE7, 91, 9);    // SATA SSD life left = 91% -> wear 9%
+
+        let parsed = parse_ata_smart_vendor_data(&buf).expect("should parse ATA SMART buffer");
+        assert_eq!(parsed.reallocated_sectors, Some(2));
+        assert_eq!(parsed.power_on_hours, Some(8420));
+        assert_eq!(parsed.power_cycles, Some(1234));
+        assert_eq!(parsed.temperature_c, Some(36));
+        assert_eq!(parsed.pending_sectors, Some(1));
+        assert_eq!(parsed.uncorrectable_sectors, Some(0));
+        assert_eq!(parsed.wear_percent, Some(9));
     }
 
     #[test]

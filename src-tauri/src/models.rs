@@ -214,6 +214,10 @@ pub struct StartupItem {
     pub location: String,
     pub scope: String,
     pub can_delete: bool,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub can_toggle: bool,
     pub impact: String,        // "High" | "Medium" | "Low"
     pub impact_reason: String,
 }
@@ -485,6 +489,18 @@ impl Default for WidgetRuntimeConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SmartAttributeItem {
+    pub id: String,
+    pub name: String,
+    pub value: String,
+    pub threshold: String,
+    pub status: String, // "ok" | "warn" | "bad" | "info"
+    pub hint_id: String,
+    pub hint_en: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DiskHealthInfo {
     pub friendly_name: String,
     pub media_type: String,
@@ -508,6 +524,28 @@ pub struct DiskHealthInfo {
     pub media_errors: Option<u64>,
     #[serde(default)]
     pub trim_enabled: Option<bool>,
+    #[serde(default)]
+    pub health_percent: Option<u8>,
+    #[serde(default)]
+    pub data_source: String,
+    #[serde(default)]
+    pub firmware_version: Option<String>,
+    #[serde(default)]
+    pub serial_number: Option<String>,
+    #[serde(default)]
+    pub power_cycles: Option<u64>,
+    #[serde(default)]
+    pub available_spare_threshold: Option<u8>,
+    #[serde(default)]
+    pub critical_warning: Option<u8>,
+    #[serde(default)]
+    pub reallocated_sectors: Option<u64>,
+    #[serde(default)]
+    pub pending_sectors: Option<u64>,
+    #[serde(default)]
+    pub uncorrectable_sectors: Option<u64>,
+    #[serde(default)]
+    pub smart_attributes: Vec<SmartAttributeItem>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -591,6 +629,20 @@ pub struct BatteryHealthReport {
     pub drain_level: String,
     #[serde(default)]
     pub wear_history: Vec<BatteryWearPoint>,
+    #[serde(default)]
+    pub manufacturer: Option<String>,
+    #[serde(default)]
+    pub chemistry: Option<String>,
+    #[serde(default)]
+    pub serial_number: Option<String>,
+    #[serde(default)]
+    pub design_voltage_mv: Option<u32>,
+    #[serde(default)]
+    pub estimated_runtime_mins: Option<u32>,
+    #[serde(default)]
+    pub capacity_loss_mwh: Option<u64>,
+    #[serde(default)]
+    pub data_source: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -662,6 +714,14 @@ pub struct RamSlotInfo {
     pub manufacturer: String,
     pub part_number: String,
     pub voltage_mv: Option<u32>,
+    #[serde(default)]
+    pub max_speed_mhz: Option<u32>,
+    #[serde(default)]
+    pub data_width_bits: Option<u32>,
+    #[serde(default)]
+    pub total_width_bits: Option<u32>,
+    #[serde(default)]
+    pub serial_number: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -686,6 +746,16 @@ pub struct RamHealthReport {
     pub pressure_level: String,
     pub whea_error_count: u32,
     pub slots: Vec<RamSlotInfo>,
+    #[serde(default)]
+    pub installed_physical_bytes: u64,
+    #[serde(default)]
+    pub hardware_reserved_bytes: u64,
+    #[serde(default)]
+    pub max_capacity_gb: Option<u64>,
+    #[serde(default)]
+    pub ecc_enabled: bool,
+    #[serde(default)]
+    pub xmp_likely_inactive: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -697,6 +767,10 @@ pub struct GpuDriverInfo {
     pub driver_age_days: Option<i64>,
     pub is_outdated: bool,
     pub vram_mb: Option<u64>,
+    #[serde(default)]
+    pub shared_vram_mb: Option<u64>,
+    #[serde(default)]
+    pub video_processor: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -708,6 +782,8 @@ pub struct DisplayModeInfo {
     pub current_refresh_hz: u32,
     pub max_refresh_hz: u32,
     pub can_increase_hz: bool,
+    #[serde(default)]
+    pub bits_per_pixel: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -718,6 +794,16 @@ pub struct ThermalGpuHealthReport {
     pub cpu_current_mhz: Option<u32>,
     pub gpus: Vec<GpuDriverInfo>,
     pub displays: Vec<DisplayModeInfo>,
+    #[serde(default)]
+    pub cpu_cores: Option<u32>,
+    #[serde(default)]
+    pub cpu_threads: Option<u32>,
+    #[serde(default)]
+    pub cpu_l2_kb: Option<u64>,
+    #[serde(default)]
+    pub cpu_l3_kb: Option<u64>,
+    #[serde(default)]
+    pub virtualization_enabled: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
