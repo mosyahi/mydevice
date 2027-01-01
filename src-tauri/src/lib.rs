@@ -721,6 +721,18 @@ fn ensure_main_window(window: &tauri::WebviewWindow) -> Result<(), String> {
     }
 }
 
+fn ensure_app_window(window: &tauri::WebviewWindow) -> Result<(), String> {
+    if window.label() == "main" || window.label() == "widget" {
+        Ok(())
+    } else {
+        Err(i18n::tr(
+            "Aksi ini hanya diizinkan dari jendela aplikasi MyDevice.",
+            "This action is only allowed from MyDevice application windows.",
+        )
+        .to_string())
+    }
+}
+
 #[tauri::command]
 async fn set_tray_temp_mode(
     window: tauri::WebviewWindow,
@@ -963,8 +975,10 @@ async fn kill_app_by_name(
 
 #[tauri::command]
 async fn trim_ram(
+    window: tauri::WebviewWindow,
     state: State<'_, Arc<Mutex<MonitorState>>>,
 ) -> Result<RamTrimResult, String> {
+    ensure_app_window(&window)?;
     let st = Arc::clone(state.inner());
     tauri::async_runtime::spawn_blocking(move || monitor::trim_ram_safe(&st))
         .await
@@ -2200,6 +2214,7 @@ pub fn run() {
                                 hosts_persistence_guard: true,
                                 arp_mitm_guard: true,
                                 whitelist: Vec::new(),
+                                trusted_scripts: Vec::new(),
                             };
                             let body = match active_shield::run_active_shield_scan(&mon, &cfg, true) {
                                 Ok(res) => {

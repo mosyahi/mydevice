@@ -581,6 +581,27 @@ export interface HistoryPoint {
   diskBytesPerSec: number;
 }
 
+export interface TrustedScriptRule {
+  id: string;
+  label: string;
+  exePath: string;
+  parentExePath: string;
+  parentName: string;
+  launchOptions: string;
+  scriptSha256: string;
+  scriptPreview: string;
+  createdAt: string;
+}
+
+export interface ScriptTrustContext {
+  exePath: string;
+  parentExePath: string;
+  parentName: string;
+  launchOptions: string;
+  scriptSha256: string;
+  decodedScript: string;
+}
+
 export interface ActiveShieldConfig {
   lolbinsGuard: boolean;
   outboundC2Guard: boolean;
@@ -588,6 +609,7 @@ export interface ActiveShieldConfig {
   arpMitmGuard: boolean;
   privacyGuard?: boolean;
   whitelist: string[];
+  trustedScripts?: TrustedScriptRule[];
 }
 
 export interface ActiveShieldAlert {
@@ -600,6 +622,7 @@ export interface ActiveShieldAlert {
   processName?: string | null;
   exePath?: string | null;
   remoteAddr?: string | null;
+  scriptTrustContext?: ScriptTrustContext | null;
 }
 
 export interface ActiveShieldScanResult {
@@ -654,6 +677,7 @@ export interface WatchdogEvent {
   exePath?: string;
   remoteAddr?: string;
   fingerprint?: string;
+  scriptTrustContext?: ScriptTrustContext;
 }
 
 export type NavTab =

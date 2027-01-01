@@ -2,6 +2,20 @@
 
 All notable changes to **MyDevice** are documented here.
 
+## [3.5.1] - 2027-01-02
+
+### Added
+- **Per-Script PowerShell Trust in Active Shield ([#47](https://github.com/mosyahi/mydevice/issues/47)):** Added **Trust Exact Script** for unambiguous encoded PowerShell alerts. Before approving, users review the locally decoded script alongside its executable, verified parent application, launch options, and full SHA-256 digest. Rules match strictly across PIDs on all four fields, log quiet `info` activity entries without notification spam, and can be inspected or revoked individually in the Whitelist card.
+
+### Security & Hardening
+- **Disabled Broad 1-Click PowerShell Whitelisting:** Active Shield no longer offers 1-click global trust for `powershell.exe` / `pwsh.exe` so unrelated scripts remain monitored. Alert Center read-marking now matches the exact alert `title` and `detail` instead of broad substring checks.
+- **IPC Window Guard for `trim_ram`:** Added `ensure_app_window` (`main` or `widget`) and enforced it on `trim_ram`.
+- **GitHub Actions Maintenance:** Upgraded `actions/checkout` (`v7.0.1`), `actions/setup-node` (`v6`, `node-version: 22`), `taiki-e/install-action` (`v2.91.8`), and `softprops/action-gh-release` (`v3.1.1`) to clear Node.js 20 deprecation warnings.
+
+### Changed & Fixed
+- **Smart Auto-Updater Check:** Shortened background update checks from 6 hours to **1 hour** (automatically stopping once an update is found) and added automatic checks when returning from the System Tray / refocusing the window with a **30-minute cooldown**. Manual checks in Help still run immediately.
+- **Synced Initial Version Fallback:** Updated initial `appVersion` fallback in `App.tsx`, `Sidebar.tsx`, and `HelpPage.tsx` to `3.5.1`.
+
 ## [3.5.0] - 2026-12-30
 
 ### Added

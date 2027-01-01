@@ -6,10 +6,14 @@
 //!   4. Wi-Fi ARP Spoofing / MITM guard (`GetIpForwardTable` + `GetIpNetTable`)
 
 use crate::i18n::{is_en, tr};
-use crate::models::{ActiveShieldAlert, ActiveShieldConfig, ActiveShieldScanResult};
+use crate::models::{
+    ActiveShieldAlert, ActiveShieldConfig, ActiveShieldScanResult, ScriptTrustContext,
+    TrustedScriptRule,
+};
 use crate::monitor::{run_hidden_powershell_with_stdin, MonitorState};
 use crate::sysbin;
 use crate::win_telemetry::{get_default_gateway_arp_native, get_network_connections_native};
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::net::IpAddr;
@@ -54,13 +58,159 @@ pub(crate) struct SignatureInfo {
 #[derive(Clone, Debug)]
 struct ProcessSnapshotItem {
     pid: u32,
+    parent_pid: Option<u32>,
     name: String,
     name_lower: String,
     exe: String,
     exe_lower: String,
+    cmd_args: Vec<String>,
     cmdline: String,
     cmdline_lower: String,
     is_self_or_child: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ParsedEncodedPowershell {
+    pub decoded_script: String,
+    pub script_sha256: String,
+    pub launch_options: String,
+}
+
+pub(crate) fn decode_base64_standard(input: &str) -> Option<Vec<u8>> {
+    let cleaned: Vec<u8> = input
+        .bytes()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
+    if cleaned.is_empty() || cleaned.len() % 4 != 0 {
+        return None;
+    }
+    let val = |b: u8| -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    };
+    let mut out = Vec::with_capacity((cleaned.len() / 4) * 3);
+    let chunks = cleaned.chunks_exact(4);
+    let total = chunks.len();
+    for (idx, chunk) in chunks.enumerate() {
+        let is_last = idx + 1 == total;
+        let b0 = val(chunk[0])?;
+        let b1 = val(chunk[1])?;
+        if chunk[2] == b'=' {
+            if !is_last || chunk[3] != b'=' {
+                return None;
+            }
+            out.push((b0 << 2) | (b1 >> 4));
+        } else if chunk[3] == b'=' {
+            if !is_last {
+                return None;
+            }
+            let b2 = val(chunk[2])?;
+            out.push((b0 << 2) | (b1 >> 4));
+            out.push((b1 << 4) | (b2 >> 2));
+        } else {
+            let b2 = val(chunk[2])?;
+            let b3 = val(chunk[3])?;
+            out.push((b0 << 2) | (b1 >> 4));
+            out.push((b1 << 4) | (b2 >> 2));
+            out.push((b2 << 6) | b3);
+        }
+    }
+    Some(out)
+}
+
+pub(crate) fn parse_encoded_powershell_command(argv: &[String]) -> Option<ParsedEncodedPowershell> {
+    if argv.len() < 3 {
+        return None;
+    }
+    let mut encoded_payload: Option<&str> = None;
+    let mut launch_tokens: Vec<String> = Vec::new();
+    let mut i = 1;
+    while i < argv.len() {
+        let tok = argv[i].trim();
+        if tok.starts_with('-') || tok.starts_with('/') {
+            let key = tok[1..].to_ascii_lowercase();
+            let is_enc_flag = key == "e"
+                || key == "ec"
+                || (key.len() >= 2 && "encodedcommand".starts_with(&key));
+            let is_other_exec_flag = matches!(key.as_str(), "c" | "command" | "f" | "file");
+            if is_other_exec_flag {
+                return None;
+            }
+            if is_enc_flag {
+                if encoded_payload.is_some() || i + 1 >= argv.len() {
+                    return None;
+                }
+                encoded_payload = Some(argv[i + 1].trim());
+                i += 2;
+                continue;
+            }
+        }
+        if !tok.is_empty() {
+            launch_tokens.push(tok.to_ascii_lowercase());
+        }
+        i += 1;
+    }
+
+    let payload = encoded_payload?;
+    let bytes = decode_base64_standard(payload)?;
+    if bytes.is_empty() || bytes.len() % 2 != 0 {
+        return None;
+    }
+    let u16s: Vec<u16> = bytes
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .collect();
+    let decoded_script = String::from_utf16(&u16s).ok()?;
+    if decoded_script.trim().is_empty() {
+        return None;
+    }
+    let script_sha256 = hex::encode(Sha256::digest(decoded_script.as_bytes()));
+    let launch_options = launch_tokens.join(" ");
+    Some(ParsedEncodedPowershell {
+        decoded_script,
+        script_sha256,
+        launch_options,
+    })
+}
+
+pub(crate) fn matches_trusted_script_rule(
+    rule: &TrustedScriptRule,
+    exe_path: &str,
+    parent_exe_path: Option<&str>,
+    parsed: &ParsedEncodedPowershell,
+) -> bool {
+    let Some(p_exe) = parent_exe_path else {
+        return false;
+    };
+    let exe_clean = exe_path.trim();
+    let parent_clean = p_exe.trim();
+    if exe_clean.is_empty()
+        || parent_clean.is_empty()
+        || rule.exe_path.trim().is_empty()
+        || rule.parent_exe_path.trim().is_empty()
+        || rule.script_sha256.trim().len() != 64
+    {
+        return false;
+    }
+    rule.exe_path.trim().eq_ignore_ascii_case(exe_clean)
+        && rule
+            .parent_exe_path
+            .trim()
+            .eq_ignore_ascii_case(parent_clean)
+        && rule
+            .launch_options
+            .trim()
+            .eq_ignore_ascii_case(parsed.launch_options.trim())
+        && rule
+            .script_sha256
+            .trim()
+            .eq_ignore_ascii_case(&parsed.script_sha256)
 }
 
 #[derive(Clone, Debug)]
@@ -536,6 +686,7 @@ pub(crate) fn aggregate_outbound_alerts(
             process_name: Some(g.proc_name),
             exe_path: g.exe_path,
             remote_addr: Some(first),
+            script_trust_context: None,
         });
     }
     out
@@ -606,22 +757,24 @@ pub fn run_active_shield_scan(
             if !config.lolbins_guard {
                 continue;
             }
-            let is_self_or_child =
-                pid_u32 == self_pid || proc_.parent().map(|p| p.as_u32()) == Some(self_pid);
-            let cmdline = proc_
+            let parent_pid = proc_.parent().map(|p| p.as_u32());
+            let is_self_or_child = pid_u32 == self_pid || parent_pid == Some(self_pid);
+            let cmd_args: Vec<String> = proc_
                 .cmd()
                 .iter()
-                .map(|c| c.to_string_lossy())
-                .collect::<Vec<_>>()
-                .join(" ");
+                .map(|c| c.to_string_lossy().to_string())
+                .collect();
+            let cmdline = cmd_args.join(" ");
             let cmdline_lower = cmdline.to_ascii_lowercase();
 
             proc_items.push(ProcessSnapshotItem {
                 pid: pid_u32,
+                parent_pid,
                 name,
                 name_lower,
                 exe,
                 exe_lower,
+                cmd_args,
                 cmdline,
                 cmdline_lower,
                 is_self_or_child,
@@ -644,6 +797,80 @@ pub fn run_active_shield_scan(
             if let Some(reason) = classify_lolbin_cmdline(&item.name_lower, &item.cmdline_lower) {
                 let fp = format!("lolbin:{}:{}", item.pid, item.name_lower);
                 if !is_whitelisted(&whitelist, &fp, Some(&item.name), exe_opt) {
+                    let mut script_trust_context: Option<ScriptTrustContext> = None;
+                    let is_encoded_ps = matches!(
+                        item.name_lower.as_str(),
+                        "powershell.exe" | "pwsh.exe"
+                    ) && reason == "Encoded PowerShell command";
+
+                    if is_encoded_ps {
+                        let parent_exe = item
+                            .parent_pid
+                            .and_then(|ppid| pid_exe_map.get(&ppid))
+                            .map(|s| s.as_str())
+                            .filter(|s| !s.trim().is_empty());
+                        let parent_name = item
+                            .parent_pid
+                            .and_then(|ppid| pid_name_map.get(&ppid))
+                            .cloned()
+                            .unwrap_or_default();
+
+                        if let Some(parsed) = parse_encoded_powershell_command(&item.cmd_args) {
+                            if let Some(rule) = config.trusted_scripts.iter().find(|r| {
+                                matches_trusted_script_rule(r, &item.exe, parent_exe, &parsed)
+                            }) {
+                                let short_sha = &parsed.script_sha256[..12];
+                                let label = if !rule.label.trim().is_empty() {
+                                    rule.label.trim()
+                                } else if !parent_name.is_empty() {
+                                    parent_name.as_str()
+                                } else {
+                                    "PowerShell"
+                                };
+                                alerts.push(ActiveShieldAlert {
+                                    fingerprint: format!("trusted_script:{}:{}", item.pid, rule.id),
+                                    sensor: "lolbins".into(),
+                                    severity: "info".into(),
+                                    title: if is_en() {
+                                        format!("Trusted PowerShell Script Allowed: {label}")
+                                    } else {
+                                        format!("Skrip PowerShell Tepercaya Diizinkan: {label}")
+                                    },
+                                    detail: format!(
+                                        "SHA-256: {short_sha}… · PID {} ({})",
+                                        item.pid, rule.parent_name
+                                    ),
+                                    pid: Some(item.pid),
+                                    process_name: Some(item.name),
+                                    exe_path: if item.exe.is_empty() {
+                                        None
+                                    } else {
+                                        Some(item.exe)
+                                    },
+                                    remote_addr: None,
+                                    script_trust_context: None,
+                                });
+                                continue;
+                            }
+                            if !item.exe.is_empty() {
+                                if let Some(p_exe) = parent_exe {
+                                    script_trust_context = Some(ScriptTrustContext {
+                                        exe_path: item.exe.clone(),
+                                        parent_exe_path: p_exe.to_string(),
+                                        parent_name,
+                                        launch_options: parsed.launch_options,
+                                        script_sha256: parsed.script_sha256,
+                                        decoded_script: parsed
+                                            .decoded_script
+                                            .chars()
+                                            .take(16384)
+                                            .collect(),
+                                    });
+                                }
+                            }
+                        }
+                    }
+
                     let preview: String = item.cmdline.chars().take(160).collect();
                     alerts.push(ActiveShieldAlert {
                         fingerprint: fp,
@@ -663,6 +890,7 @@ pub fn run_active_shield_scan(
                             Some(item.exe)
                         },
                         remote_addr: None,
+                        script_trust_context,
                     });
                 }
             } else if is_risky_drop_zone_exe(&item.exe_lower, &item.name_lower) {
@@ -698,6 +926,7 @@ pub fn run_active_shield_scan(
                         Some(item.exe)
                     },
                     remote_addr: None,
+                    script_trust_context: None,
                 });
             }
         }
@@ -795,6 +1024,7 @@ pub fn run_active_shield_scan(
                             process_name: None,
                             exe_path: None,
                             remote_addr: None,
+                            script_trust_context: None,
                         });
                     }
                 }
@@ -827,6 +1057,7 @@ pub fn run_active_shield_scan(
                             process_name: None,
                             exe_path: None,
                             remote_addr: None,
+                            script_trust_context: None,
                         });
                     }
                 }
@@ -968,6 +1199,7 @@ mod tests {
             hosts_persistence_guard: true,
             arp_mitm_guard: false,
             whitelist: Vec::new(),
+            trusted_scripts: Vec::new(),
         };
         let res = run_active_shield_scan(&state, &cfg, true).expect("manual scan should succeed");
         assert!(res.scanned_processes > 0);
@@ -986,6 +1218,7 @@ mod tests {
             hosts_persistence_guard: false,
             arp_mitm_guard: false,
             whitelist: Vec::new(),
+            trusted_scripts: Vec::new(),
         };
         let res =
             run_active_shield_scan(&state, &cfg, false).expect("background scan should succeed");
@@ -1166,5 +1399,156 @@ mod tests {
             Some("unknown.exe"),
             Some(r"C:\Temp\unknown.exe")
         ));
+    }
+
+    fn encode_utf16le_base64(s: &str) -> String {
+        const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let bytes: Vec<u8> = s.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+        let mut out = String::new();
+        for chunk in bytes.chunks(3) {
+            let b0 = chunk[0] as u32;
+            let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+            let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+            let triple = (b0 << 16) | (b1 << 8) | b2;
+            out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
+            out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
+            if chunk.len() > 1 {
+                out.push(TABLE[((triple >> 6) & 0x3f) as usize] as char);
+            } else {
+                out.push('=');
+            }
+            if chunk.len() > 2 {
+                out.push(TABLE[(triple & 0x3f) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn parses_and_decodes_encoded_powershell_command_unambiguously() {
+        let script = "Get-NetTCPConnection -State Listen | Select-Object LocalPort";
+        let b64 = encode_utf16le_base64(script);
+
+        let argv = vec![
+            r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe".into(),
+            "-NoProfile".into(),
+            "-NonInteractive".into(),
+            "-EncodedCommand".into(),
+            b64.clone(),
+        ];
+        let parsed = parse_encoded_powershell_command(&argv).expect("should parse cleanly");
+        assert_eq!(parsed.decoded_script, script);
+        assert_eq!(parsed.launch_options, "-noprofile -noninteractive");
+        assert_eq!(parsed.script_sha256.len(), 64);
+
+        // Short aliases -enc / -ec
+        let argv_short = vec!["powershell.exe".into(), "-EC".into(), b64.clone()];
+        assert!(parse_encoded_powershell_command(&argv_short).is_some());
+
+        // Reject ambiguous duplicate encoded flags
+        let dup = vec![
+            "powershell.exe".into(),
+            "-enc".into(),
+            b64.clone(),
+            "-EncodedCommand".into(),
+            b64.clone(),
+        ];
+        assert!(parse_encoded_powershell_command(&dup).is_none());
+
+        // Reject mixed -Command / -File
+        let mixed = vec![
+            "powershell.exe".into(),
+            "-Command".into(),
+            "Get-Date".into(),
+            "-enc".into(),
+            b64,
+        ];
+        assert!(parse_encoded_powershell_command(&mixed).is_none());
+
+        // Reject invalid base64 and odd byte count
+        assert!(parse_encoded_powershell_command(&[
+            "powershell.exe".into(),
+            "-enc".into(),
+            "!!!invalid!!!".into(),
+        ])
+        .is_none());
+        assert!(decode_base64_standard("YQ==").is_some());
+        assert!(decode_base64_standard("YQ=A").is_none());
+        assert!(parse_encoded_powershell_command(&[
+            "powershell.exe".into(),
+            "-enc".into(),
+            "YQ==".into(), // 1 byte, invalid UTF-16LE
+        ])
+        .is_none());
+    }
+
+    #[test]
+    fn trusted_script_rule_matches_across_pids_and_rejects_modifications() {
+        let exe = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe";
+        let parent_exe = r"C:\Users\demo\AppData\Local\Programs\T3Code\t3code.exe";
+        let script = "Get-NetTCPConnection -State Listen";
+        let argv = vec![
+            exe.into(),
+            "-NoProfile".into(),
+            "-EncodedCommand".into(),
+            encode_utf16le_base64(script),
+        ];
+        let parsed = parse_encoded_powershell_command(&argv).expect("should parse");
+        let rule = TrustedScriptRule {
+            id: "rule-1".into(),
+            label: "T3 Code helper".into(),
+            exe_path: exe.into(),
+            parent_exe_path: parent_exe.into(),
+            parent_name: "t3code.exe".into(),
+            launch_options: parsed.launch_options.clone(),
+            script_sha256: parsed.script_sha256.clone(),
+            script_preview: script.into(),
+            created_at: "2027-01-02T00:00:00Z".into(),
+        };
+
+        // Matches unchanged script & parent (PID is intentionally not part of rule)
+        assert!(matches_trusted_script_rule(&rule, exe, Some(parent_exe), &parsed));
+        // Case-insensitive Windows path match
+        assert!(matches_trusted_script_rule(
+            &rule,
+            &exe.to_ascii_lowercase(),
+            Some(&parent_exe.to_ascii_uppercase()),
+            &parsed
+        ));
+
+        // 1-character script modification must NOT match
+        let modified_argv = vec![
+            exe.into(),
+            "-NoProfile".into(),
+            "-EncodedCommand".into(),
+            encode_utf16le_base64("Get-NetTCPConnection -State Listem"),
+        ];
+        let modified = parse_encoded_powershell_command(&modified_argv).unwrap();
+        assert!(!matches_trusted_script_rule(&rule, exe, Some(parent_exe), &modified));
+
+        // Different parent app must NOT match
+        assert!(!matches_trusted_script_rule(
+            &rule,
+            exe,
+            Some(r"C:\Windows\explorer.exe"),
+            &parsed
+        ));
+
+        // Missing parent app must NOT match
+        assert!(!matches_trusted_script_rule(&rule, exe, None, &parsed));
+
+        // Different launch options must NOT match
+        let diff_opts_argv = vec![
+            exe.into(),
+            "-NoProfile".into(),
+            "-ExecutionPolicy".into(),
+            "Bypass".into(),
+            "-EncodedCommand".into(),
+            encode_utf16le_base64(script),
+        ];
+        let diff_opts = parse_encoded_powershell_command(&diff_opts_argv).unwrap();
+        assert!(!matches_trusted_script_rule(&rule, exe, Some(parent_exe), &diff_opts));
     }
 }

@@ -313,6 +313,7 @@ export default function App() {
           arpMitmGuard: parsed.arpMitmGuard ?? true,
           privacyGuard: parsed.privacyGuard ?? true,
           whitelist: Array.isArray(parsed.whitelist) ? parsed.whitelist : [],
+          trustedScripts: Array.isArray(parsed.trustedScripts) ? parsed.trustedScripts : [],
         };
       }
     } catch {
@@ -325,6 +326,7 @@ export default function App() {
       arpMitmGuard: true,
       privacyGuard: true,
       whitelist: [],
+      trustedScripts: [],
     };
   });
   const [shieldMeta, setShieldMeta] = useState<ActiveShieldMeta>({
@@ -347,7 +349,7 @@ export default function App() {
   const [updateProgressPct, setUpdateProgressPct] = useState(0);
 
   // Post-Update "What's New" Banner & Modal state
-  const [appVersion, setAppVersion] = useState("3.3.1");
+  const [appVersion, setAppVersion] = useState("3.5.1");
   const [postUpdateNotes, setPostUpdateNotes] = useState("");
   const [showPostUpdateBanner, setShowPostUpdateBanner] = useState(false);
   const [showWhatsNewModal, setShowWhatsNewModal] = useState(false);
@@ -943,7 +945,14 @@ export default function App() {
     };
   }, []);
 
-  const checkForUpdates = useCallback(async () => {
+  const lastUpdateCheckAtRef = useRef(0);
+  const updateCheckInFlightRef = useRef(false);
+
+  const checkForUpdates = useCallback(async (force = false) => {
+    if (updateCheckInFlightRef.current) return;
+    if (!force && pendingUpdateRef.current) return;
+    updateCheckInFlightRef.current = true;
+    lastUpdateCheckAtRef.current = Date.now();
     try {
       const upd = await check();
       if (upd) {
@@ -965,22 +974,48 @@ export default function App() {
       }
     } catch {
       // Offline, dev build, or endpoint unavailable — fail silently
+    } finally {
+      updateCheckInFlightRef.current = false;
     }
   }, [pushAlertHistory]);
 
-  // Signed Tauri v2 Auto-Updater background check (6s after startup, then every 6 hours)
+  // Smart Signed Tauri v2 Auto-Updater check:
+  //   1. 6s after startup
+  //   2. Every 1 hour in background (stops once an update is already found)
+  //   3. On window focus / visibility restore with a 30-minute cooldown
   useEffect(() => {
+    const CHECK_INTERVAL_MS = 60 * 60 * 1000;
+    const FOCUS_COOLDOWN_MS = 30 * 60 * 1000;
     const startTimer = window.setTimeout(() => {
-      checkForUpdates().catch(() => {});
+      checkForUpdates(false).catch(() => {});
     }, 6000);
     const intervalTimer = window.setInterval(() => {
-      checkForUpdates().catch(() => {});
-    }, 6 * 60 * 60 * 1000);
+      if (!pendingUpdateRef.current) {
+        checkForUpdates(false).catch(() => {});
+      }
+    }, CHECK_INTERVAL_MS);
+    const maybeCheckOnResume = () => {
+      if (document.hidden || pendingUpdateRef.current) return;
+      if (Date.now() - lastUpdateCheckAtRef.current >= FOCUS_COOLDOWN_MS) {
+        checkForUpdates(false).catch(() => {});
+      }
+    };
+    window.addEventListener("focus", maybeCheckOnResume);
+    document.addEventListener("visibilitychange", maybeCheckOnResume);
     return () => {
       window.clearTimeout(startTimer);
       window.clearInterval(intervalTimer);
+      window.removeEventListener("focus", maybeCheckOnResume);
+      document.removeEventListener("visibilitychange", maybeCheckOnResume);
     };
   }, [checkForUpdates]);
+
+  useEffect(() => {
+    if (!windowVisible || pendingUpdateRef.current) return;
+    if (Date.now() - lastUpdateCheckAtRef.current >= 30 * 60 * 1000) {
+      checkForUpdates(false).catch(() => {});
+    }
+  }, [windowVisible, checkForUpdates]);
 
   const fireSmartAlert = useCallback(
     (key: string, title: string, body: string) => {
@@ -1219,6 +1254,7 @@ export default function App() {
             exePath: a.exePath ?? undefined,
             remoteAddr: a.remoteAddr ?? undefined,
             fingerprint: a.fingerprint,
+            scriptTrustContext: a.scriptTrustContext ?? undefined,
           }));
           setWatchdogEvents((prev) => {
             const existingFps = new Set(prev.map((p) => p.fingerprint).filter(Boolean));
@@ -1226,6 +1262,8 @@ export default function App() {
             return fresh.length > 0 ? [...fresh, ...prev].slice(0, 40) : prev;
           });
           for (const a of res.alerts) {
+            // Quiet activity-log entries (e.g. matched trusted PowerShell scripts) stay in log only
+            if (a.severity === "info") continue;
             if (!manual || a.severity === "high") {
               pushAlertHistory(a.severity, "shield", a.title, a.detail);
               pushToast(a.severity === "high" ? "error" : "info", `${a.title}`);
@@ -1879,6 +1917,47 @@ export default function App() {
                       );
                     }
                   }}
+                  onTrustScriptRule={(rule, evId) => {
+                    const matchedEv = watchdogEvents.find((e) => e.id === evId);
+                    const ruleKey = `${rule.scriptSha256}|${rule.exePath}|${rule.parentExePath}|${rule.launchOptions}`.toLowerCase();
+                    updateShieldConfig((prev) => {
+                      const existing = prev.trustedScripts ?? [];
+                      const dup = existing.some(
+                        (r) =>
+                          `${r.scriptSha256}|${r.exePath}|${r.parentExePath}|${r.launchOptions}`.toLowerCase() ===
+                          ruleKey
+                      );
+                      return {
+                        ...prev,
+                        trustedScripts: dup ? existing : [...existing, rule],
+                      };
+                    });
+                    const shaLower = rule.scriptSha256.toLowerCase();
+                    setWatchdogEvents((prev) =>
+                      prev.filter((e) => {
+                        if (e.id === evId) return false;
+                        if (e.scriptTrustContext?.scriptSha256.toLowerCase() === shaLower) {
+                          return false;
+                        }
+                        return true;
+                      })
+                    );
+                    if (matchedEv) {
+                      setAlertHistory((prev) =>
+                        prev.map((item) => {
+                          if (
+                            !item.read &&
+                            item.source === "shield" &&
+                            item.title === matchedEv.title &&
+                            item.detail === matchedEv.detail
+                          ) {
+                            return { ...item, read: true };
+                          }
+                          return item;
+                        })
+                      );
+                    }
+                  }}
                   onDismissWatchdogEvent={(evId) =>
                     setWatchdogEvents((prev) => prev.filter((e) => e.id !== evId))
                   }
@@ -1908,7 +1987,7 @@ export default function App() {
                   onOpenSettingsShortcuts={() => handleNavigate("settings", "shortcuts")}
                   onOpenWhatsNew={() => setShowWhatsNewModal(true)}
                   onToast={pushToast}
-                  onCheckAutoUpdater={checkForUpdates}
+                  onCheckAutoUpdater={() => checkForUpdates(true)}
                 />
               )}
               {activeTab === "settings" && (
