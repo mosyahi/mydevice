@@ -1016,6 +1016,31 @@ pub struct WakeLockReport {
     pub entries: Vec<WakeLockEntry>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TrustedScriptRule {
+    pub id: String,
+    pub label: String,
+    pub exe_path: String,
+    pub parent_exe_path: String,
+    pub parent_name: String,
+    pub launch_options: String,
+    pub script_sha256: String,
+    pub script_preview: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ScriptTrustContext {
+    pub exe_path: String,
+    pub parent_exe_path: String,
+    pub parent_name: String,
+    pub launch_options: String,
+    pub script_sha256: String,
+    pub decoded_script: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ActiveShieldConfig {
@@ -1025,6 +1050,8 @@ pub struct ActiveShieldConfig {
     pub arp_mitm_guard: bool,
     #[serde(default)]
     pub whitelist: Vec<String>,
+    #[serde(default)]
+    pub trusted_scripts: Vec<TrustedScriptRule>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1039,6 +1066,8 @@ pub struct ActiveShieldAlert {
     pub process_name: Option<String>,
     pub exe_path: Option<String>,
     pub remote_addr: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script_trust_context: Option<ScriptTrustContext>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

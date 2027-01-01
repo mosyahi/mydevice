@@ -59,6 +59,7 @@ import type {
   StartupItem,
   SuspiciousProcess,
   SystemEventItem,
+  TrustedScriptRule,
   WatchdogEvent,
 } from "../types";
 import { formatBytes } from "../utils/format";
@@ -78,6 +79,7 @@ interface SecurityPageProps {
   shieldScanning?: boolean;
   onManualShieldScan?: () => void;
   onWhitelistAlert?: (fingerprint: string, eventId: number) => void;
+  onTrustScriptRule?: (rule: TrustedScriptRule, eventId: number) => void;
   onDismissWatchdogEvent?: (eventId: number) => void;
   onToast: (type: "success" | "error" | "info", text: string) => void;
 }
@@ -109,12 +111,14 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
     arpMitmGuard: true,
     privacyGuard: true,
     whitelist: [],
+    trustedScripts: [],
   },
   onUpdateShieldConfig,
   shieldMeta,
   shieldScanning = false,
   onManualShieldScan,
   onWhitelistAlert,
+  onTrustScriptRule,
   onDismissWatchdogEvent,
   onToast,
 }) => {
@@ -148,6 +152,7 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
     ev: WatchdogEvent;
   } | null>(null);
   const [runningShieldAction, setRunningShieldAction] = useState(false);
+  const [reviewScriptEvent, setReviewScriptEvent] = useState<WatchdogEvent | null>(null);
   const [hostsFilter, setHostsFilter] = useState<"all" | "suspicious" | "adblock" | "local">("all");
   const [shieldSeverityFilter, setShieldSeverityFilter] = useState<"all" | "high" | "warning" | "info">("all");
 
@@ -481,7 +486,7 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
   }, [subTab]);
 
   useEffect(() => {
-    if (!confirmThreat && !confirmStartup && !confirmDisableTask && !confirmCleanHosts && !confirmShieldAction) return;
+    if (!confirmThreat && !confirmStartup && !confirmDisableTask && !confirmCleanHosts && !confirmShieldAction && !reviewScriptEvent) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         if (!killingThreat) setConfirmThreat(null);
@@ -489,11 +494,12 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
         if (!togglingTaskKey) setConfirmDisableTask(null);
         if (!cleaningHosts) setConfirmCleanHosts(false);
         if (!runningShieldAction) setConfirmShieldAction(null);
+        setReviewScriptEvent(null);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [confirmThreat, killingThreat, confirmStartup, deletingStartup, confirmDisableTask, togglingTaskKey, confirmCleanHosts, cleaningHosts, confirmShieldAction, runningShieldAction]);
+  }, [confirmThreat, killingThreat, confirmStartup, deletingStartup, confirmDisableTask, togglingTaskKey, confirmCleanHosts, cleaningHosts, confirmShieldAction, runningShieldAction, reviewScriptEvent]);
 
   const handleConfirmKillThreat = async (threat: SuspiciousProcess) => {
     if (killingThreat) return;
@@ -1203,78 +1209,108 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
                             {ev.detail}
                           </div>
 
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            {ev.exePath && (
-                              <button
-                                type="button"
-                                onClick={() => setConfirmShieldAction({ type: "block", ev })}
-                                className="ind-act-danger px-2.5 py-1 rounded-[5px] ind-mono text-[10.5px] font-semibold cursor-pointer"
-                              >
-                                {en ? "Block Firewall" : "Blokir Firewall"}
-                              </button>
-                            )}
-                            {ev.pid && (
-                              <button
-                                type="button"
-                                onClick={() => setConfirmShieldAction({ type: "kill", ev })}
-                                className="ind-act-danger px-2.5 py-1 rounded-[5px] ind-mono text-[10.5px] font-semibold cursor-pointer"
-                              >
-                                {en ? "End Process" : "Akhiri Proses"}
-                              </button>
-                            )}
-                            {ev.exePath && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setSubTab("scanner");
-                                  handleScanFile(ev.exePath!);
-                                }}
-                                className="ind-act-btn px-2.5 py-1 rounded-[5px] ind-mono text-[10.5px] font-semibold cursor-pointer"
-                              >
-                                {en ? "Check Hash" : "Cek Hash"}
-                              </button>
-                            )}
-                            {ev.sensor === "hosts" && (
-                              <button
-                                type="button"
-                                onClick={() => setSubTab("dns")}
-                                className="ind-act-btn px-2.5 py-1 rounded-[5px] ind-mono text-[10.5px] font-semibold cursor-pointer"
-                              >
-                                {en ? "Open DNS & Hosts" : "Buka DNS & Hosts"}
-                              </button>
-                            )}
-                            {ev.sensor === "startup" && (
-                              <button
-                                type="button"
-                                onClick={() => setSubTab("startup")}
-                                className="ind-act-btn px-2.5 py-1 rounded-[5px] ind-mono text-[10.5px] font-semibold cursor-pointer"
-                              >
-                                {en ? "Review Startup" : "Tinjau Startup"}
-                              </button>
-                            )}
-                            {ev.fingerprint && onWhitelistAlert && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const key = ev.processName?.trim() || ev.fingerprint!;
-                                  onWhitelistAlert(key, ev.id);
-                                  onToast(
-                                    "info",
+                          {ev.severity !== "info" && (
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {ev.exePath && (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmShieldAction({ type: "block", ev })}
+                                  className="ind-act-danger px-2.5 py-1 rounded-[5px] ind-mono text-[10.5px] font-semibold cursor-pointer"
+                                >
+                                  {en ? "Block Firewall" : "Blokir Firewall"}
+                                </button>
+                              )}
+                              {ev.pid && (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmShieldAction({ type: "kill", ev })}
+                                  className="ind-act-danger px-2.5 py-1 rounded-[5px] ind-mono text-[10.5px] font-semibold cursor-pointer"
+                                >
+                                  {en ? "End Process" : "Akhiri Proses"}
+                                </button>
+                              )}
+                              {ev.exePath && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setSubTab("scanner");
+                                    handleScanFile(ev.exePath!);
+                                  }}
+                                  className="ind-act-btn px-2.5 py-1 rounded-[5px] ind-mono text-[10.5px] font-semibold cursor-pointer"
+                                >
+                                  {en ? "Check Hash" : "Cek Hash"}
+                                </button>
+                              )}
+                              {ev.sensor === "hosts" && (
+                                <button
+                                  type="button"
+                                  onClick={() => setSubTab("dns")}
+                                  className="ind-act-btn px-2.5 py-1 rounded-[5px] ind-mono text-[10.5px] font-semibold cursor-pointer"
+                                >
+                                  {en ? "Open DNS & Hosts" : "Buka DNS & Hosts"}
+                                </button>
+                              )}
+                              {ev.sensor === "startup" && (
+                                <button
+                                  type="button"
+                                  onClick={() => setSubTab("startup")}
+                                  className="ind-act-btn px-2.5 py-1 rounded-[5px] ind-mono text-[10.5px] font-semibold cursor-pointer"
+                                >
+                                  {en ? "Review Startup" : "Tinjau Startup"}
+                                </button>
+                              )}
+                              {ev.scriptTrustContext && onTrustScriptRule ? (
+                                <button
+                                  type="button"
+                                  onClick={() => setReviewScriptEvent(ev)}
+                                  className="ml-auto inline-flex items-center gap-1 px-2.5 py-1 rounded-[5px] border bg-[var(--ind-mod)] hover:bg-[var(--ind-mod-2)] ind-mono text-[10.5px] font-semibold cursor-pointer transition"
+                                  style={{
+                                    borderColor: "var(--ind-ok)",
+                                    color: "var(--ind-ok)",
+                                  }}
+                                >
+                                  <FileCode2 className="w-3 h-3" />
+                                  {en ? "Trust Exact Script" : "Percayai Skrip Ini"}
+                                </button>
+                              ) : ev.processName &&
+                                /^(powershell|pwsh)\.exe$/i.test(ev.processName.trim()) ? (
+                                <span
+                                  className="ml-auto px-2 py-1 rounded-[4px] border border-[var(--ind-line)] ind-mono text-[10px] text-[var(--ind-muted)]"
+                                  title={
                                     en
-                                      ? `Added '${key}' to Active Shield whitelist.`
-                                      : `'${key}' ditambahkan ke whitelist Active Shield.`
-                                  );
-                                }}
-                                className="ml-auto px-2.5 py-1 rounded-[5px] border bg-[var(--ind-mod)] hover:bg-[var(--ind-mod-2)] ind-mono text-[10.5px] font-semibold cursor-pointer transition"
-                                style={{
-                                  borderColor: "var(--ind-ok)",
-                                  color: "var(--ind-ok)",
-                                }}
-                              >
-                                {en ? "+ Trust" : "+ Percayai"}
-                              </button>
-                            )}
-                          </div>
+                                      ? "Global PowerShell whitelisting is disabled for safety. Only unambiguous encoded scripts with a verified parent app can be trusted individually."
+                                      : "Whitelist global PowerShell dinonaktifkan demi keamanan. Hanya skrip encoded yang jelas dengan aplikasi induk terverifikasi yang bisa dipercaya satu per satu."
+                                  }
+                                >
+                                  {en ? "No global PS trust" : "Whitelist PS per-skrip saja"}
+                                </span>
+                              ) : (
+                                ev.fingerprint &&
+                                onWhitelistAlert && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const key = ev.processName?.trim() || ev.fingerprint!;
+                                      onWhitelistAlert(key, ev.id);
+                                      onToast(
+                                        "info",
+                                        en
+                                          ? `Added '${key}' to Active Shield whitelist.`
+                                          : `'${key}' ditambahkan ke whitelist Active Shield.`
+                                      );
+                                    }}
+                                    className="ml-auto px-2.5 py-1 rounded-[5px] border bg-[var(--ind-mod)] hover:bg-[var(--ind-mod-2)] ind-mono text-[10.5px] font-semibold cursor-pointer transition"
+                                    style={{
+                                      borderColor: "var(--ind-ok)",
+                                      color: "var(--ind-ok)",
+                                    }}
+                                  >
+                                    {en ? "+ Trust" : "+ Percayai"}
+                                  </button>
+                                )
+                              )}
+                            </div>
+                          )}
                         </div>
                       );
                     })}
@@ -1369,10 +1405,23 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
 
                 <ActiveShieldWhitelist
                   whitelist={shieldConfig.whitelist}
+                  trustedScripts={shieldConfig.trustedScripts ?? []}
                   language={language}
                   onChange={(nextList) =>
                     onUpdateShieldConfig?.((prev) => ({ ...prev, whitelist: nextList }))
                   }
+                  onRemoveTrustedScript={(id) => {
+                    onUpdateShieldConfig?.((prev) => ({
+                      ...prev,
+                      trustedScripts: (prev.trustedScripts ?? []).filter((r) => r.id !== id),
+                    }));
+                    onToast(
+                      "info",
+                      en
+                        ? "Trusted PowerShell script rule revoked."
+                        : "Aturan skrip PowerShell tepercaya dicabut."
+                    );
+                  }}
                   onToast={onToast}
                 />
               </div>
@@ -3223,6 +3272,104 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({
                   : en
                   ? "End Process"
                   : "Akhiri Proses"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Review & Trust Exact PowerShell Script Modal (Issue #47) */}
+      {reviewScriptEvent && reviewScriptEvent.scriptTrustContext && (
+        <div
+          onClick={() => setReviewScriptEvent(null)}
+          className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-2xl ind-mod border-[var(--ind-line-strong)] border-l-[3px] p-5 shadow-2xl space-y-3 overflow-hidden"
+            style={{ borderLeftColor: "var(--ind-ok)" }}
+          >
+            <h3 className="text-[15px] font-bold text-[var(--ind-ink)] break-words [overflow-wrap:anywhere]">
+              {en
+                ? "Trust This Exact PowerShell Script?"
+                : "Percayai Skrip PowerShell Ini Saja?"}
+            </h3>
+            <p className="text-[12px] text-[var(--ind-ink-2)] leading-relaxed break-words [overflow-wrap:anywhere]">
+              {en
+                ? "Only this exact decoded script (matched by full SHA-256), executable, launch options, and parent app will be quieted in the activity log. Any change to the script or caller will alert normally."
+                : "Hanya skrip hasil decode persis ini (dicocokkan dengan SHA-256 penuh), executable, opsi peluncuran, dan aplikasi induk ini yang diredam ke log aktivitas. Perubahan apa pun akan tetap memicu peringatan normal."}
+            </p>
+
+            <div className="rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] p-3 space-y-1.5 ind-mono text-[10.5px] text-[var(--ind-muted)]">
+              <div className="break-all">
+                <span className="text-[var(--ind-ink-2)] font-semibold">
+                  {en ? "Parent App: " : "Aplikasi Induk: "}
+                </span>
+                {reviewScriptEvent.scriptTrustContext.parentName || "-"} (
+                {reviewScriptEvent.scriptTrustContext.parentExePath})
+              </div>
+              <div className="break-all">
+                <span className="text-[var(--ind-ink-2)] font-semibold">Executable: </span>
+                {reviewScriptEvent.scriptTrustContext.exePath}
+              </div>
+              <div className="break-all">
+                <span className="text-[var(--ind-ink-2)] font-semibold">
+                  {en ? "Launch Options: " : "Opsi Peluncuran: "}
+                </span>
+                {reviewScriptEvent.scriptTrustContext.launchOptions || "-"}
+              </div>
+              <div className="break-all">
+                <span className="text-[var(--ind-ink-2)] font-semibold">SHA-256: </span>
+                {reviewScriptEvent.scriptTrustContext.scriptSha256}
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <div className="ind-head text-[10px] text-[var(--ind-muted)]">
+                {en ? "Decoded Script Preview (Read Locally)" : "Pratinjau Skrip (Decode Lokal)"}
+              </div>
+              <pre className="max-h-[220px] overflow-auto rounded-[6px] bg-[var(--ind-rail)] border border-[var(--ind-line)] p-3 ind-mono text-[11px] text-[var(--ind-ink)] whitespace-pre-wrap break-all">
+                {reviewScriptEvent.scriptTrustContext.decodedScript}
+              </pre>
+            </div>
+
+            <div className="pt-1 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setReviewScriptEvent(null)}
+                className="ind-act-btn px-3.5 py-2 rounded-[6px] ind-mono text-[11px] font-semibold cursor-pointer"
+              >
+                {en ? "Cancel" : "Batal"}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const ctx = reviewScriptEvent.scriptTrustContext;
+                  if (!ctx || !onTrustScriptRule) return;
+                  const rule: TrustedScriptRule = {
+                    id: `ps_${ctx.scriptSha256.slice(0, 12)}_${Date.now().toString(36)}`,
+                    label: ctx.parentName || "PowerShell Script",
+                    exePath: ctx.exePath,
+                    parentExePath: ctx.parentExePath,
+                    parentName: ctx.parentName,
+                    launchOptions: ctx.launchOptions,
+                    scriptSha256: ctx.scriptSha256,
+                    scriptPreview: ctx.decodedScript.slice(0, 1500),
+                    createdAt: new Date().toISOString(),
+                  };
+                  onTrustScriptRule(rule, reviewScriptEvent.id);
+                  onToast(
+                    "success",
+                    en
+                      ? `Trusted exact script (${ctx.scriptSha256.slice(0, 12)}…) from ${ctx.parentName || "parent app"}.`
+                      : `Skrip persis (${ctx.scriptSha256.slice(0, 12)}…) dari ${ctx.parentName || "aplikasi induk"} dipercaya.`
+                  );
+                  setReviewScriptEvent(null);
+                }}
+                className="px-3.5 py-2 rounded-[6px] ind-mono text-[11px] font-bold text-white hover:brightness-110 transition cursor-pointer"
+                style={{ backgroundColor: "var(--ind-ok)" }}
+              >
+                {en ? "Confirm & Trust Script" : "Konfirmasi & Percayai Skrip"}
               </button>
             </div>
           </div>

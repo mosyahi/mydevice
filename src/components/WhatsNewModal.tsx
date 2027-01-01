@@ -127,6 +127,14 @@ export const WhatsNewModal: React.FC<WhatsNewModalProps> = ({
   const defaultHighlights = en
     ? [
         {
+          title: "Per-Script PowerShell Trust in Active Shield (v3.5.1)",
+          desc: "Adds 'Trust Exact Script' for unambiguous encoded PowerShell alerts (#47): review the locally decoded script before approving, match strictly by full SHA-256 + executable + launch options + verified parent app, log allowed matches quietly, revoke rules individually, and disable risky 1-click global powershell.exe whitelisting.",
+        },
+        {
+          title: "Smart Auto-Updater Check & Security Hardening (v3.5.1)",
+          desc: "Shortens background update polling to 1 hour (stopping once an update is found), checks on window focus/tray restore with a 30-minute cooldown, hardens trim_ram with an app-window IPC guard, and upgrades GitHub Actions workflows off Node.js 20.",
+        },
+        {
           title: "Deep Hardware Health Diagnostics (v3.5.0)",
           desc: "Fixed NVMe Log Page 0x02 priority and added raw ATA S.M.A.R.T. parsing with honest health scoring (no fake 100% when wear is unavailable) and collapsible S.M.A.R.T. tables. Expanded Battery (manufacturer, chemistry, design voltage, capacity loss), RAM (hardware reserved, max capacity/speed, ECC & XMP hints), Thermal/GPU (cores/threads, cache, VT-x/AMD-V, shared VRAM), and Stability explanations.",
         },
@@ -196,6 +204,14 @@ export const WhatsNewModal: React.FC<WhatsNewModalProps> = ({
         },
       ]
     : [
+        {
+          title: "Whitelist PowerShell Per-Skrip di Active Shield (v3.5.1)",
+          desc: "Menambahkan opsi 'Percayai Skrip Ini' khusus alert PowerShell encoded (#47): tinjau skrip hasil decode lokal sebelum disetujui, pencocokan ketat memakai SHA-256 penuh + executable + opsi peluncuran + aplikasi induk terverifikasi, log aktivitas senyap, pencabutan aturan per item, serta menonaktifkan whitelist global powershell.exe 1-klik.",
+        },
+        {
+          title: "Smart Auto-Updater & Penguatan Keamanan (v3.5.1)",
+          desc: "Interval cek pembaruan otomatis dipercepat jadi 1 jam (berhenti setelah update ditemukan), otomatis cek saat dibuka dari tray / kembali fokus dengan jeda 30 menit, hardening guard IPC trim_ram, serta pembaruan GitHub Actions dari Node.js 20.",
+        },
         {
           title: "Diagnostik Kesehatan Hardware Mendalam (v3.5.0)",
           desc: "Memperbaiki prioritas pembacaan NVMe Log Page 0x02 dan menambahkan pembacaan raw ATA S.M.A.R.T. dengan skor kesehatan jujur (tidak lagi memalsukan 100% saat data keausan tidak tersedia) serta tabel S.M.A.R.T. yang bisa dibuka-tutup. Memperkaya detail Baterai, RAM (reserved, kapasitas/kecepatan maks, ECC & indikasi XMP), Thermal/GPU (core/thread, cache, VT-x/AMD-V, shared VRAM), dan penjelasan Stabilitas.",

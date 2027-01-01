@@ -179,7 +179,7 @@ export const HelpPage: React.FC<HelpPageProps> = ({
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [communityStats, setCommunityStats] = useState<GithubCommunityStats | null>(null);
-  const [localVersion, setLocalVersion] = useState<string>(propVersion || "3.5.0");
+  const [localVersion, setLocalVersion] = useState<string>(propVersion || "3.5.1");
   const [showSupportModal, setShowSupportModal] = useState(false);
 
   // Search & FAQ state
